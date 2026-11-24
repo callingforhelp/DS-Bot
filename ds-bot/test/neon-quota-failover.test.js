@@ -9,7 +9,7 @@ import { fakeContext } from './fake-ctx.js'
 
 const NEON = 'studio-pool/gemini-4-neon'
 const LIFTGATE = 'liftgate/gemini-pro-orchestrator-neon'
-// Coder rotates through these three, in this order.
+// Models a Bot may already be on; none of them is in the shared failover list.
 const DEEPSEEK = 'gmi/deepseek-ai/deepseek-v4.1-flash-1017'
 const HYDROGEN = 'studio-pool/gemini-4-hydrogen'
 const HYDROGEN_HIGH = 'liftgate/gemini-4-hydrogen-high'
@@ -206,12 +206,36 @@ test('Planner fails over back from liftgate to studio-pool', async (t) => {
   assert.equal(state().bots.p1.model, NEON)
 })
 
-test('Coder rotates through deepseek, hydrogen, and hydrogen-high as each runs out', async (t) => {
-  for (const [from, exhaustedProvider, to] of [
-    [DEEPSEEK, 'gmi', HYDROGEN],
-    [HYDROGEN, 'studio-pool', HYDROGEN_HIGH],
-    // The sequence wraps: the last model falls back to the first.
-    [HYDROGEN_HIGH, 'liftgate', DEEPSEEK],
+test('Coder fails over from any model it is on to the shared route list', async (t) => {
+  for (const from of [DEEPSEEK, HYDROGEN, HYDROGEN_HIGH]) await t.test(`from ${from}`, async (t) => {
+    const { calls, tool, collect, state, bot, stop } = start({
+      team: {
+        ...TEAM,
+        bots: {
+          ...TEAM.bots,
+          c1: { ...TEAM.bots.c1, model: from, appliedModel: from },
+        },
+      },
+      stream: (options) => (options.provider === route(from).provider && options.model === route(from).model
+        ? finishError({ code: 'ACCOUNT_QUOTA', message: 'account quota used up' })(options)
+        : defaultStream(options)),
+    })
+    t.after(stop)
+    await tool('list_bots', {}, 'm1')
+
+    // None of these models is in the failover list, so the step starts at its first entry.
+    const chunks = await collect(step('c1', from))
+    assert.deepEqual(calls, [route(from), route(NEON)])
+    assert.equal(chunks.at(-1).reason.kind, 'stop')
+    assert.equal(bot('c1').model, NEON)
+    assert.equal(state().bots.c1.model, NEON)
+  })
+})
+
+test('Coder flips between the shared routes in both directions', async (t) => {
+  for (const [from, to] of [
+    [NEON, LIFTGATE],
+    [LIFTGATE, NEON],
   ]) await t.test(`${from} -> ${to}`, async (t) => {
     const { calls, tool, collect, state, bot, stop } = start({
       team: {
@@ -221,27 +245,25 @@ test('Coder rotates through deepseek, hydrogen, and hydrogen-high as each runs o
           c1: { ...TEAM.bots.c1, model: from, appliedModel: from },
         },
       },
-      stream: (options) => (options.provider === exhaustedProvider
-        ? finishError({ code: 'ACCOUNT_QUOTA', message: 'account quota used up' })(options)
+      stream: (options) => (options.provider === route(from).provider && options.model === route(from).model
+        ? finishError({ code: 'QUOTA', message: 'quota exhausted' })(options)
         : defaultStream(options)),
     })
     t.after(stop)
     await tool('list_bots', {}, 'm1')
 
-    const chunks = await collect(step('c1', from))
+    await collect(step('c1', from))
     assert.deepEqual(calls, [route(from), route(to)])
-    assert.equal(chunks.at(-1).reason.kind, 'stop')
     assert.equal(bot('c1').model, to)
     assert.equal(state().bots.c1.model, to)
   })
 })
 
-test('Coder skips a model that is not served and lands on the next one', async (t) => {
+test('a model outside the list starts at the first route that is served', async (t) => {
   const { calls, tool, collect, bot, stop } = start({
     providers: {
-      'studio-pool': [{ id: 'gemini-4-neon' }],
-      liftgate: [{ id: 'gemini-4-hydrogen-high' }],
       gmi: [{ id: 'deepseek-ai/deepseek-v4.1-flash-1017' }],
+      liftgate: [{ id: 'gemini-pro-orchestrator-neon' }],
     },
     stream: (options) => (options.provider === 'gmi'
       ? finishError({ code: 'QUOTA', message: 'quota exhausted' })(options)
@@ -250,17 +272,13 @@ test('Coder skips a model that is not served and lands on the next one', async (
   t.after(stop)
   await tool('list_bots', {}, 'm1')
 
-  // studio-pool/gemini-4-hydrogen is missing from the catalog, so the step goes to the
-  // next served model instead of stopping after the first stop.
+  // studio-pool/gemini-4-neon is not served, so the first entry is skipped for the second.
   await collect(step('c1', DEEPSEEK))
-  assert.deepEqual(calls, [
-    { provider: 'gmi', model: 'deepseek-ai/deepseek-v4.1-flash-1017' },
-    { provider: 'liftgate', model: 'gemini-4-hydrogen-high' },
-  ])
-  assert.equal(bot('c1').model, HYDROGEN_HIGH)
+  assert.deepEqual(calls, [route(DEEPSEEK), route(LIFTGATE)])
+  assert.equal(bot('c1').model, LIFTGATE)
 })
 
-test('Coder out of quota on every model tries each once, keeps its model, and surfaces the error', async (t) => {
+test('every route out of quota is tried once, keeps the model, and surfaces the last failure', async (t) => {
   const { calls, tool, collect, state, bot, stop } = start({
     ...TEAM,
     stream: finishError({ code: 'QUOTA', message: 'quota exhausted' }),
@@ -269,29 +287,11 @@ test('Coder out of quota on every model tries each once, keeps its model, and su
   await tool('list_bots', {}, 'm1')
 
   const chunks = await collect(step('c1', DEEPSEEK))
-  assert.deepEqual(calls, [
-    { provider: 'gmi', model: 'deepseek-ai/deepseek-v4.1-flash-1017' },
-    { provider: 'studio-pool', model: 'gemini-4-hydrogen' },
-    { provider: 'liftgate', model: 'gemini-4-hydrogen-high' },
-  ])
+  assert.deepEqual(calls, [route(DEEPSEEK), route(NEON), route(LIFTGATE)])
   assert.equal(chunks.at(-1).reason.kind, 'error')
   assert.equal(chunks.at(-1).reason.failure.code, 'QUOTA')
   assert.equal(bot('c1').model, DEEPSEEK)
   assert.equal(state().bots.c1.model, DEEPSEEK)
-})
-
-test('Coder on a model outside its rotation does not fail over', async (t) => {
-  const { calls, tool, collect, bot, stop } = start({
-    ...TEAM,
-    stream: finishError({ code: 'QUOTA', message: 'quota exhausted' }),
-  })
-  t.after(stop)
-  await tool('list_bots', {}, 'm1')
-
-  const chunks = await collect(step('c1', NEON))
-  assert.deepEqual(calls, [{ provider: 'studio-pool', model: 'gemini-4-neon' }])
-  assert.equal(chunks.at(-1).reason.kind, 'error')
-  assert.equal(bot('c1').model, DEEPSEEK)
 })
 
 test('the switched model is what the next turn starts on', async (t) => {

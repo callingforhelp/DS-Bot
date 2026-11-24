@@ -15,13 +15,12 @@ const MALFORMED_RETRIES = 2
 const ORCHESTRATOR_MODEL = /^([^/]+)\/gemini-pro-orchestrator-/
 const ARGON_MODEL = /^([^/]+)\/(?:gemini-pro-orchestrator-(?:g1-pro|argon)|gemini-4-argon(?:-[^/]+)?)$/
 const NEON_ORCHESTRATOR_ID = 'gemini-pro-orchestrator-neon'
-// Planner runs one pair of equivalent orchestrator routes; Coder rotates through three
-// models that serve the same job. When the model a step started on runs out of quota, the
-// step continues on the next one in that Bot's own sequence and the Bot stays there.
-const QUOTA_FAILOVER_SEQUENCES = new Map([
-  ['planner', ['studio-pool/gemini-4-neon', 'liftgate/gemini-pro-orchestrator-neon']],
-  ['coder', ['gmi/deepseek-ai/deepseek-v4.1-flash-1017', 'studio-pool/gemini-4-hydrogen', 'liftgate/gemini-4-hydrogen-high']],
-])
+// Planner and Coder fail over between these two routes, from whatever model the Bot is on:
+// a model that is in the list moves to the next entry, and any other model starts at the
+// first. The list alone decides where a step may continue; the current model never has to
+// be a member of it.
+const QUOTA_FAILOVER_ROUTES = ['studio-pool/gemini-4-neon', 'liftgate/gemini-pro-orchestrator-neon']
+const QUOTA_FAILOVER_BOTS = new Set(['planner', 'coder'])
 const QUOTA_CODES = new Set(['QUOTA', 'ACCOUNT_QUOTA', 'RATE_LIMIT', '429'])
 // A failure that names its own kind decides, so a request that merely mentions a field
 // called "quota" is never read as an account running out.
@@ -778,16 +777,18 @@ export function install(rt) {
     }
   }
   // The routes a Planner or Coder step may continue on when the one it started on runs out
-  // of quota: the rest of that Bot's own sequence, in order, skipping any not served now.
+  // of quota: every route of the shared list, in order, skipping any not served now. A Bot
+  // already on a listed route starts after it and wraps; any other model starts at the top.
   async function quotaFallbackRefs(bot, activeRef) {
-    const sequence = QUOTA_FAILOVER_SEQUENCES.get(normalize(bot?.name ?? ''))
-    const at = sequence?.indexOf(activeRef) ?? -1
-    if (at < 0) return undefined
+    if (bot === undefined || !QUOTA_FAILOVER_BOTS.has(normalize(bot.name))) return undefined
+    // An Argon model keeps its own fallback, which is taken further down the hook.
+    if (ARGON_MODEL.test(typeof activeRef === 'string' ? activeRef : '')) return undefined
     const usable = new Set(usableOf(await catalog()).map(entry => entry.ref))
+    const at = typeof activeRef === 'string' ? QUOTA_FAILOVER_ROUTES.indexOf(activeRef) : -1
     const refs = []
-    for (let hop = 1; hop < sequence.length; hop += 1) {
-      const ref = sequence[(at + hop) % sequence.length]
-      if (usable.has(ref)) refs.push(ref)
+    for (let hop = 1; hop <= QUOTA_FAILOVER_ROUTES.length; hop += 1) {
+      const ref = QUOTA_FAILOVER_ROUTES[((at < 0 ? -1 : at) + hop) % QUOTA_FAILOVER_ROUTES.length]
+      if (ref !== activeRef && usable.has(ref)) refs.push(ref)
     }
     return refs.length > 0 ? refs : undefined
   }
