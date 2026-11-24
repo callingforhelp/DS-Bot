@@ -34,6 +34,7 @@
     "plugin.js",
     "index.js",
     "src/host/",
+    "src/mem-cli/",
     "src/shared/",
     "src/office/",
     "client.js",
@@ -90,6 +91,7 @@
   },
   "bin": {
     "ds-bot": "./bin/ds-bot-doctor.mjs",
-    "ds-bot-mcp": "./bin/ds-bot-mcp.mjs"
+    "ds-bot-mcp": "./bin/ds-bot-mcp.mjs",
+    "dsbot-mem": "./bin/dsbot-mem.mjs"
   }
 }
