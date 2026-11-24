@@ -15,6 +15,21 @@ const MALFORMED_RETRIES = 2
 const ORCHESTRATOR_MODEL = /^([^/]+)\/gemini-pro-orchestrator-/
 const ARGON_MODEL = /^([^/]+)\/(?:gemini-pro-orchestrator-(?:g1-pro|argon)|gemini-4-argon(?:-[^/]+)?)$/
 const NEON_ORCHESTRATOR_ID = 'gemini-pro-orchestrator-neon'
+// Planner runs one pair of equivalent orchestrator routes; Coder rotates through three
+// models that serve the same job. When the model a step started on runs out of quota, the
+// step continues on the next one in that Bot's own sequence and the Bot stays there.
+const QUOTA_FAILOVER_SEQUENCES = new Map([
+  ['planner', ['studio-pool/gemini-4-neon', 'liftgate/gemini-pro-orchestrator-neon']],
+  ['coder', ['gmi/deepseek-ai/deepseek-v4.1-flash-1017', 'studio-pool/gemini-4-hydrogen', 'liftgate/gemini-4-hydrogen-high']],
+])
+const QUOTA_CODES = new Set(['QUOTA', 'ACCOUNT_QUOTA', 'RATE_LIMIT', '429'])
+// A failure that names its own kind decides, so a request that merely mentions a field
+// called "quota" is never read as an account running out.
+const NON_QUOTA_CODES = new Set(['AUTH', 'INVALID_CREDENTIAL', 'MISSING_CREDENTIAL', 'INVALID_REQUEST', 'CONTENT_POLICY', 'ABORTED', 'SERVER', 'TRANSPORT', 'TIMEOUT', 'MALFORMED_RESPONSE', 'EMPTY_RESPONSE'])
+// Account-level wording says the quota is gone wherever it appears; the bare word "quota"
+// is read only when nothing structured says what failed.
+const QUOTA_PHRASE = /insufficient_quota|usage limit|resource_exhausted|too many requests|rate.?limit|\b429\b/i
+const QUOTA_WORD = /\bquota\b/i
 const EXECUTION_TOOLS = new Set(['apply_patch', 'edit', 'write', 'bash', 'pwsh', 'terminal_open', 'terminal_send'])
 // Plugins add context between steps as user-role messages with one of these forms
 // (clock, memory updates, job and subagent notices, reminders).
@@ -51,6 +66,22 @@ function argonFallbackRef(ref, entries) {
   if (!match) return undefined
   const neonRef = `${match[1]}/${NEON_ORCHESTRATOR_ID}`
   return entries.some(entry => entry.ref === neonRef) ? neonRef : undefined
+}
+
+// A failure that says the account's quota or rate limit is used up, not one that says the
+// request itself was wrong: only the first can be answered by another account's route.
+export function quotaExhausted(error) {
+  if (error === undefined || error === null) return false
+  const failure = error.failure ?? error
+  const code = String(failure.code ?? '').toUpperCase()
+  if (QUOTA_CODES.has(code)) return true
+  const status = Number(failure.status)
+  if (status === 429 || status === 402) return true
+  const message = String(failure.message ?? error.message ?? error)
+  if (QUOTA_PHRASE.test(message)) return true
+  if (NON_QUOTA_CODES.has(code)) return false
+  if (status >= 400 && status < 500) return false
+  return QUOTA_WORD.test(message)
 }
 
 // Pure per-step 1+1 decision from the turn's messages since the last user message:
@@ -743,6 +774,84 @@ export function install(rt) {
       yield chunk
     }
   }
+  // The routes a Planner or Coder step may continue on when the one it started on runs out
+  // of quota: the rest of that Bot's own sequence, in order, skipping any not served now.
+  async function quotaFallbackRefs(bot, activeRef) {
+    const sequence = QUOTA_FAILOVER_SEQUENCES.get(normalize(bot?.name ?? ''))
+    const at = sequence?.indexOf(activeRef) ?? -1
+    if (at < 0) return undefined
+    const usable = new Set(usableOf(await catalog()).map(entry => entry.ref))
+    const refs = []
+    for (let hop = 1; hop < sequence.length; hop += 1) {
+      const ref = sequence[(at + hop) % sequence.length]
+      if (usable.has(ref)) refs.push(ref)
+    }
+    return refs.length > 0 ? refs : undefined
+  }
+  // Keep the Bot on the route that answered, so its next steps and turns do not spend a
+  // request on the exhausted one. `was` is the model the step started on: a selection the
+  // user or a Main Bot made while the step ran is newer than this switch and stands. A save
+  // or an apply that fails leaves the answer alone.
+  async function adoptQuotaPeer(bot, peerRef, was) {
+    if (bot === undefined || bot.model === peerRef || bot.model !== was) return
+    bot.model = peerRef
+    delete bot.blocked
+    try {
+      await rt.save?.()
+    } catch (error) {
+      rt.warn?.('ds-bot: the model switch of %s was not saved: %s', bot.name, error)
+    }
+    try {
+      await applyModel(bot, { force: true })
+    } catch (error) {
+      rt.warn?.('ds-bot: the model switch of %s was not applied: %s', bot.name, error)
+    }
+  }
+  // One step on the route it runs on, continued down the Bot's own sequence when that route
+  // runs out of quota before it answers. Each route is tried at most once, and the Bot only
+  // moves to a route that actually answered, so exhausted accounts cannot loop.
+  async function* quotaFailoverStep(stream, options, ref, refs, bot) {
+    const was = bot?.model
+    let emitted = false
+    let attempt = stream
+    let attemptRef = ref
+    for (let hop = 0; ; hop += 1) {
+      let ended = null
+      let thrown = null
+      try {
+        for await (const chunk of attempt()) {
+          if (chunk?.type === 'finish') {
+            if (chunk.reason?.kind === 'error' && !emitted && !options.signal?.aborted && quotaExhausted(chunk.reason.failure)) {
+              ended = chunk
+              break
+            }
+            // Only an answer moves the Bot: another failure, an abort or a refused route
+            // keeps the model the Bot has.
+            if (chunk.reason?.kind === 'stop') await adoptQuotaPeer(bot, attemptRef, was)
+            yield chunk
+            return
+          }
+          if (chunk?.type !== 'usage') emitted = true
+          yield chunk
+        }
+      } catch (error) {
+        if (emitted || options.signal?.aborted || !quotaExhausted(error)) throw error
+        thrown = error
+      }
+      // Only a failure before any answer was streamed can be retried: the user would
+      // otherwise see the same beginning twice.
+      const nextRef = ended === null && thrown === null ? undefined : refs[hop]
+      if (nextRef === undefined) {
+        // Nothing left to try: the last route's own failure is what the turn sees.
+        if (ended !== null) yield ended
+        else if (thrown !== null) throw thrown
+        return
+      }
+      rt.warn?.('ds-bot: %s ran out of quota on %s, retrying the step on %s', bot?.name ?? 'a Bot', attemptRef, nextRef)
+      attemptRef = nextRef
+      attempt = () => streamReroutedStep(options, splitRef(nextRef), bot)
+    }
+  }
   ctx.on?.('llm/stream', (options, next) => {
     if (routedSteps.has(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest?.(options)) return next()
     return (async function* routeOrchestratorStep() {
@@ -754,6 +863,10 @@ export function install(rt) {
         return
       }
       const bot = rt.botOf?.(rt.selfOf?.(options.sessionId))
+      // The route this step runs on: the request's own, or the executor's when 1+1 sends
+      // an execution continuation there.
+      let stepRef = options.provider && options.model ? `${options.provider}/${options.model}` : ''
+      let stepStream
       const plannerRef = bot?.appliedModel ?? bot?.model
       const execRef = bot === undefined ? undefined : await desiredExecutorModel(bot)
       if (plannerRef && execRef && execRef !== plannerRef) {
@@ -761,13 +874,22 @@ export function install(rt) {
         if (decision.role === 'executor') {
           const execRoute = splitRef(execRef)
           if (execRoute?.provider && execRoute?.model && (options.provider !== execRoute.provider || options.model !== execRoute.model)) {
-            yield* streamReroutedStep(options, execRoute, bot)
-            return
+            stepRef = execRef
+            stepStream = () => streamReroutedStep(options, execRoute, bot)
           }
         }
       }
-      const activeRef = options.provider && options.model ? `${options.provider}/${options.model}` : ''
-      const neonRef = ARGON_MODEL.test(activeRef) ? argonFallbackRef(activeRef, usableOf(await catalog())) : undefined
+      // Either route a Planner or Coder step runs on can be out of quota.
+      const quotaRefs = await quotaFallbackRefs(bot, stepRef)
+      if (quotaRefs !== undefined) {
+        yield* quotaFailoverStep(stepStream ?? (() => next()), options, stepRef, quotaRefs, bot)
+        return
+      }
+      if (stepStream !== undefined) {
+        yield* stepStream()
+        return
+      }
+      const neonRef = ARGON_MODEL.test(stepRef) ? argonFallbackRef(stepRef, usableOf(await catalog())) : undefined
       if (neonRef === undefined) {
         yield* next()
         return
@@ -793,7 +915,7 @@ export function install(rt) {
         fallback = true
       }
       if (!fallback) return
-      rt.warn?.('ds-bot: %s unavailable at runtime, falling back to %s', activeRef, neonRef)
+      rt.warn?.('ds-bot: %s unavailable at runtime, falling back to %s', stepRef, neonRef)
       yield* streamReroutedStep(options, neonRoute, bot)
     })()
   })
