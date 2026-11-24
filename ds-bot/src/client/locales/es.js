@@ -1278,6 +1278,8 @@ export const ES = {
   'Voice chat with {name}': 'Chat de voz con {name}',
   'Resume listening': 'Reanudar escucha',
   Pause: 'Pausar',
+  'Expand voice chat': 'Expandir chat de voz',
+  'Minimize voice chat': 'Minimizar chat de voz',
   'End voice chat': 'Finalizar chat de voz',
   'Recognizing…': 'Reconociendo…',
   'Voice input needs its speech model': 'La entrada de voz necesita su modelo de voz',

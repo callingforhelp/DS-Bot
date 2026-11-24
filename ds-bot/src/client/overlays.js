@@ -76,6 +76,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const opening = openingModel({ pending: ui.pendingOpen ?? null, current, roster })
   const paletteToken = ui.palette?.token
   const groupSearchToken = ui.groupSearch?.token
+  const voiceOwner = ui.voice ? (roster.byId[ui.voice]?.id ?? roster.roomsById[ui.voice]?.id ?? ui.voice) : null
+  const currentOwner = current ? (roster.byId[current]?.id ?? roster.roomsById[current]?.id ?? current) : null
+  const voiceOnOwnConversation = ui.voice ? (current === null || current === ui.voice || currentOwner === voiceOwner) : false
   return h(Fragment, null,
     h(OverlayBoundary, { key: 'ds-bot:notifications', name: 'notifications', notify: false },
       h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, useWork, actions })),
@@ -107,7 +110,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     ui.voice ? h(OverlayBoundary, {
       name: 'voice', reset: ui.voice,
       onDismiss: () => actions.closeVoice?.(), actions,
-    }, createPortal(h(VoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft: layout.column, roster, actions, useSessions, useSessionStatus }), document.body)) : null,
+    }, createPortal(h(VoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft: layout.column, panelShown: layout.panel === 'shown', panelOverlay: layout.panel === 'overlay', onOwnConversation: voiceOnOwnConversation, roster, actions, useSessions, useSessionStatus }), document.body)) : null,
     menu ? h(OverlayBoundary, {
       name: 'menu', active: !menuLeaving, notify: !menuLeaving,
       reset: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`,

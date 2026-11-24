@@ -1364,6 +1364,8 @@ const ZH = {
   'Voice chat with {name}': '和 {name} 语音对话',
   'Resume listening': '继续听',
   Pause: '暂停',
+  'Expand voice chat': '展开语音对话',
+  'Minimize voice chat': '收起语音对话',
   'End voice chat': '结束语音对话',
   'Recognizing…': '识别中…',
   'Voice input needs its speech model': '语音输入还没有语音模型',

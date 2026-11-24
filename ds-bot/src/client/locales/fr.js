@@ -1253,6 +1253,8 @@ export const FR = {
   "Voice chat with {name}": "Discussion vocale avec {name}",
   "Resume listening": "Reprendre l’écoute",
   "Pause": "Pause",
+  "Expand voice chat": "Agrandir la discussion vocale",
+  "Minimize voice chat": "Réduire la discussion vocale",
   "End voice chat": "Terminer la discussion vocale",
   "Recognizing…": "Reconnaissance…",
   "Voice input needs its speech model": "La saisie vocale nécessite son modèle vocal",
