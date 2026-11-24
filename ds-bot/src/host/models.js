@@ -77,9 +77,12 @@ export function quotaExhausted(error) {
   if (QUOTA_CODES.has(code)) return true
   const status = Number(failure.status)
   if (status === 429 || status === 402) return true
+  // A code that names its own kind decides, so a request error whose text happens to
+  // mention rate limiting is not read as an account running out.
+  if (NON_QUOTA_CODES.has(code)) return false
+  // Ambiguous provider errors (PI_AI_ERROR and the like) are read by their wording.
   const message = String(failure.message ?? error.message ?? error)
   if (QUOTA_PHRASE.test(message)) return true
-  if (NON_QUOTA_CODES.has(code)) return false
   if (status >= 400 && status < 500) return false
   return QUOTA_WORD.test(message)
 }
@@ -789,29 +792,36 @@ export function install(rt) {
     return refs.length > 0 ? refs : undefined
   }
   // Keep the Bot on the route that answered, so its next steps and turns do not spend a
-  // request on the exhausted one. `was` is the model the step started on: a selection the
-  // user or a Main Bot made while the step ran is newer than this switch and stands. A save
-  // or an apply that fails leaves the answer alone.
-  async function adoptQuotaPeer(bot, peerRef, was) {
-    if (bot === undefined || bot.model === peerRef || bot.model !== was) return
-    bot.model = peerRef
-    delete bot.blocked
+  // request on the exhausted one. `slot` is the selection the step ran on and `ref` that
+  // route: a model picked while the step was routed or answered is newer than this switch
+  // and stands. A save or an apply that fails leaves the answer alone.
+  async function adoptQuotaPeer(bot, peerRef, slot, ref, routedPrimary) {
+    if (bot === undefined) return
+    // The team state can be reloaded while a step runs, so read the Bot again instead of
+    // trusting the object the step was routed with.
+    const live = rt.botOf?.(bot.id) ?? bot
+    if (live[slot] === peerRef) return
+    if (slot === 'model' ? live.model !== ref : live.model !== routedPrimary) return
+    if (slot === 'executorModel' && live.executorModel !== undefined && live.executorModel !== ref) return
+    live[slot] = peerRef
+    delete live.blocked
     try {
       await rt.save?.()
     } catch (error) {
-      rt.warn?.('ds-bot: the model switch of %s was not saved: %s', bot.name, error)
+      rt.warn?.('ds-bot: the model switch of %s was not saved: %s', live.name, error)
     }
+    // The executor is read per step, so only the primary model has to be applied.
+    if (slot !== 'model') return
     try {
-      await applyModel(bot, { force: true })
+      await applyModel(live, { force: true })
     } catch (error) {
-      rt.warn?.('ds-bot: the model switch of %s was not applied: %s', bot.name, error)
+      rt.warn?.('ds-bot: the model switch of %s was not applied: %s', live.name, error)
     }
   }
   // One step on the route it runs on, continued down the Bot's own sequence when that route
   // runs out of quota before it answers. Each route is tried at most once, and the Bot only
   // moves to a route that actually answered, so exhausted accounts cannot loop.
-  async function* quotaFailoverStep(stream, options, ref, refs, bot) {
-    const was = bot?.model
+  async function* quotaFailoverStep(stream, options, ref, refs, bot, slot, routedPrimary) {
     let emitted = false
     let attempt = stream
     let attemptRef = ref
@@ -825,9 +835,9 @@ export function install(rt) {
               ended = chunk
               break
             }
-            // Only an answer moves the Bot: another failure, an abort or a refused route
-            // keeps the model the Bot has.
-            if (chunk.reason?.kind === 'stop') await adoptQuotaPeer(bot, attemptRef, was)
+            // A step that stops or hands over tool calls is complete; another failure, an
+            // abort or a refused route keeps the model the Bot has.
+            if (chunk.reason?.kind === 'stop' || chunk.reason?.kind === 'tool-calls') await adoptQuotaPeer(bot, attemptRef, slot, ref, routedPrimary)
             yield chunk
             return
           }
@@ -863,6 +873,11 @@ export function install(rt) {
         return
       }
       const bot = rt.botOf?.(rt.selfOf?.(options.sessionId))
+      // The selection the step runs on, and the value it had before any routing await: a
+      // model picked while the catalog loads is newer than this step and must not be
+      // overwritten by a switch back to the route that answered.
+      const routedPrimary = bot?.model
+      let slot = 'model'
       // The route this step runs on: the request's own, or the executor's when 1+1 sends
       // an execution continuation there.
       let stepRef = options.provider && options.model ? `${options.provider}/${options.model}` : ''
@@ -874,6 +889,7 @@ export function install(rt) {
         if (decision.role === 'executor') {
           const execRoute = splitRef(execRef)
           if (execRoute?.provider && execRoute?.model && (options.provider !== execRoute.provider || options.model !== execRoute.model)) {
+            slot = 'executorModel'
             stepRef = execRef
             stepStream = () => streamReroutedStep(options, execRoute, bot)
           }
@@ -882,7 +898,7 @@ export function install(rt) {
       // Either route a Planner or Coder step runs on can be out of quota.
       const quotaRefs = await quotaFallbackRefs(bot, stepRef)
       if (quotaRefs !== undefined) {
-        yield* quotaFailoverStep(stepStream ?? (() => next()), options, stepRef, quotaRefs, bot)
+        yield* quotaFailoverStep(stepStream ?? (() => next()), options, stepRef, quotaRefs, bot, slot, routedPrimary)
         return
       }
       if (stepStream !== undefined) {

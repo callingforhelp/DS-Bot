@@ -124,6 +124,7 @@ test('quotaExhausted reads quota, rate-limit and usage-limit failures, and nothi
   assert.equal(quotaExhausted(undefined), false)
   // A structured failure that names its own kind is not overridden by its wording.
   assert.equal(quotaExhausted({ code: 'INVALID_REQUEST', status: 400, message: 'The response schema property "quota" is invalid' }), false)
+  assert.equal(quotaExhausted({ code: 'INVALID_REQUEST', status: 400, message: 'Unsupported field: rate_limit' }), false)
   assert.equal(quotaExhausted({ status: 400, message: 'quota is not a number' }), false)
   // Account-level wording still counts wherever the provider puts it.
   assert.equal(quotaExhausted({ code: 'PI_AI_ERROR', status: 400, message: "You've reached your usage limit for this model" }), true)
@@ -332,6 +333,7 @@ test('a Bot outside the pair keeps its model when its quota runs out', async (t)
 test('a failure that is not about quota does not fail over', async (t) => {
   for (const failure of [
     { code: 'INVALID_REQUEST', status: 400, message: 'bad request' },
+    { code: 'INVALID_REQUEST', status: 400, message: 'Unsupported field: rate_limit' },
     { code: 'AUTH', status: 401, message: 'invalid key' },
     { code: 'CONTENT_POLICY', message: 'refused' },
     { code: 'SERVER', status: 500, message: 'upstream failed' },
@@ -605,4 +607,102 @@ test('a model chosen while the peer answers is not overwritten by the failover',
   assert.equal(chunks.at(-1).reason.kind, 'stop')
   assert.equal(bot('p1').model, 'deepseek/v4')
   assert.equal(state().bots.p1.model, 'deepseek/v4')
+})
+
+test('a peer that answers with tool calls is adopted, so the next step skips the exhausted route', async (t) => {
+  const { calls, tool, collect, bot, stop } = start({
+    ...TEAM,
+    stream: (options) => (options.provider === 'studio-pool'
+      ? finishError({ code: 'QUOTA', message: 'quota exhausted' })(options)
+      : (async function* () {
+          yield { type: 'text-delta', index: 0, text: 'calling a tool' }
+          yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        })()),
+  })
+  t.after(stop)
+  await tool('list_bots', {}, 'm1')
+
+  const first = await collect(step('p1', NEON))
+  assert.equal(first.at(-1).reason.kind, 'tool-calls')
+  assert.equal(bot('p1').model, LIFTGATE)
+
+  calls.length = 0
+  await collect(step('p1', bot('p1').model))
+  assert.deepEqual(calls, [{ provider: 'liftgate', model: 'gemini-pro-orchestrator-neon' }])
+})
+
+test('an executor route that runs out of quota moves the executor, not the primary', async (t) => {
+  const { calls, tool, collect, bot, stop } = start({
+    team: {
+      ...TEAM,
+      bots: {
+        ...TEAM.bots,
+        p1: { ...TEAM.bots.p1, model: 'deepseek/v4', appliedModel: 'deepseek/v4', executorModel: LIFTGATE },
+      },
+    },
+    stream: (options) => (options.provider === 'liftgate'
+      ? finishError({ code: 'QUOTA', message: 'quota exhausted' })(options)
+      : defaultStream(options)),
+  })
+  t.after(stop)
+  await tool('list_bots', {}, 'm1')
+
+  const continuation = [
+    { role: 'user', content: [{ type: 'text', text: 'Edit the file' }] },
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'edit', name: 'edit', arguments: '{}' }] },
+    { role: 'tool', toolCallId: 'edit', isError: false, content: [{ type: 'text', text: 'result' }] },
+  ]
+  const chunks = await collect({ sessionId: 'p1', provider: 'deepseek', model: 'v4', messages: continuation })
+  assert.deepEqual(calls, [
+    { provider: 'liftgate', model: 'gemini-pro-orchestrator-neon' },
+    { provider: 'studio-pool', model: 'gemini-4-neon' },
+  ])
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  // The failing selection was the executor, so it is the one that moves.
+  assert.equal(bot('p1').model, 'deepseek/v4')
+  assert.equal(bot('p1').executorModel, NEON)
+
+  // The next continuation goes straight to the route that answered.
+  calls.length = 0
+  await collect({ sessionId: 'p1', provider: 'deepseek', model: 'v4', messages: continuation })
+  assert.deepEqual(calls, [{ provider: 'studio-pool', model: 'gemini-4-neon' }])
+})
+
+test('a model chosen while the route lookup is pending is not overwritten', async (t) => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let gated = false
+  let botOf
+  const { ctx, rt, calls, tool, collect, bot, state, stop } = start({
+    ...TEAM,
+    stream: (options) => (options.provider === 'studio-pool'
+      ? finishError({ code: 'QUOTA', message: 'quota exhausted' })(options)
+      : defaultStream(options)),
+  })
+  botOf = bot
+  t.after(stop)
+  await tool('list_bots', {}, 'm1')
+  const listModels = ctx.llm.listModels
+  ctx.llm.listModels = async (provider) => {
+    if (!gated) {
+      gated = true
+      await gate
+    }
+    return listModels(provider)
+  }
+  rt.dropCatalog()
+
+  // Hold the step inside its first catalog lookup, pick another model, then let it route.
+  const pending = collect(step('p1', NEON))
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(gated, true, 'the step is parked in the catalog lookup')
+  await rt.updateBot('p1', { model: 'deepseek/v4' })
+  release()
+  const chunks = await pending
+
+  // The old Studio Pool request still answered on Liftgate, but the newer selection stays.
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.equal(botOf('p1').model, 'deepseek/v4')
+  assert.equal(state().bots.p1.model, 'deepseek/v4')
+  assert.equal(calls.filter(call => call.provider === 'liftgate').length, 1)
 })
