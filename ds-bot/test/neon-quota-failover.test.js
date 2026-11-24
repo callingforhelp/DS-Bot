@@ -706,3 +706,29 @@ test('a model chosen while the route lookup is pending is not overwritten', asyn
   assert.equal(state().bots.p1.model, 'deepseek/v4')
   assert.equal(calls.filter(call => call.provider === 'liftgate').length, 1)
 })
+
+test('a model that answers is never abandoned for another', async (t) => {
+  for (const [sessionId, botId, ref] of [
+    ['p1', 'p1', NEON],
+    ['c1', 'c1', DEEPSEEK],
+  ]) await t.test(`${TEAM.bots[botId].name} on ${ref}`, async (t) => {
+    const { rt, calls, tool, collect, state, bot, stop } = start({ ...TEAM })
+    t.after(stop)
+    await tool('list_bots', {}, 'm1')
+    const warn = t.mock.method(rt, 'warn')
+    const savedBefore = JSON.stringify(state().bots[botId])
+
+    const chunks = await collect(step(sessionId, ref))
+
+    // The answer came from the model the Bot is already on: one call, no retry, no switch.
+    assert.equal(chunks.at(-1).type, 'finish')
+    assert.equal(chunks.at(-1).reason.kind, 'stop')
+    assert.deepEqual(calls, [route(ref)])
+    assert.equal(bot(botId).model, ref)
+    assert.equal(bot(botId).executorModel, undefined)
+    assert.equal(state().bots[botId].model, ref)
+    assert.equal(state().bots[botId].executorModel, undefined)
+    assert.equal(JSON.stringify(state().bots[botId]), savedBefore)
+    assert.equal(warn.mock.calls.filter(call => /quota/i.test(String(call.arguments[0]))).length, 0)
+  })
+})
