@@ -1253,6 +1253,8 @@ export const JA = {
   "Voice chat with {name}": "{name} と音声チャット",
   "Resume listening": "聞き取りを再開",
   "Pause": "一時停止",
+  "Expand voice chat": "音声チャットを展開",
+  "Minimize voice chat": "音声チャットを最小化",
   "End voice chat": "音声チャットを終了",
   "Recognizing…": "認識中…",
   "Voice input needs its speech model": "音声入力には音声モデルが必要です",

@@ -1278,6 +1278,8 @@ export const KO = {
   'Voice chat with {name}': '{name}와(과) 음성 대화',
   'Resume listening': '다시 듣기',
   Pause: '일시 중지',
+  'Expand voice chat': '음성 대화 펼치기',
+  'Minimize voice chat': '음성 대화 최소화',
   'End voice chat': '음성 대화 종료',
   'Recognizing…': '인식 중…',
   'Voice input needs its speech model': '음성 입력을 사용하려면 음성 모델이 필요합니다',

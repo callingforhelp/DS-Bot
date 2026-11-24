@@ -1278,6 +1278,8 @@ export const DE = {
   'Voice chat with {name}': 'Sprachchat mit {name}',
   'Resume listening': 'Weiter zuhören',
   Pause: 'Pausieren',
+  'Expand voice chat': 'Sprachchat erweitern',
+  'Minimize voice chat': 'Sprachchat minimieren',
   'End voice chat': 'Sprachchat beenden',
   'Recognizing…': 'Wird erkannt…',
   'Voice input needs its speech model': 'Die Spracheingabe benötigt ein Sprachmodell',

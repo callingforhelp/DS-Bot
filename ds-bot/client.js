@@ -1371,6 +1371,8 @@ var JA = {
   "Voice chat with {name}": "{name} と音声チャット",
   "Resume listening": "聞き取りを再開",
   "Pause": "一時停止",
+  "Expand voice chat": "音声チャットを展開",
+  "Minimize voice chat": "音声チャットを最小化",
   "End voice chat": "音声チャットを終了",
   "Recognizing…": "認識中…",
   "Voice input needs its speech model": "音声入力には音声モデルが必要です",
@@ -4152,6 +4154,8 @@ var KO = {
   "Voice chat with {name}": "{name}와(과) 음성 대화",
   "Resume listening": "다시 듣기",
   Pause: "일시 중지",
+  "Expand voice chat": "음성 대화 펼치기",
+  "Minimize voice chat": "음성 대화 최소화",
   "End voice chat": "음성 대화 종료",
   "Recognizing…": "인식 중…",
   "Voice input needs its speech model": "음성 입력을 사용하려면 음성 모델이 필요합니다",
@@ -6942,6 +6946,8 @@ var ES = {
   "Voice chat with {name}": "Chat de voz con {name}",
   "Resume listening": "Reanudar escucha",
   Pause: "Pausar",
+  "Expand voice chat": "Expandir chat de voz",
+  "Minimize voice chat": "Minimizar chat de voz",
   "End voice chat": "Finalizar chat de voz",
   "Recognizing…": "Reconociendo…",
   "Voice input needs its speech model": "La entrada de voz necesita su modelo de voz",
@@ -9696,6 +9702,8 @@ var FR = {
   "Voice chat with {name}": "Discussion vocale avec {name}",
   "Resume listening": "Reprendre l’écoute",
   "Pause": "Pause",
+  "Expand voice chat": "Agrandir la discussion vocale",
+  "Minimize voice chat": "Réduire la discussion vocale",
   "End voice chat": "Terminer la discussion vocale",
   "Recognizing…": "Reconnaissance…",
   "Voice input needs its speech model": "La saisie vocale nécessite son modèle vocal",
@@ -12477,6 +12485,8 @@ var DE = {
   "Voice chat with {name}": "Sprachchat mit {name}",
   "Resume listening": "Weiter zuhören",
   Pause: "Pausieren",
+  "Expand voice chat": "Sprachchat erweitern",
+  "Minimize voice chat": "Sprachchat minimieren",
   "End voice chat": "Sprachchat beenden",
   "Recognizing…": "Wird erkannt…",
   "Voice input needs its speech model": "Die Spracheingabe benötigt ein Sprachmodell",
@@ -15341,6 +15351,8 @@ var ZH = {
   "Voice chat with {name}": "和 {name} 语音对话",
   "Resume listening": "继续听",
   Pause: "暂停",
+  "Expand voice chat": "展开语音对话",
+  "Minimize voice chat": "收起语音对话",
   "End voice chat": "结束语音对话",
   "Recognizing…": "识别中…",
   "Voice input needs its speech model": "语音输入还没有语音模型",
@@ -18197,9 +18209,9 @@ function writeSidebar(value, storage = globalThis.localStorage) {
 
 // src/client/styles.js
 var SHELL_CSS = `
-body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-card) 82%,var(--bt-active));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.06),inset 0 .5px 0 rgba(255,255,255,.8);--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace)}
+body{--bt-im-telegram:#229ed9;--bt-voice-clearance:88px;--bt-voice-away-h:72px;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-card) 82%,var(--bt-active));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.06),inset 0 .5px 0 rgba(255,255,255,.8);--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace)}
 /* iOS waits out a double-tap zoom on buttons; the plugin's own controls never zoom. */
-:is(.bt-tool,.bt-menu button,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-fold,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-side-send,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove){touch-action:manipulation}
+:is(.bt-tool,.bt-menu button,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-fold,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-side-send,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove,.bt-voice-btn,.bt-voice-setup,.bt-voice-compact-setup){touch-action:manipulation}
 :is(.bt-round,.bt-you,.bt-account,.bt-color,.bt-color span,.bt-swatch,.bt-icon-btn,.bt-avatar-trigger,.bt-avatar-pencil,.bt-plus,.bt-mic,.bt-voice,.bt-task-day,.bt-task-off-mark,.bt-mark-img,.bt-cluster-more,.bt-cluster-you,.bt-unread,.bt-dot,.bt-option-icon,.bt-nc-plus,.bt-nc-send,.bt-pile-face,.bt-dropzone img,.bt-settings-close,.bt-voice-ring,.bt-voice-btn,.bt-react-strip button,.bt-palette-cmd,.bt-palette-agent,.bt-mem-empty-mark,.bt-mem-send,.bt-mem-spin){corner-shape:round}
 body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-card) 65%,var(--bt-active));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 .5px 0 rgba(255,255,255,.12);--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a}
 ${Object.entries(INKS).map(([name, [light]]) => `body{--bt-ink-${name}:${light}}`).join("")}
@@ -19183,13 +19195,15 @@ html:not([data-windows-titlebar]) [class*="_footArea"],:not([class*="_collapsed"
 .bt-voice-orb{position:relative;width:200px;height:200px;display:grid;place-items:center;margin-bottom:8px}
 .bt-voice-ring{position:absolute;inset:34px;border-radius:50%;background:var(--bt-hover);transform:scale(calc(1 + var(--bt-level,0) * .55));transition:transform .08s linear}
 .bt-voice-ring-2{inset:14px;background:none;box-shadow:inset 0 0 0 1px var(--bt-line-2);transform:scale(calc(.94 + var(--bt-level,0) * .3));opacity:.8}
-.bt-voice-stage[data-phase=thinking] .bt-voice-ring{animation:bt-voice-breathe 1.6s ease-in-out infinite}
-.bt-voice-stage[data-phase=speaking] .bt-voice-ring{animation:bt-voice-speak .9s ease-in-out infinite}
-.bt-voice-stage[data-phase=standby] .bt-voice-ring{opacity:.45;transform:scale(.94)}
-.bt-voice-stage[data-phase=standby] .bt-voice-ring-2{opacity:.35;transform:scale(.9)}
+.bt-voice-stage[data-phase=thinking] .bt-voice-ring,.bt-voice-compact[data-phase=thinking] .bt-voice-ring{animation:bt-voice-breathe 1.6s ease-in-out infinite}
+.bt-voice-stage[data-phase=speaking] .bt-voice-ring,.bt-voice-compact[data-phase=speaking] .bt-voice-ring{animation:bt-voice-speak .9s ease-in-out infinite}
+.bt-voice-stage[data-phase=standby] .bt-voice-ring,.bt-voice-compact[data-phase=standby] .bt-voice-ring{opacity:.45;transform:scale(.94)}
+.bt-voice-stage[data-phase=standby] .bt-voice-ring-2,.bt-voice-compact[data-phase=standby] .bt-voice-ring-2{opacity:.35;transform:scale(.9)}
+.bt-voice-compact[data-phase=paused] .bt-voice-ring{opacity:.4;transform:scale(.94)}
+.bt-voice-compact[data-phase=paused] .bt-voice-ring-2{opacity:.3;transform:scale(.9)}
 @keyframes bt-voice-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
 @keyframes bt-voice-speak{0%,100%{transform:scale(1.04)}30%{transform:scale(1.2)}60%{transform:scale(1.1)}}
-.bt-voice-orb>.bt-mark{position:relative}
+.bt-voice-orb>:is(.bt-mark,.bt-cluster),.bt-voice-compact-orb>:is(.bt-mark,.bt-cluster){position:relative}
 .bt-voice-name{font-size:16px;line-height:22px;font-weight:500}
 .bt-voice-meta{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:16px}
 .bt-voice-status{font-size:13px;line-height:18px;color:var(--bt-ink-2);min-height:18px}
@@ -19199,15 +19213,42 @@ html:not([data-windows-titlebar]) [class*="_footArea"],:not([class*="_collapsed"
 .bt-voice-setup:hover{background:var(--bt-active)}
 .bt-voice-bar{display:flex;gap:16px;padding:0 0 32px}
 .bt-voice-btn{position:relative;width:52px;height:52px;border-radius:50%;border:0;background:var(--bt-hover);color:var(--bt-ink);display:grid;place-items:center;cursor:pointer;transition:background-color .15s ease,transform .12s ease}
-.bt-voice-btn:hover{background:var(--bt-active)}
-.bt-voice-btn:active{transform:scale(.94)}
+.bt-voice-btn:hover:not(:disabled){background:var(--bt-active)}
+.bt-voice-btn:active:not(:disabled){transform:scale(.94)}
+.bt-voice-btn:disabled{opacity:.35;cursor:default}
 .bt-voice-btn[aria-pressed=true]{background:var(--bt-user);color:var(--bt-user-ink)}
 .bt-voice-slash{position:absolute;width:24px;height:2px;border-radius:1px;background:currentColor;transform:rotate(-45deg)}
 .bt-voice-end{background:#ff3e51;color:#fff}
 .bt-voice-end:hover{background:#e02135}
+.bt-voice-compact-wrap{position:fixed;bottom:0;z-index:45;pointer-events:none;container-type:inline-size;container-name:bt-voice-bar;display:flex;justify-content:center;padding:0 11px calc(13px + env(safe-area-inset-bottom,0px)) 16px;box-sizing:border-box;transition:left ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing},right ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-voice-compact-wrap[data-dragging]{transition:none}
+.bt-voice-compact-wrap[data-away]{padding-bottom:8px}
+@media (max-width:${DSH_NARROW - 1}px) and (pointer:coarse){.bt-voice-compact-wrap{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-bottom:max(24px,env(safe-area-inset-bottom,0px))}.bt-voice-compact-wrap[data-away]{padding-bottom:8px}}
+.bt-voice-compact{pointer-events:auto;width:100%;max-width:min(992px,100%);min-height:56px;display:flex;align-items:center;gap:10px;padding:8px 12px;box-sizing:border-box;border-radius:22px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);font-family:var(--bt-font);animation:bt-pop-lift ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out}
+.bt-voice-compact-orb{position:relative;flex:none;width:40px;height:40px;display:grid;place-items:center}
+.bt-voice-compact-orb .bt-voice-ring{inset:3px}
+.bt-voice-compact-orb .bt-voice-ring-2{inset:0}
+.bt-voice-compact-mid{flex:1;min-width:0;overflow:hidden;display:flex;flex-direction:column;justify-content:center;gap:2px}
+.bt-voice-compact-top{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-voice-compact-name{font-size:13px;line-height:18px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+.bt-voice-compact-status{font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bt-voice-compact-meta{flex:none}
+.bt-voice-compact-sub{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;font-size:12px;line-height:16px}
+.bt-voice-compact-caption{flex:1;min-width:0;color:var(--bt-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-voice-compact-note{flex:1;min-width:0;color:var(--bt-danger);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-voice-compact-note[data-preparing]{color:var(--bt-ink-2)}
+.bt-voice-compact-setup{flex:none;max-width:100%;height:24px;padding:0 10px;border-radius:999px;border:0;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color .12s ease,${spring(SPRING_TAP, "scale")}}
+.bt-voice-compact-setup:hover{background:var(--bt-active)}
+.bt-voice-compact-setup:active{scale:.96}
+.bt-voice-compact-actions{display:flex;align-items:center;gap:6px;flex:none}
+.bt-voice-compact-btn{width:34px;height:34px}
+.bt-voice-compact-btn .bt-voice-slash{width:18px}
+@media (max-width:640px){.bt-voice-compact-meta{display:none}}
+@container bt-voice-bar (max-width:520px){.bt-voice-compact-meta{display:none}}
+@container bt-voice-bar (max-width:400px){.bt-voice-compact{flex-wrap:wrap;gap:6px 8px;padding:8px 10px}.bt-voice-compact-orb{width:34px;height:34px;order:1}.bt-voice-compact-actions{order:2;margin-left:auto;gap:4px}.bt-voice-compact-btn{width:32px;height:32px}.bt-voice-compact-btn .bt-voice-slash{width:16px}.bt-voice-compact-mid{order:3;flex:1 0 100%;width:100%}.bt-voice-compact-top{flex-wrap:wrap;gap:2px 6px}}
 @keyframes bt-fade{from{opacity:0}to{opacity:1}}
 @keyframes bt-blur-in{from{opacity:0;filter:var(--bt-fx-blur-2,blur(2px))}to{opacity:1;filter:none}}
-@media (prefers-reduced-motion:reduce){.bt-voice-pane,.bt-voice-caption,.bt-voice-ring{animation:none!important}}
+@media (prefers-reduced-motion:reduce){.bt-voice-pane,.bt-voice-compact-wrap,.bt-voice-compact,.bt-voice-caption,.bt-voice-ring{animation:none!important;transition:none!important}}
 /* A bubble takes the set share of the column, as the user's does; 82px stays free for
    the hover toolbar beside it: a 6px margin and three 24px tools 2px apart. */
 .bt-msg{display:flex;flex-direction:column;align-items:flex-start;max-width:min(calc(var(--bt-msg-w) * 100%),calc(100% - 82px))}
@@ -19362,7 +19403,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-select option{background-color:var(--bt-card);color:var(--bt-ink)}
 :where([class^="bt-"],[class*=" bt-"]):where(button,a,[tabindex],[role="button"],[role="tab"],[role="menuitem"]):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 :is(.bt-input,.bt-select):focus-visible{border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
-:is(.bt-round,.bt-icon-btn,.bt-soft,.bt-send,.bt-mini,.bt-pill,.bt-plus,.bt-mic,.bt-voice,.bt-account,.bt-title-toggle,.bt-settings-close,.bt-avatar-trigger,.bt-shape,.bt-color,.bt-swatch,.bt-more,.bt-mem-row,.bt-mem-send,.bt-seg button,.bt-connector-link,.bt-fb-primary,.bt-toast-link,.bt-member-open,.bt-member-stop,.bt-goal-checks,.bt-goal-back,.bt-goal-step,.bt-news-jump,.bt-news-x,.bt-paste-put,.bt-paste-x,.bt-side-send,.bt-x,.bt-palette-clear):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+:is(.bt-round,.bt-icon-btn,.bt-soft,.bt-send,.bt-mini,.bt-pill,.bt-plus,.bt-mic,.bt-voice,.bt-account,.bt-title-toggle,.bt-settings-close,.bt-avatar-trigger,.bt-shape,.bt-color,.bt-swatch,.bt-more,.bt-mem-row,.bt-mem-send,.bt-seg button,.bt-connector-link,.bt-fb-primary,.bt-toast-link,.bt-member-open,.bt-member-stop,.bt-goal-checks,.bt-goal-back,.bt-goal-step,.bt-news-jump,.bt-news-x,.bt-paste-put,.bt-paste-x,.bt-side-send,.bt-x,.bt-palette-clear,.bt-voice-btn,.bt-voice-setup,.bt-voice-compact-setup):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 :is(.bt-row,.bt-tile,.bt-tab,.bt-avedit-tab,.bt-settings-item,.bt-menu button,.bt-option,.bt-palette-row,button.bt-set-row,.bt-set-search-hit):focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-note{font-size:12px;line-height:16px;color:var(--bt-ink-2);margin-top:6px}
 .bt-set-hint .bt-note.bt-danger{color:var(--bt-danger)}
@@ -19520,6 +19561,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 /* Safe-area padding where full-screen layers and bottom regions meet the device's own bars. */
 .bt-settings-layer,.bt-mem-layer,.bt-palette-layer{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
 .bt-panel{padding-bottom:env(safe-area-inset-bottom,0px)}
+body[data-bt-voice-bar="compact"] .bt-panel[data-overlay]{padding-bottom:calc(var(--bt-voice-clearance,88px) + env(safe-area-inset-bottom,0px))}
 .bt-settings-scroll{padding-bottom:calc(28px + env(safe-area-inset-bottom,0px))}
 .bt-voice-bar{padding-bottom:calc(32px + env(safe-area-inset-bottom,0px))}
 .bt-exchange .bt-dialog-foot{padding-bottom:calc(28px + env(safe-area-inset-bottom,0px))}
@@ -19569,7 +19611,8 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 }
 @media (prefers-reduced-motion:reduce){:root{--bt-fx-blur-2:none;--bt-fx-blur-3:none;--bt-fx-blur-4:none;--bt-fx-blur-5:none;--bt-fx-blur-6:none}}
 body[data-bt-effects=reduced],body[data-bt-effects=off],body[data-bt-os=windows]{--dsw-menu-backdrop-filter:none;--dsw-mask-blur:none;--dsw-specific-menu:var(--bt-main);--dsw-menu-surface-fill:var(--bt-main);--bt-glass-bg:var(--bt-card);--bt-fx-blur-2:none;--bt-fx-blur-3:none;--bt-fx-blur-4:none;--bt-fx-blur-5:none;--bt-fx-blur-6:none}
-body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) :is(.bt-pill,.bt-island,.bt-drop,.bt-avedit,.bt-scrim,.bt-react-strip,.bt-menu,.bt-palette,.bt-import-menu,.bt-cbar,.bt-pmenu-pop,.bt-update-pop,.bt-bcard-x,.bt-us-tip,.bt-reading){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) :is(.bt-pill,.bt-island,.bt-drop,.bt-avedit,.bt-scrim,.bt-react-strip,.bt-menu,.bt-palette,.bt-import-menu,.bt-cbar,.bt-pmenu-pop,.bt-update-pop,.bt-bcard-x,.bt-us-tip,.bt-reading,.bt-voice-compact){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+@media (hover:none){.bt-voice-compact{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:var(--bt-card)!important}}
 /* Windows: one backdrop-filter on the page turns all of its ClearType text to grayscale, which reads as blurry. */
 body[data-bt-os=windows] :is([data-composer-card],[class*="_toBottomSlot"]>button){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-bcard-x{background:var(--bt-main)}
@@ -19683,6 +19726,8 @@ html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,i
 /* The goal/approval island's pod hangs off the header over the transcript's first message. */
 body[data-bt-goal] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(90px + env(safe-area-inset-top,0px))!important}
 body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(120px + env(safe-area-inset-top,0px))!important}
+body[data-bt-voice="compact"] [class*="_scroll"]:has(> [class*="_column"]){padding-bottom:calc(var(--bt-voice-clearance,88px) + env(safe-area-inset-bottom,0px))!important}
+body[data-bt-voice-away="compact"] [class*="_scroll"]:has(> [class*="_column"]){padding-bottom:calc(var(--bt-voice-away-h,72px) + 8px)!important}
 /* The shell's running status keeps its slot but hosts nothing visible: the activity
    row mounts at the flow's end, after the shell's pending rows, so an interjection's
    echo always draws above it and the row never jumps. The slot keeps the shell's
@@ -19727,6 +19772,7 @@ body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:
 [data-composer-card]:has(> [data-slot="conversation.input.attachments"] *){border-radius:18px!important}
 [class*="_root"]:has(> [data-composer-card]){padding:0 11px 13px 16px!important}
 [class*="_root"]:has(> [data-composer-card])>[data-composer-card]{max-width:min(992px,100%)!important}
+body[data-bt-voice="compact"] [class*="_root"]:has(> [data-composer-card]){display:none!important}
 /* Embedded phone browsers may report zero safe-area insets even when the screen
    corners clip content. Keep a minimum gutter as well as honoring larger insets. */
 @media (max-width:${DSH_NARROW - 1}px) and (pointer:coarse){
@@ -19860,6 +19906,8 @@ div:has(> nav [class*="_marks"]){display:none!important}
 }
 [class*="_toBottomSlot"]{justify-content:center!important;padding-right:0!important}
 [data-conversation-scroll] [class*="_toBottomSlot"]{bottom:calc(var(--dsh-composer-height,152px) + 8px)!important}
+body[data-bt-voice="compact"] [data-conversation-scroll] [class*="_toBottomSlot"]{bottom:calc(var(--bt-voice-clearance,88px) + env(safe-area-inset-bottom,0px))!important}
+body[data-bt-voice-away="compact"] [data-conversation-scroll] [class*="_toBottomSlot"]{bottom:calc(var(--dsh-composer-height,152px) + var(--bt-voice-away-h,72px))!important}
 [class*="_toBottomSlot"]>button{width:36px!important;height:36px!important;margin-top:-36px!important;background:var(--bt-glass-bg)!important;-webkit-backdrop-filter:blur(16px) saturate(180%)!important;backdrop-filter:blur(16px) saturate(180%)!important;color:var(--bt-ink)!important;box-shadow:var(--bt-glass-shadow)!important;animation:bt-tobottom-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out;transition:background-color .12s ease,${spring(SPRING_TAP, "scale")}}
 [class*="_toBottomSlot"]>button:active{scale:.9}
 [class*="_toBottomSlot"]>button:hover{background:color-mix(in srgb,var(--bt-ink) 4%,var(--bt-main))!important}
@@ -19868,6 +19916,7 @@ div:has(> nav [class*="_marks"]){display:none!important}
 @keyframes bt-tobottom-in{from{translate:0 8px;scale:.8}}
 [data-bt-news] [class*="_toBottomSlot"]>button{visibility:hidden!important;pointer-events:none!important}
 .bt-news{position:fixed;z-index:30;transform:translateX(-50%);display:inline-flex;align-items:center;overflow:hidden;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);box-shadow:inset 0 0 0 1px rgba(20,20,20,.05),0 1px 3px 0 rgba(0,0,0,.12);font-family:var(--bt-font);animation:bt-news-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-veil-in .16s ease-out}
+body[data-bt-voice-away="compact"] .bt-news[data-direction=down]{margin-bottom:calc(var(--bt-voice-away-h,72px) - 8px)}
 @keyframes bt-news-in{from{translate:0 8px;scale:.9}}
 .bt-news[data-direction=up]{animation-name:bt-news-in-up,bt-veil-in}
 @keyframes bt-news-in-up{from{translate:0 -8px;scale:.9}}
@@ -20468,6 +20517,8 @@ var QueueIcon = lineIcon(["M4 6h12", "M4 10h12", "M4 14h8", "M14 12.5l2 1.5-2 1.
 var CloudIcon = lineIcon(["M6.2 15.5h8.1a3.2 3.2 0 0 0 .4-6.38A4.6 4.6 0 0 0 5.9 7.8 3.6 3.6 0 0 0 6.2 15.5z"]);
 var ArrowUpRightIcon = lineIcon(["M6.5 13.5L13.5 6.5", "M8 6.5h5.5V12"]);
 var ArrowDownLeftIcon = lineIcon(["M13.5 6.5L6.5 13.5", "M12 13.5H6.5V8"]);
+var ExpandIcon = lineIcon(["M11.5 8.5L16 4", "M12 4h4v4", "M8.5 11.5L4 16", "M8 16H4v-4"]);
+var CollapseIcon = lineIcon(["M16 4l-4.5 4.5", "M11.5 4.5v4h4", "M4 16l4.5-4.5", "M4.5 11.5h4v4"]);
 var LayersIcon = lineIcon(["M10 3.5L3 7.25 10 11l7-3.75z", "M3 10.5L10 14.25l7-3.75", "M3 13.75L10 17.5l7-3.75"]);
 var BlocksIcon = lineIcon(["M3.5 3.5h5v5h-5z", "M3.5 11.5h5v5h-5z", "M11.5 11.5h5v5h-5z", "M14 3.5l2.5 2.5L14 8.5 11.5 6z"]);
 var SendIcon = lineIcon(["M16.8 3.5L9.5 10.8", "M16.8 3.5l-4.6 13-2.7-5.7-5.7-2.7z"]);
@@ -49188,7 +49239,7 @@ function useMicLevel(enabled, targetRef) {
     };
   }, [enabled]);
 }
-function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessionStatus }) {
+function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay = false, onOwnConversation = true, paneRight, roster, actions, useSessions, useSessionStatus }) {
   const bot = roster.byId[sessionId];
   const room2 = roster.roomsById[sessionId];
   const name = bot?.name ?? room2?.name ?? t("Bot");
@@ -49210,7 +49261,13 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
   const [note, setNote] = (0, import_react74.useState)("");
   const [cycle, setCycle] = (0, import_react74.useState)(0);
   const [liveAttempt, setLiveAttempt] = (0, import_react74.useState)(0);
+  const [expanded, setExpanded] = (0, import_react74.useState)(false);
+  const [composerOffset, setComposerOffset] = (0, import_react74.useState)(0);
   const orbRef = (0, import_react74.useRef)(null);
+  const compactWrapRef = (0, import_react74.useRef)(null);
+  const compactBarRef = (0, import_react74.useRef)(null);
+  const toggleFocusRef = (0, import_react74.useRef)(null);
+  const restoreToggleFocus = (0, import_react74.useRef)(false);
   const waiting = (0, import_react74.useRef)(null);
   const reply = (0, import_react74.useRef)(lastReply);
   reply.current = lastReply;
@@ -49229,6 +49286,13 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     player.current?.stop();
   };
   const close = () => {
+    if (typeof document !== "undefined" && document.body) {
+      if (document.body.dataset.btVoice === "compact") delete document.body.dataset.btVoice;
+      if (document.body.dataset.btVoiceBar === "compact") delete document.body.dataset.btVoiceBar;
+      if (document.body.dataset.btVoiceAway === "compact") delete document.body.dataset.btVoiceAway;
+      document.body.style.removeProperty("--bt-voice-clearance");
+      document.body.style.removeProperty("--bt-voice-away-h");
+    }
     turn.current += 1;
     liveRef.current?.close();
     liveRef.current = null;
@@ -49237,7 +49301,147 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     stopSpeech();
     actions.closeVoice();
   };
-  useEscape(close);
+  useEscape(close, expanded);
+  (0, import_react74.useEffect)(() => {
+    if (!restoreToggleFocus.current) return void 0;
+    restoreToggleFocus.current = false;
+    const button = toggleFocusRef.current;
+    if (typeof button?.focus === "function") button.focus({ preventScroll: true });
+    return void 0;
+  }, [expanded]);
+  (0, import_react74.useEffect)(() => {
+    if (typeof document === "undefined" || !document.body) return void 0;
+    const body = document.body;
+    const clearVars = () => {
+      body.style.removeProperty("--bt-voice-clearance");
+      body.style.removeProperty("--bt-voice-away-h");
+    };
+    if (expanded) {
+      delete body.dataset.btVoiceBar;
+      delete body.dataset.btVoice;
+      delete body.dataset.btVoiceAway;
+      clearVars();
+      return void 0;
+    }
+    body.dataset.btVoiceBar = "compact";
+    if (onOwnConversation) {
+      body.dataset.btVoice = "compact";
+      delete body.dataset.btVoiceAway;
+    } else {
+      delete body.dataset.btVoice;
+      if (panelOverlay) delete body.dataset.btVoiceAway;
+      else body.dataset.btVoiceAway = "compact";
+    }
+    const syncBarMetrics = () => {
+      const barHeight = Math.round(compactBarRef.current?.getBoundingClientRect?.().height ?? 0);
+      if (barHeight > 0) body.style.setProperty("--bt-voice-clearance", `${Math.max(88, barHeight + 32)}px`);
+      else body.style.removeProperty("--bt-voice-clearance");
+      if (!onOwnConversation && !panelOverlay) {
+        const effectiveBar = barHeight > 0 ? barHeight : 56;
+        body.style.setProperty("--bt-voice-away-h", `${effectiveBar + 16}px`);
+      } else {
+        body.style.removeProperty("--bt-voice-away-h");
+      }
+    };
+    syncBarMetrics();
+    const resizeObs = typeof ResizeObserver === "function" ? new ResizeObserver(syncBarMetrics) : null;
+    if (compactBarRef.current) resizeObs?.observe(compactBarRef.current);
+    return () => {
+      resizeObs?.disconnect();
+      if (body.dataset.btVoiceBar === "compact") delete body.dataset.btVoiceBar;
+      if (body.dataset.btVoice === "compact") delete body.dataset.btVoice;
+      if (body.dataset.btVoiceAway === "compact") delete body.dataset.btVoiceAway;
+      clearVars();
+    };
+  }, [expanded, onOwnConversation, panelOverlay]);
+  (0, import_react74.useEffect)(() => {
+    if (expanded || onOwnConversation || panelOverlay || typeof document === "undefined") {
+      setComposerOffset(0);
+      return void 0;
+    }
+    let last = -1;
+    let observedSeat = null;
+    const resizeObs = typeof ResizeObserver === "function" ? new ResizeObserver(() => readOffset()) : null;
+    const readOffset = () => {
+      const cards = Array.from(document.querySelectorAll("[data-composer-card]"));
+      const card = cards.find((el) => (el.getBoundingClientRect?.().height ?? 0) > 0) ?? cards[0] ?? null;
+      const seat = card?.closest("[data-composer-seat]") ?? Array.from(document.querySelectorAll("[data-composer-seat]")).find((el) => (el.getBoundingClientRect?.().height ?? 0) > 0) ?? card?.closest('[class*="_root"]') ?? card ?? null;
+      if (seat !== observedSeat) {
+        resizeObs?.disconnect();
+        observedSeat = seat;
+        if (seat) resizeObs?.observe(seat);
+      }
+      const height = seat ? Math.round(seat.getBoundingClientRect?.().height ?? 0) : 0;
+      const next = seat ? height > 0 ? height : 76 : 0;
+      if (next !== last) {
+        last = next;
+        setComposerOffset(next);
+      }
+    };
+    readOffset();
+    const mutObs = typeof MutationObserver === "function" && document.body ? new MutationObserver(readOffset) : null;
+    mutObs?.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      resizeObs?.disconnect();
+      mutObs?.disconnect();
+    };
+  }, [expanded, onOwnConversation, panelOverlay]);
+  (0, import_react74.useEffect)(() => {
+    const wrap = compactWrapRef.current;
+    if (!wrap || expanded || !panelShown || panelOverlay || paneRight !== void 0 || typeof document === "undefined") {
+      wrap?.style.removeProperty("--bt-panel-w");
+      wrap?.removeAttribute("data-dragging");
+      return void 0;
+    }
+    let observedPanel = null;
+    let resizeObs = null;
+    let attrObs = null;
+    const syncWidth = () => {
+      const panel = document.querySelector(".bt-panel:not([data-leaving]):not([data-overlay])");
+      if (!panel) {
+        wrap.style.removeProperty("--bt-panel-w");
+        wrap.removeAttribute("data-dragging");
+        return;
+      }
+      if (panel.hasAttribute("data-dragging")) wrap.setAttribute("data-dragging", "");
+      else wrap.removeAttribute("data-dragging");
+      const inlineWidth = panel.style.width.trim();
+      const rectWidth = Math.round(panel.getBoundingClientRect?.().width ?? 0);
+      const varWidth = panel.style.getPropertyValue("--bt-panel-w").trim();
+      const next = inlineWidth || (rectWidth > 0 ? `${rectWidth}px` : varWidth);
+      if (next) wrap.style.setProperty("--bt-panel-w", next);
+      else wrap.style.removeProperty("--bt-panel-w");
+    };
+    const attach = () => {
+      const panel = document.querySelector(".bt-panel:not([data-leaving]):not([data-overlay])");
+      if (panel !== observedPanel) {
+        resizeObs?.disconnect();
+        attrObs?.disconnect();
+        observedPanel = panel;
+        if (panel) {
+          if (typeof ResizeObserver === "function") {
+            resizeObs = new ResizeObserver(syncWidth);
+            resizeObs.observe(panel);
+          }
+          if (typeof MutationObserver === "function") {
+            attrObs = new MutationObserver(syncWidth);
+            attrObs.observe(panel, { attributes: true, attributeFilter: ["style", "data-dragging", "data-leaving", "data-overlay"] });
+          }
+        }
+      }
+      syncWidth();
+    };
+    attach();
+    const bodyObs = typeof MutationObserver === "function" && document.body ? new MutationObserver(attach) : null;
+    bodyObs?.observe(document.body, { childList: true });
+    return () => {
+      bodyObs?.disconnect();
+      resizeObs?.disconnect();
+      attrObs?.disconnect();
+      wrap.style.removeProperty("--bt-panel-w");
+      wrap.removeAttribute("data-dragging");
+    };
+  }, [expanded, panelShown, panelOverlay, paneRight]);
   const submit = (text) => {
     setHeard(text);
     setPhase("thinking");
@@ -49615,12 +49819,97 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
   const modelBadge = liveMeta?.model === "gpt-live-1" ? "GPT-Live 1" : "GPT-Live 1.1";
   const locationBadge = runtime.location === "cloud" ? t("Cloud") : t("Local");
   const metaLabel = engine === "live" ? `${modelBadge} · ${locationBadge}${phase === "standby" ? ` · ${t("Standby")}` : ""}` : null;
+  const stagePhase = phase === "transcribing" || phase === "connecting" ? "thinking" : phase;
+  const statusContent = phase === "thinking" ? (0, import_react74.createElement)(Shimmer, null, t("Thinking…")) : phase === "transcribing" ? (0, import_react74.createElement)(Shimmer, null, t("Recognizing…")) : VOICE_LABELS[phase] ? t(VOICE_LABELS[phase]) : "";
+  const pauseLabel = phase === "paused" ? t("Resume listening") : t("Pause");
+  if (!expanded) {
+    const subText = shownNote || caption;
+    const hasSub = Boolean(subText || openSetup);
+    return (0, import_react74.createElement)(
+      "div",
+      {
+        ref: compactWrapRef,
+        className: "bt-voice-compact-wrap",
+        "data-away": !onOwnConversation || void 0,
+        style: {
+          left: panelOverlay ? 0 : paneLeft,
+          right: panelOverlay ? 0 : paneRight ?? (panelShown ? "var(--bt-panel-w, 320px)" : 0),
+          ...composerOffset > 0 ? { bottom: composerOffset } : {}
+        }
+      },
+      (0, import_react74.createElement)(
+        "div",
+        {
+          ref: compactBarRef,
+          className: "bt-voice-compact",
+          role: "region",
+          "aria-label": t("Voice chat with {name}", { name }),
+          "data-phase": stagePhase
+        },
+        (0, import_react74.createElement)(
+          "div",
+          { ref: orbRef, className: "bt-voice-compact-orb" },
+          (0, import_react74.createElement)("span", { className: "bt-voice-ring", "aria-hidden": true }),
+          (0, import_react74.createElement)("span", { className: "bt-voice-ring bt-voice-ring-2", "aria-hidden": true }),
+          bot ? (0, import_react74.createElement)(BotMark, { bot, size: 28, state: markState, live: true, gaze: phase === "listening" }) : room2 ? (0, import_react74.createElement)(RoomAvatar, { room: room2, roster, size: 28 }) : null
+        ),
+        (0, import_react74.createElement)(
+          "div",
+          { className: "bt-voice-compact-mid" },
+          (0, import_react74.createElement)(
+            "div",
+            { className: "bt-voice-compact-top" },
+            (0, import_react74.createElement)("span", { className: "bt-voice-compact-name" }, name),
+            statusContent ? (0, import_react74.createElement)("span", { className: "bt-voice-compact-status", role: "status" }, statusContent) : null,
+            metaLabel ? (0, import_react74.createElement)("span", { className: "bt-voice-meta bt-voice-compact-meta" }, metaLabel) : null
+          ),
+          hasSub ? (0, import_react74.createElement)(
+            "div",
+            { className: "bt-voice-compact-sub" },
+            shownNote ? (0, import_react74.createElement)("span", { className: "bt-voice-compact-note", "data-preparing": phase === "preparing" || void 0 }, shownNote) : caption ? (0, import_react74.createElement)("span", { className: "bt-voice-compact-caption" }, caption) : null,
+            openSetup ? (0, import_react74.createElement)("button", { type: "button", className: "bt-voice-compact-setup", onClick: startSetup }, t("Set up voice input")) : null
+          ) : null
+        ),
+        (0, import_react74.createElement)(
+          "div",
+          { className: "bt-voice-compact-actions" },
+          (0, import_react74.createElement)("button", {
+            type: "button",
+            className: "bt-voice-btn bt-voice-compact-btn",
+            "aria-pressed": phase === "paused",
+            disabled: blocked,
+            "aria-label": pauseLabel,
+            title: pauseLabel,
+            onClick: togglePause
+          }, (0, import_react74.createElement)(MicIcon, { size: 16 }), phase === "paused" ? (0, import_react74.createElement)("span", { className: "bt-voice-slash", "aria-hidden": true }) : null),
+          (0, import_react74.createElement)("button", {
+            ref: toggleFocusRef,
+            type: "button",
+            className: "bt-voice-btn bt-voice-compact-btn bt-voice-expand",
+            "aria-label": t("Expand voice chat"),
+            title: t("Expand voice chat"),
+            onClick: () => {
+              restoreToggleFocus.current = true;
+              setExpanded(true);
+            }
+          }, (0, import_react74.createElement)(ExpandIcon)),
+          (0, import_react74.createElement)("button", {
+            type: "button",
+            className: "bt-voice-btn bt-voice-compact-btn bt-voice-end",
+            "aria-label": t("End voice chat"),
+            title: t("End voice chat"),
+            onClick: close
+          }, (0, import_react74.createElement)(CloseIcon))
+        )
+      )
+    );
+  }
   return (0, import_react74.createElement)(
     "div",
     { className: "bt-pane bt-voice-pane", style: { left: paneLeft } },
     (0, import_react74.createElement)(
       "div",
-      { className: "bt-voice-stage", role: "dialog", "aria-label": t("Voice chat with {name}", { name }), "data-phase": phase === "transcribing" || phase === "connecting" ? "thinking" : phase },
+      { className: "bt-voice-stage", role: "dialog", "aria-label": t("Voice chat with {name}", { name }), "data-phase": stagePhase },
       (0, import_react74.createElement)(
         "div",
         { ref: orbRef, className: "bt-voice-orb" },
@@ -49630,11 +49919,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
       ),
       (0, import_react74.createElement)("div", { className: "bt-voice-name" }, name),
       metaLabel ? (0, import_react74.createElement)("div", { className: "bt-voice-meta" }, metaLabel) : null,
-      (0, import_react74.createElement)(
-        "div",
-        { className: "bt-voice-status", role: "status" },
-        phase === "thinking" ? (0, import_react74.createElement)(Shimmer, null, t("Thinking…")) : phase === "transcribing" ? (0, import_react74.createElement)(Shimmer, null, t("Recognizing…")) : VOICE_LABELS[phase] ? t(VOICE_LABELS[phase]) : ""
-      ),
+      (0, import_react74.createElement)("div", { className: "bt-voice-status", role: "status" }, statusContent),
       (0, import_react74.createElement)("div", { className: "bt-voice-caption", key: `${phase}:${caption.slice(0, 12)}` }, caption),
       openSetup ? (0, import_react74.createElement)("button", { type: "button", className: "bt-voice-setup", onClick: startSetup }, t("Set up voice input")) : null,
       shownNote ? (0, import_react74.createElement)("div", { className: "bt-voice-note" }, shownNote) : null
@@ -49647,10 +49932,22 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
         className: "bt-voice-btn",
         "aria-pressed": phase === "paused",
         disabled: blocked,
-        "aria-label": phase === "paused" ? t("Resume listening") : t("Pause"),
+        "aria-label": pauseLabel,
+        title: pauseLabel,
         onClick: togglePause
       }, (0, import_react74.createElement)(MicIcon, { size: 20 }), phase === "paused" ? (0, import_react74.createElement)("span", { className: "bt-voice-slash", "aria-hidden": true }) : null),
-      (0, import_react74.createElement)("button", { type: "button", className: "bt-voice-btn bt-voice-end", "aria-label": t("End voice chat"), onClick: close }, (0, import_react74.createElement)(CloseIcon))
+      (0, import_react74.createElement)("button", {
+        ref: toggleFocusRef,
+        type: "button",
+        className: "bt-voice-btn bt-voice-collapse",
+        "aria-label": t("Minimize voice chat"),
+        title: t("Minimize voice chat"),
+        onClick: () => {
+          restoreToggleFocus.current = true;
+          setExpanded(false);
+        }
+      }, (0, import_react74.createElement)(CollapseIcon)),
+      (0, import_react74.createElement)("button", { type: "button", className: "bt-voice-btn bt-voice-end", "aria-label": t("End voice chat"), title: t("End voice chat"), onClick: close }, (0, import_react74.createElement)(CloseIcon))
     )
   );
 }
@@ -52442,6 +52739,9 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   const opening = openingModel({ pending: ui.pendingOpen ?? null, current: current2, roster });
   const paletteToken = ui.palette?.token;
   const groupSearchToken = ui.groupSearch?.token;
+  const voiceOwner = ui.voice ? roster.byId[ui.voice]?.id ?? roster.roomsById[ui.voice]?.id ?? ui.voice : null;
+  const currentOwner = current2 ? roster.byId[current2]?.id ?? roster.roomsById[current2]?.id ?? current2 : null;
+  const voiceOnOwnConversation = ui.voice ? current2 === null || current2 === ui.voice || currentOwner === voiceOwner : false;
   return (0, import_react80.createElement)(
     import_react80.Fragment,
     null,
@@ -52492,7 +52792,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: ui.voice,
       onDismiss: () => actions.closeVoice?.(),
       actions
-    }, (0, import_react_dom14.createPortal)((0, import_react80.createElement)(VoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft: layout.column, roster, actions, useSessions, useSessionStatus }), document.body)) : null,
+    }, (0, import_react_dom14.createPortal)((0, import_react80.createElement)(VoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft: layout.column, panelShown: layout.panel === "shown", panelOverlay: layout.panel === "overlay", onOwnConversation: voiceOnOwnConversation, roster, actions, useSessions, useSessionStatus }), document.body)) : null,
     menu ? (0, import_react80.createElement)(OverlayBoundary, {
       name: "menu",
       active: !menuLeaving,
