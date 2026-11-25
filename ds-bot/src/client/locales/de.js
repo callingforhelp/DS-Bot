@@ -1,6 +1,10 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
+  'In a group': 'In einer Gruppe',
+  'When @mentioned': 'Bei einer @Erwähnung',
+  'When not @mentioned': 'Ohne @Erwähnung',
+  'The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.': 'Für die Gruppenkarte gelten dieselben Regeln. Wenn die Einstellungen dieses Bots und der Gruppe voneinander abweichen, gilt die strengere Regel. Bei „Aus“ kann kein Bot antworten.',
   'Always on': 'Immer aktiv',
   'In catalog': 'Im Katalog',
   'In catalog: the Bot loads this only when it needs it.': 'Im Katalog: Der Bot lädt dies nur bei Bedarf.',

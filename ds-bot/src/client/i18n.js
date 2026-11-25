@@ -11,6 +11,10 @@ import { DSH_DE, HOST_ERRORS_DE, DE } from './locales/de.js'
 export const NAMESPACE = 'ds-bot'
 
 const ZH = {
+  'In a group': '在群聊中',
+  'When @mentioned': '被 @ 提及时',
+  'When not @mentioned': '未被 @ 提及时',
+  'The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.': '群聊卡片使用相同的规则。此 Bot 与群聊的设置不一致时，以较严格的规则为准。关闭时仍会阻止所有 Bot 回复。',
   // Shared
   'Main Bot': '主 Bot',
   Working: '进行中',

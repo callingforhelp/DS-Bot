@@ -1,6 +1,10 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'In a group': '그룹에서',
+  'When @mentioned': '@멘션된 경우',
+  'When not @mentioned': '@멘션되지 않은 경우',
+  'The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.': '그룹 카드에도 같은 규칙이 적용됩니다. 이 Bot과 그룹의 설정이 다르면 더 엄격한 규칙이 우선합니다. 끄면 모든 Bot이 답장할 수 없습니다.',
   'Always on': '항상 켜짐',
   'In catalog': '카탈로그에 포함',
   'In catalog: the Bot loads this only when it needs it.': '카탈로그에 포함: Bot이 필요할 때만 로드합니다.',

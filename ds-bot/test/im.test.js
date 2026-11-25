@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -1504,15 +1504,18 @@ test('a settled card leaves the runtime file once its source is gone; an open on
   s.imTurn('a')
   s.rt.state.questions.a = { id: 'q1', question: 'Pick', options: [{ label: 'x' }, { label: 'y' }] }
   await s.rt.save()
-  await s.flush()
-  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: 1 })
+  const runtimePath = join(s.home, 'im', `${conn.id}.json`)
+  const readCards = () => existsSync(runtimePath) ? JSON.parse(readFileSync(runtimePath, 'utf8')).cards : {}
+  await waitFor(() => readCards()['q:q1']?.[0]?.delivered === true, 'first question card delivered')
+  const { messageId } = readCards()['q:q1'][0]
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId })
+  assert.equal(s.rt.state.questions.a, undefined)
   s.rt.state.questions.a = { id: 'q2', question: 'Still open', options: [{ label: 'x' }] }
   await s.rt.save()
-  await s.flush()
-  await delay(600)
-  const runtime = JSON.parse((await import('node:fs')).readFileSync(join(s.home, 'im', `${conn.id}.json`), 'utf8'))
-  assert.ok(runtime.cards['q:q1'] === undefined, 'settled and edited card is dropped')
-  assert.ok(runtime.cards['q:q2'] !== undefined, 'open card stays')
+  await waitFor(() => {
+    const cards = readCards()
+    return cards['q:q1'] === undefined && cards['q:q2'] !== undefined
+  }, 'settled card removed and open card persisted')
 })
 
 test('numbered reply answers the newest open card on a no-button platform', async (t) => {
@@ -2326,10 +2329,9 @@ test('only reserved card commands answer forms and all malformed or unknown comm
     const prompts = s.prompts.length
     const sent = s.fake.sent.length
     await gm(s, 'u1', text, { chat: { key: 'g2', kind: 'group' } })
-    await s.flush()
     assert.equal(s.prompts.length, prompts)
     assert.equal(s.rt.state.views.b.id, pending)
-    assert.ok(s.fake.sent.slice(sent).some(job => job.chat.key === 'g2' && /Invalid|no longer answerable/.test(job.text)))
+    await waitFor(() => s.fake.sent.slice(sent).some(job => job.chat.key === 'g2' && /Invalid|no longer answerable/.test(job.text)), 'invalid card answer refused in its chat')
   }
   await gm(s, 'u1', `!card ${codes[1]}\n1: Bob`, { chat: { key: 'g2', kind: 'group' } })
   assert.equal(s.rt.state.views.b, undefined)
@@ -2736,17 +2738,18 @@ test('own-chat simple views and forms reach IM when show_view concludes the turn
 test('own-chat IM views accept a button answer using the shared view reply path', async (t) => {
   const s = await start()
   t.after(s.stop)
-  await pairedConn(s)
+  const { conn } = await pairedConn(s)
   await dm(s, 'u1', 'pick a route')
   s.imTurn('a')
   await s.rt.teamTools.find(tool => tool.name === 'show_view').execute({ title: 'Route', view: { type: 'options', id: 'pick', options: [{ label: 'A' }, { label: 'B' }] } }, { agent: { id: 'a' }, concludeTurn() {} })
   const view = s.rt.state.views.a
-  await s.flush()
+  const runtimePath = join(s.home, 'im', `${conn.id}.json`)
+  await waitFor(() => existsSync(runtimePath) && JSON.parse(readFileSync(runtimePath, 'utf8')).cards[`v:${view.id}`]?.[0]?.delivered === true, 'single-choice view card delivered')
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `v:${view.id}:1` })
   assert.equal(s.rt.state.views.a, undefined)
   assert.deepEqual(JSON.parse(s.agentOf('a').lastFollowup.content[0].text).answers[0], { id: view.id, action: 'pick', values: { selected: ['B'] } })
   await s.rt.teamTools.find(tool => tool.name === 'show_view').execute({ title: 'Multi route', view: { type: 'options', id: 'routes', multi: true, options: [{ label: 'A' }, { label: 'B' }] } }, { agent: { id: 'a' }, concludeTurn() {} })
-  await s.flush()
+  await waitFor(() => s.fake.sent.some(job => job.text.includes('Multi route')), 'multiple-choice view card sent')
   const multiCard = s.fake.sent.find(job => job.text.includes('Multi route'))
   assert.ok(multiCard)
   assert.equal(multiCard.buttons, undefined)

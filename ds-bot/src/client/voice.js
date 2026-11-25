@@ -126,6 +126,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   const [said, setSaid] = useState('')
   const [note, setNote] = useState('')
   const [cycle, setCycle] = useState(0)
+  const [liveAttempt, setLiveAttempt] = useState(0)
   const orbRef = useRef(null)
   const waiting = useRef(null)
   const reply = useRef(lastReply)
@@ -201,6 +202,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   useEffect(() => {
     if (engine !== 'live') return undefined
     let disposed = false
+    setNote('')
     setPhase('connecting')
     void openLiveVoiceSession({
       sessionId,
@@ -212,7 +214,12 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
       closeSession: actions.voiceSessionClose,
       onPhase: (next) => {
         if (disposed) return
-        setPhase(curr => (curr === 'paused' || curr === 'thinking' ? curr : next))
+        if (next === 'standby') setHeard('')
+        setPhase((curr) => {
+          if (curr === 'paused') return curr
+          if (next === 'listening' && waiting.current !== null) return 'thinking'
+          return next
+        })
       },
       onTranscript: ({ role, text }) => {
         if (disposed) return
@@ -229,9 +236,12 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
         pendingDelegation.current = delegationId ?? null
         submit(query)
       },
+      onDiag: text => void actions.voiceDiag?.(sessionId, text, 'info'),
       onError: (msg) => {
         if (disposed) return
-        setNote(typeof msg === 'string' && msg ? msg : t("Couldn't connect voice session"))
+        const text = typeof msg === 'string' && msg ? msg : t("Couldn't connect voice session")
+        void actions.voiceDiag?.(sessionId, text, 'error')
+        setNote(text)
         setPhase('paused')
       },
     }).then((session) => {
@@ -245,6 +255,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
         : error?.kind === 'unavailable'
           ? t(CAPTURE_NOTES.unavailable)
           : (error?.message || t("Couldn't connect voice session"))
+      void actions.voiceDiag?.(sessionId, msg, 'error')
       setNote(msg)
       setPhase('paused')
     })
@@ -255,7 +266,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
       pendingDelegation.current = null
       current?.close()
     }
-  }, [engine, sessionId])
+  }, [engine, sessionId, liveAttempt])
   useEffect(() => {
     if (engine !== 'live') {
       prevLocation.current = runtime.location
@@ -273,10 +284,10 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
     })
   }, [engine, runtime.location, runtime.machineId, runtime.machineName])
   useEffect(() => {
-    if (!note) return undefined
+    if (!note || (engine === 'live' && phase === 'paused' && !liveRef.current)) return undefined
     const timer = setTimeout(() => setNote(''), 2600)
     return () => clearTimeout(timer)
-  }, [note])
+  }, [note, engine, phase])
   useEffect(() => {
     if (engine !== 'legacy' || !speech) return undefined
     let live = true
@@ -369,7 +380,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
     }
   }, [engine, speech, catalog, listen, cycle])
   useEffect(() => {
-    if (phase !== 'thinking' || running || waiting.current === null) return undefined
+    if ((engine !== 'live' && phase !== 'thinking') || running || waiting.current === null) return undefined
     const count = lastReply.slice(0, lastReply.indexOf('|'))
     const turn = Number(lastReply.slice(lastReply.indexOf('|') + 1))
     if (count === waiting.current) return undefined
@@ -379,7 +390,7 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
         const delegationId = pendingDelegation.current
         pendingDelegation.current = null
         setHeard('')
-        setPhase('listening')
+        setPhase(curr => (curr === 'paused' ? curr : 'listening'))
         liveRef.current.sendCommentary(delegationId, text)
         return
       }
@@ -442,7 +453,11 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   const togglePause = () => {
     if (engine === 'live') {
       if (phase === 'paused') {
-        liveRef.current?.setMuted(false)
+        if (!liveRef.current) {
+          setLiveAttempt(n => n + 1)
+          return
+        }
+        liveRef.current.setMuted(false)
         setPhase('listening')
       } else {
         liveRef.current?.setMuted(true)

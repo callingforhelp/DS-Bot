@@ -1,6 +1,10 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  'In a group': 'グループ内',
+  'When @mentioned': '@メンションされたとき',
+  'When not @mentioned': '@メンションされていないとき',
+  'The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.': 'グループカードにも同じルールが適用されます。この Bot とグループの設定が異なる場合は、より厳しいルールが優先されます。オフの場合は、すべての Bot が返信できません。',
   'Always on': '常時有効',
   'In catalog': 'カタログ内',
   'In catalog: the Bot loads this only when it needs it.': 'カタログ内：Bot が必要なときにのみ読み込みます。',

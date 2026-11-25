@@ -8,7 +8,7 @@ export const DEFAULT_LIVE_MODEL = 'gpt-live-1.1'
 export const ALLOWED_LIVE_MODELS = ['gpt-live-1.1', 'gpt-live-1']
 export const DEFAULT_LIVE_VOICE = 'marin'
 export const ALLOWED_LIVE_VOICES = ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse']
-export const DEFAULT_IDLE_TIMEOUT_S = 15
+export const DEFAULT_IDLE_TIMEOUT_S = 5
 export const DEFAULT_VAD_THRESHOLD = 0.5
 export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1'
 export const LIVE_DATA_CHANNEL = 'oai-events'
@@ -174,7 +174,7 @@ export function buildVoiceInstructions(rt, sessionId, { recentSessionTurns = [] 
   }
 
   lines.push(
-    'Voice mode style: respond naturally, warmly, and concisely for spoken playback. Never read raw markdown syntax, code fences, file paths, or long URLs verbatim; summarize them clearly in plain speech. Reply in the user\'s language.',
+    'Voice mode style: respond naturally, warmly, and concisely for spoken playback (typically 1-3 short sentences unless asked for detail). Avoid rambling or chaining multiple follow-up questions so the conversation has natural pauses. Never read raw markdown syntax, code fences, file paths, or long URLs verbatim; summarize them clearly in plain speech. Reply in the user\'s language.',
     'Delegation policy: answer quick conversational questions and acknowledgements directly. Whenever the user asks you to take action — inspect or edit files, run local or cloud shell commands, search the workspace or web, check memory or schedules, or coordinate other Bots — immediately create a client delegation so the DS Bot backend executes the tools and sends back commentary for you to speak.',
   )
   return lines.join('\n\n')
@@ -405,13 +405,15 @@ export function install(rt) {
         }
 
         if (controllerRes) {
-          if (controllerRes.status >= 400 && controllerRes.status < 500) {
+          const endpointMissing = controllerRes.status === 404 || controllerRes.status === 501
+          if (viaMode !== 'controller' && endpointMissing) {
+            // Controller lacks /v1/voice/sessions (404/501); fall through to openai-direct.
+          } else if (controllerRes.status >= 400 && controllerRes.status < 500) {
             throw invalid(
               controllerRes.body?.error ?? `Cloud controller voice rejected request (HTTP ${controllerRes.status})`,
               controllerRes.status === 400 ? 'bot/invalid' : 'bot/refused',
             )
-          }
-          if (viaMode === 'controller' || controllerRes.status !== 501) {
+          } else {
             throw unavailable(
               controllerRes.body?.error ?? `Cloud controller voice failed (HTTP ${controllerRes.status})`,
             )
@@ -544,6 +546,18 @@ export function install(rt) {
     return { saved: true, count: rt.state.voiceHistory[targetId].length, runtimeLocation }
   }
 
+  function recordDiag(body = {}) {
+    const text = String(body?.text ?? '').trim()
+    if (!text) return { logged: false }
+    rt.noteFailure?.({
+      level: body?.level === 'error' ? 'error' : 'info',
+      source: 'voice-live',
+      sessionId: typeof body?.sessionId === 'string' ? body.sessionId : undefined,
+      text: text.slice(0, 800),
+    })
+    return { logged: true }
+  }
+
   async function voiceEndpoint(endpoint, body = {}) {
     switch (endpoint) {
       case 'voice-status':
@@ -554,6 +568,8 @@ export function install(rt) {
         return closeSession(body)
       case 'voice-transcript-append':
         return appendTranscript(body)
+      case 'voice-diag':
+        return recordDiag(body)
       default:
         throw invalid(`Unknown voice endpoint ${endpoint}`, 'bot/not-found')
     }

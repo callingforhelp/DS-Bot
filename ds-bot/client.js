@@ -119,6 +119,10 @@ function convertHostErrors(pairs) {
 
 // src/client/locales/ja.js
 var JA = {
+  "In a group": "グループ内",
+  "When @mentioned": "@メンションされたとき",
+  "When not @mentioned": "@メンションされていないとき",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "グループカードにも同じルールが適用されます。この Bot とグループの設定が異なる場合は、より厳しいルールが優先されます。オフの場合は、すべての Bot が返信できません。",
   "Always on": "常時有効",
   "In catalog": "カタログ内",
   "In catalog: the Bot loads this only when it needs it.": "カタログ内：Bot が必要なときにのみ読み込みます。",
@@ -2874,6 +2878,10 @@ var DSH_JA = {
 
 // src/client/locales/ko.js
 var KO = {
+  "In a group": "그룹에서",
+  "When @mentioned": "@멘션된 경우",
+  "When not @mentioned": "@멘션되지 않은 경우",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "그룹 카드에도 같은 규칙이 적용됩니다. 이 Bot과 그룹의 설정이 다르면 더 엄격한 규칙이 우선합니다. 끄면 모든 Bot이 답장할 수 없습니다.",
   "Always on": "항상 켜짐",
   "In catalog": "카탈로그에 포함",
   "In catalog: the Bot loads this only when it needs it.": "카탈로그에 포함: Bot이 필요할 때만 로드합니다.",
@@ -5674,6 +5682,10 @@ var DSH_KO = {
 
 // src/client/locales/es.js
 var ES = {
+  "In a group": "En un grupo",
+  "When @mentioned": "Si recibe una @mención",
+  "When not @mentioned": "Si no recibe ninguna @mención",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "La tarjeta del grupo usa las mismas reglas. Si la configuración de este Bot y la del grupo difieren, se aplica la regla más estricta. Desactivar las respuestas impide que responda cualquier Bot.",
   "Always on": "Siempre activo",
   "In catalog": "En el catálogo",
   "In catalog: the Bot loads this only when it needs it.": "En el catálogo: el Bot solo lo carga cuando lo necesita.",
@@ -8474,6 +8486,10 @@ var DSH_ES = {
 
 // src/client/locales/fr.js
 var FR = {
+  "In a group": "Dans un groupe",
+  "When @mentioned": "En cas de @mention",
+  "When not @mentioned": "En l’absence de @mention",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "La fiche du groupe applique les mêmes règles. Si les réglages de ce Bot et du groupe diffèrent, la règle la plus stricte s’applique. La désactivation empêche tous les Bots de répondre.",
   "Always on": "Toujours actif",
   "In catalog": "Dans le catalogue",
   "In catalog: the Bot loads this only when it needs it.": "Dans le catalogue : le Bot le charge uniquement en cas de besoin.",
@@ -11229,6 +11245,10 @@ var DSH_FR = {
 
 // src/client/locales/de.js
 var DE = {
+  "In a group": "In einer Gruppe",
+  "When @mentioned": "Bei einer @Erwähnung",
+  "When not @mentioned": "Ohne @Erwähnung",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "Für die Gruppenkarte gelten dieselben Regeln. Wenn die Einstellungen dieses Bots und der Gruppe voneinander abweichen, gilt die strengere Regel. Bei „Aus“ kann kein Bot antworten.",
   "Always on": "Immer aktiv",
   "In catalog": "Im Katalog",
   "In catalog: the Bot loads this only when it needs it.": "Im Katalog: Der Bot lädt dies nur bei Bedarf.",
@@ -14030,6 +14050,10 @@ var DSH_DE = {
 // src/client/i18n.js
 var NAMESPACE = "ds-bot";
 var ZH = {
+  "In a group": "在群聊中",
+  "When @mentioned": "被 @ 提及时",
+  "When not @mentioned": "未被 @ 提及时",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "群聊卡片使用相同的规则。此 Bot 与群聊的设置不一致时，以较严格的规则为准。关闭时仍会阻止所有 Bot 回复。",
   // Shared
   "Main Bot": "主 Bot",
   Working: "进行中",
@@ -17076,6 +17100,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     voiceSessionCreate: (payload) => call2("voice-session-create", payload),
     voiceSessionClose: (liveSessionId) => call2("voice-session-close", { liveSessionId }).catch(() => ({ closed: false })),
     voiceTranscriptAppend: (sessionId, role, text) => call2("voice-transcript-append", { sessionId, role, text }).catch(() => ({ saved: false })),
+    voiceDiag: (sessionId, text, level = "info") => call2("voice-diag", { sessionId, text, level }).catch(() => ({ logged: false })),
     // A failed action away from any form (a menu, the palette) shows as a toast.
     reportError: (error, where = "action") => {
       noteClientError(where, error);
@@ -29310,14 +29335,30 @@ function ResponsibilityCard({ bot, coordinator, onSave }) {
 }
 var RESPONSE_MODES = [
   ["off", "Off", "Messages from other Bots never start new work. Your own messages always do."],
-  ["selected", "Selected Bots", "Only the Bots you pick below can start new work with a message."],
+  ["selected", "Selected Bots", "The Bots you pick below are allowed to start new work. The group rules say when an @ is required."],
   ["all", "All Bots", "Any Bot can start new work with a message. The loop limits still apply."]
+];
+var MENTION_CHOICES = [
+  ["allowed", "Only an allowed Bot"],
+  ["anyone", "Anyone in the group"]
+];
+var UNNAMED_CHOICES = [
+  ["ignore", "Ignore"],
+  ["selected", "Reply to a Selected Bot"],
+  ["allowed", "Reply to any allowed Bot"]
 ];
 function BotResponseCard({ policy, candidates, onChange }) {
   const mode = policy?.mode;
   const allowed2 = policy?.allow ?? [];
+  const mention = policy?.mention ?? "allowed";
+  const unnamed = policy?.unnamed ?? "ignore";
   const hint = mode === void 0 ? t("Not chosen yet: Bot messages work as they did before this setting.") : t(RESPONSE_MODES.find(([id]) => id === mode)?.[2] ?? "");
-  const toggle = (id) => onChange({ mode: "selected", allow: allowed2.includes(id) ? allowed2.filter((item) => item !== id) : [...allowed2, id] });
+  const kept = {
+    ...policy?.mention ? { mention: policy.mention } : {},
+    ...policy?.unnamed ? { unnamed: policy.unnamed } : {}
+  };
+  const base = () => ({ mode, ...mode === "selected" ? { allow: allowed2 } : {}, mention, unnamed });
+  const toggle = (id) => onChange({ mode: "selected", ...kept, allow: allowed2.includes(id) ? allowed2.filter((item) => item !== id) : [...allowed2, id] });
   return (0, import_react28.createElement)(
     Card2,
     { title: t("Responding to Bots") },
@@ -29329,7 +29370,7 @@ function BotResponseCard({ policy, candidates, onChange }) {
         type: "button",
         "aria-pressed": mode === id,
         onClick: () => {
-          if (mode !== id) onChange({ mode: id, ...id === "selected" ? { allow: allowed2 } : {} });
+          if (mode !== id) onChange({ mode: id, ...kept, ...id === "selected" ? { allow: allowed2 } : {} });
         }
       }, t(label)))),
       (0, import_react28.createElement)("span", { key: mode ?? "unset", className: "bt-set-hint bt-veil" }, hint)
@@ -29359,6 +29400,28 @@ function BotResponseCard({ policy, candidates, onChange }) {
         ))
       )
     ) : null,
+    mode === "off" || mode === void 0 ? null : (0, import_react28.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row bt-bs-stack" },
+      (0, import_react28.createElement)("span", { className: "bt-bs-label" }, t("In a group")),
+      (0, import_react28.createElement)(Segmented, { label: t("When @mentioned"), value: mention }, MENTION_CHOICES.map(([id, label]) => (0, import_react28.createElement)("button", {
+        key: id,
+        type: "button",
+        "aria-pressed": mention === id,
+        onClick: () => {
+          if (mention !== id) onChange({ ...base(), mention: id });
+        }
+      }, t(label)))),
+      (0, import_react28.createElement)(Segmented, { label: t("When not @mentioned"), value: unnamed }, UNNAMED_CHOICES.map(([id, label]) => (0, import_react28.createElement)("button", {
+        key: id,
+        type: "button",
+        "aria-pressed": unnamed === id,
+        onClick: () => {
+          if (unnamed !== id) onChange({ ...base(), unnamed: id });
+        }
+      }, t(label)))),
+      (0, import_react28.createElement)("span", { className: "bt-set-hint" }, t("The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot."))
+    ),
     mode === void 0 ? null : (0, import_react28.createElement)(
       "div",
       { className: "bt-set-row bt-br-foot" },
@@ -48681,6 +48744,7 @@ var createSpeechPlayer = (synthesize) => {
 
 // src/client/voice-live.js
 var MAX_COMMENTARY_CHARS = 1600;
+var DEFAULT_SPEAK_IDLE_MS = 900;
 function formatCommentary(text) {
   if (!text) return "";
   const plain = stripHeader(String(text)).replace(/```[\s\S]*?```/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>|~-]+/g, " ").replace(/\s+/g, " ").trim();
@@ -48727,6 +48791,7 @@ async function openLiveVoiceSession({
   voice,
   idleTimeoutS,
   vadThreshold,
+  speakIdleMs = DEFAULT_SPEAK_IDLE_MS,
   createSession,
   closeSession,
   onEvent,
@@ -48736,6 +48801,7 @@ async function openLiveVoiceSession({
   onLevel,
   onDelegation,
   onError,
+  onDiag,
   mediaDevices = typeof navigator !== "undefined" ? navigator.mediaDevices : void 0,
   PeerConnection = globalThis.RTCPeerConnection,
   createAudioElement,
@@ -48765,22 +48831,91 @@ async function openLiveVoiceSession({
   let delegatedThisTurn = false;
   let committedInput = false;
   let committedOutput = false;
+  let speakingTimer = null;
+  let diagTimer = null;
+  let muted = false;
+  let maxLocalLevel = 0;
+  let lastLoggedEvent = "";
   let rafId = 0;
   let audioEl = null;
   let audioCtx = null;
+  let localAnalyser = null;
+  let remoteAnalyser = null;
+  let remoteSource = null;
   let pc = null;
   let dc = null;
+  const scheduleFrame = typeof requestAnimationFrame === "function" ? requestAnimationFrame : ((fn) => setTimeout(fn, 16));
+  const cancelFrame = typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : clearTimeout;
   const setPhase = (next) => {
     currentPhase = next;
     onPhase?.(next);
   };
+  const clearSpeakingTimer = () => {
+    if (speakingTimer) {
+      clearTimeout(speakingTimer);
+      speakingTimer = null;
+    }
+  };
+  const commitInput = () => {
+    if (committedInput || delegatedThisTurn) return;
+    const text = inputText2.trim();
+    if (!text) return;
+    committedInput = true;
+    onTranscriptCommit?.({ role: "user", text });
+  };
+  const commitOutput = () => {
+    if (committedOutput || delegatedThisTurn) return;
+    const text = outputText.trim();
+    if (!text) return;
+    committedOutput = true;
+    onTranscriptCommit?.({ role: "assistant", text });
+  };
+  const finishOutput = () => {
+    clearSpeakingTimer();
+    commitOutput();
+    if (currentPhase === "speaking") setPhase("listening");
+  };
+  const scheduleFinishOutput = () => {
+    clearSpeakingTimer();
+    if (Number.isFinite(speakIdleMs) && speakIdleMs > 0) {
+      speakingTimer = setTimeout(() => {
+        speakingTimer = null;
+        if (!closed) finishOutput();
+      }, speakIdleMs);
+    }
+  };
+  const beginUserTurn = () => {
+    if (currentPhase === "speaking" || outputText !== "") {
+      clearSpeakingTimer();
+      commitOutput();
+      outputText = "";
+      committedOutput = false;
+    }
+    if (committedInput || delegatedThisTurn) {
+      inputText2 = "";
+      committedInput = false;
+      delegatedThisTurn = false;
+    }
+  };
   const cleanup = ({ notifyClose = true } = {}) => {
     if (closed) return;
     closed = true;
-    if (rafId && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(rafId);
+    clearSpeakingTimer();
+    if (diagTimer) {
+      clearTimeout(diagTimer);
+      diagTimer = null;
+    }
+    if (rafId) {
+      cancelFrame(rafId);
       rafId = 0;
     }
+    try {
+      remoteSource?.disconnect?.();
+    } catch {
+    }
+    remoteSource = null;
+    remoteAnalyser = null;
+    localAnalyser = null;
     try {
       stream?.getTracks?.().forEach((track) => track.stop());
     } catch {
@@ -48822,21 +48957,72 @@ async function openLiveVoiceSession({
     }
   };
   try {
+    let remoteData = null;
+    if (typeof AudioContextImpl === "function") {
+      try {
+        audioCtx = new AudioContextImpl();
+        void Promise.resolve(audioCtx.resume?.()).catch(() => {
+        });
+        localAnalyser = audioCtx.createAnalyser();
+        localAnalyser.fftSize = 256;
+        audioCtx.createMediaStreamSource(stream).connect(localAnalyser);
+      } catch {
+      }
+    }
     pc = new PeerConnection();
     for (const track of stream.getTracks()) {
       pc.addTrack(track, stream);
     }
+    const micTrack = stream.getAudioTracks?.()[0] ?? stream.getTracks?.()[0];
+    const micSettings = micTrack?.getSettings?.() ?? {};
+    onDiag?.(`mic: label=${micTrack?.label ?? "?"} muted=${Boolean(micTrack?.muted)} ready=${micTrack?.readyState ?? "?"} sr=${micSettings.sampleRate ?? "?"} ctxRate=${audioCtx?.sampleRate ?? "?"} ctxState=${audioCtx?.state ?? "?"}`);
     dc = pc.createDataChannel("oai-events");
+    dc.onopen = () => {
+      if (!closed) onDiag?.("dc: open");
+    };
+    dc.onclose = () => {
+      if (!closed) onDiag?.("dc: close");
+    };
     pc.ontrack = (event) => {
       if (closed) return;
       const remoteStream = event.streams?.[0] ?? (typeof MediaStream === "function" && event.track ? new MediaStream([event.track]) : null);
       if (!remoteStream) return;
       if (!audioEl) {
-        audioEl = typeof createAudioElement === "function" ? createAudioElement() : typeof document !== "undefined" ? document.createElement("audio") : null;
+        if (typeof createAudioElement === "function") {
+          audioEl = createAudioElement();
+        } else if (typeof document !== "undefined") {
+          audioEl = document.createElement("audio");
+          audioEl.hidden = true;
+          document.body?.appendChild?.(audioEl);
+        }
+      }
+      let routedViaAudioCtx = false;
+      if (audioCtx && typeof audioCtx.createMediaStreamSource === "function") {
+        try {
+          try {
+            remoteSource?.disconnect?.();
+          } catch {
+          }
+          void Promise.resolve(audioCtx.resume?.()).catch(() => {
+          });
+          if (!remoteAnalyser) {
+            remoteAnalyser = audioCtx.createAnalyser();
+            remoteAnalyser.fftSize = 256;
+            remoteData = new Uint8Array(remoteAnalyser.frequencyBinCount);
+          }
+          remoteSource = audioCtx.createMediaStreamSource(remoteStream);
+          remoteSource.connect(remoteAnalyser);
+          if (audioCtx.destination) {
+            remoteSource.connect(audioCtx.destination);
+            routedViaAudioCtx = true;
+          }
+        } catch {
+        }
       }
       if (audioEl) {
         audioEl.autoplay = true;
         audioEl.playsInline = true;
+        audioEl.muted = routedViaAudioCtx;
         audioEl.srcObject = remoteStream;
         void Promise.resolve(audioEl.play?.()).catch(() => {
         });
@@ -48844,9 +49030,14 @@ async function openLiveVoiceSession({
     };
     pc.onconnectionstatechange = () => {
       if (closed) return;
+      onDiag?.(`pc: conn=${pc.connectionState} ice=${pc.iceConnectionState ?? "?"}`);
       if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
         onError?.("Voice connection lost");
       }
+    };
+    pc.oniceconnectionstatechange = () => {
+      if (closed) return;
+      onDiag?.(`ice: ${pc.iceConnectionState}`);
     };
     dc.onmessage = (message) => {
       if (closed) return;
@@ -48858,25 +49049,23 @@ async function openLiveVoiceSession({
       }
       if (!event || typeof event !== "object") return;
       onEvent?.(event);
-      const commitInput = () => {
-        if (committedInput || delegatedThisTurn) return;
-        const text = inputText2.trim();
-        if (!text) return;
-        committedInput = true;
-        onTranscriptCommit?.({ role: "user", text });
-      };
-      const commitOutput = () => {
-        if (committedOutput || delegatedThisTurn) return;
-        const text = outputText.trim();
-        if (!text) return;
-        committedOutput = true;
-        onTranscriptCommit?.({ role: "assistant", text });
-      };
+      if (!event.type?.endsWith(".delta") || lastLoggedEvent !== event.type) {
+        lastLoggedEvent = String(event.type ?? "");
+        onDiag?.(`event: ${lastLoggedEvent}`);
+      }
       switch (event.type) {
         case "session.started":
           setPhase("listening");
           break;
         case "session.paused":
+          clearSpeakingTimer();
+          commitInput();
+          commitOutput();
+          inputText2 = "";
+          outputText = "";
+          delegatedThisTurn = false;
+          committedInput = false;
+          committedOutput = false;
           setPhase("standby");
           break;
         case "session.resumed":
@@ -48884,6 +49073,8 @@ async function openLiveVoiceSession({
           break;
         case "input_audio_buffer.speech_started":
         case "session.input_speech.started":
+          clearSpeakingTimer();
+          commitOutput();
           inputText2 = "";
           outputText = "";
           delegatedThisTurn = false;
@@ -48892,13 +49083,16 @@ async function openLiveVoiceSession({
           setPhase("listening");
           break;
         case "session.input_transcript.delta":
+          beginUserTurn();
           inputText2 += String(event.delta ?? "");
           onTranscript?.({ role: "user", text: inputText2 });
+          if (currentPhase !== "listening") setPhase("listening");
           break;
         case "session.input_transcript.done":
           commitInput();
           break;
         case "conversation.item.input_audio_transcription.completed":
+          beginUserTurn();
           inputText2 = String(event.transcript ?? "");
           onTranscript?.({ role: "user", text: inputText2 });
           commitInput();
@@ -48907,16 +49101,21 @@ async function openLiveVoiceSession({
         case "response.output_audio_transcript.delta":
         case "response.audio_transcript.delta":
           commitInput();
+          if (committedOutput) {
+            outputText = "";
+            committedOutput = false;
+          }
           outputText += String(event.delta ?? "");
           onTranscript?.({ role: "assistant", text: outputText });
           setPhase("speaking");
+          scheduleFinishOutput();
           break;
         case "session.output_transcript.done":
         case "response.done":
-          commitOutput();
-          if (currentPhase === "speaking") setPhase("listening");
+          finishOutput();
           break;
         case "session.delegation.created": {
+          clearSpeakingTimer();
           delegatedThisTurn = true;
           const delegationId = event.delegation?.id ?? event.delegation_id ?? null;
           const query = String(event.delegation?.query ?? event.delegation?.input ?? event.delegation?.prompt ?? inputText2).trim();
@@ -48930,24 +49129,30 @@ async function openLiveVoiceSession({
           break;
       }
     };
-    if (typeof AudioContextImpl === "function" && typeof requestAnimationFrame === "function") {
+    if (localAnalyser || typeof AudioContextImpl === "function") {
       try {
-        audioCtx = new AudioContextImpl();
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 256;
-        audioCtx.createMediaStreamSource(stream).connect(analyser);
-        const data = new Uint8Array(analyser.frequencyBinCount);
+        const localData = localAnalyser ? new Uint8Array(localAnalyser.frequencyBinCount) : null;
+        const measure = (analyser, buf) => {
+          analyser.getByteTimeDomainData(buf);
+          let sum = 0;
+          for (const value of buf) sum += ((value - 128) / 128) ** 2;
+          return Math.min(1, Math.sqrt(sum / buf.length) * 4);
+        };
         let smooth = 0;
         const tick = () => {
           if (closed) return;
-          analyser.getByteTimeDomainData(data);
-          let sum = 0;
-          for (const value of data) sum += ((value - 128) / 128) ** 2;
-          smooth = smooth * 0.8 + Math.min(1, Math.sqrt(sum / data.length) * 4) * 0.2;
+          const localLevel = !muted && localAnalyser && localData ? measure(localAnalyser, localData) : 0;
+          if (localLevel > maxLocalLevel) maxLocalLevel = localLevel;
+          const remoteLevel = remoteAnalyser && remoteData ? measure(remoteAnalyser, remoteData) : 0;
+          if (currentPhase === "speaking" && remoteLevel > 0.03) {
+            scheduleFinishOutput();
+          }
+          const activeLevel = currentPhase === "standby" ? 0 : currentPhase === "speaking" ? Math.max(remoteLevel, localLevel) : localLevel;
+          smooth = smooth * 0.8 + activeLevel * 0.2;
           onLevel?.(Math.round(smooth * 100) / 100);
-          rafId = requestAnimationFrame(tick);
+          rafId = scheduleFrame(tick);
         };
-        tick();
+        if (localAnalyser) tick();
       } catch {
       }
     }
@@ -48971,11 +49176,30 @@ async function openLiveVoiceSession({
     }
     liveSessionId = meta.liveSessionId;
     await pc.setRemoteDescription({ type: "answer", sdp: meta.sdp });
+    onDiag?.(`session: id=${liveSessionId} via=${meta.via ?? "?"} model=${meta.model ?? "?"}`);
+    if (typeof pc.getStats === "function" && typeof onDiag === "function") {
+      diagTimer = setTimeout(async () => {
+        diagTimer = null;
+        if (closed) return;
+        try {
+          let out = null, inp = null, src = null, pair = null;
+          for (const [, s] of await pc.getStats()) {
+            if (s.type === "outbound-rtp") out = `${s.packetsSent ?? 0}pkt/${s.bytesSent ?? 0}B`;
+            else if (s.type === "inbound-rtp") inp = `${s.packetsReceived ?? 0}pkt/${s.bytesReceived ?? 0}B`;
+            else if (s.type === "media-source") src = `lvl=${Number(s.audioLevel ?? 0).toFixed(4)},energy=${Number(s.totalAudioEnergy ?? 0).toFixed(4)}`;
+            else if (s.type === "candidate-pair" && s.nominated) pair = s.state;
+          }
+          onDiag(`stats(3s): pair=${pair ?? "?"} out=${out ?? "?"} in=${inp ?? "?"} src=${src ?? "?"} maxLocal=${maxLocalLevel.toFixed(3)}`);
+        } catch {
+        }
+      }, 3e3);
+    }
     if (closed) {
       cleanup({ notifyClose: true });
       throw new Error("Voice session closed during setup");
     }
-    const setMuted = (muted) => {
+    const setMuted = (nextMuted) => {
+      muted = Boolean(nextMuted);
       const tracks = typeof stream.getAudioTracks === "function" ? stream.getAudioTracks() : stream.getTracks();
       for (const track of tracks) track.enabled = !muted;
     };
@@ -49121,6 +49345,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
   const [said, setSaid] = (0, import_react74.useState)("");
   const [note, setNote] = (0, import_react74.useState)("");
   const [cycle, setCycle] = (0, import_react74.useState)(0);
+  const [liveAttempt, setLiveAttempt] = (0, import_react74.useState)(0);
   const orbRef = (0, import_react74.useRef)(null);
   const waiting = (0, import_react74.useRef)(null);
   const reply = (0, import_react74.useRef)(lastReply);
@@ -49187,6 +49412,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
   (0, import_react74.useEffect)(() => {
     if (engine !== "live") return void 0;
     let disposed = false;
+    setNote("");
     setPhase("connecting");
     void openLiveVoiceSession({
       sessionId,
@@ -49198,7 +49424,12 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
       closeSession: actions.voiceSessionClose,
       onPhase: (next) => {
         if (disposed) return;
-        setPhase((curr) => curr === "paused" || curr === "thinking" ? curr : next);
+        if (next === "standby") setHeard("");
+        setPhase((curr) => {
+          if (curr === "paused") return curr;
+          if (next === "listening" && waiting.current !== null) return "thinking";
+          return next;
+        });
       },
       onTranscript: ({ role, text }) => {
         if (disposed) return;
@@ -49217,9 +49448,12 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
         pendingDelegation.current = delegationId ?? null;
         submit(query);
       },
+      onDiag: (text) => void actions.voiceDiag?.(sessionId, text, "info"),
       onError: (msg) => {
         if (disposed) return;
-        setNote(typeof msg === "string" && msg ? msg : t("Couldn't connect voice session"));
+        const text = typeof msg === "string" && msg ? msg : t("Couldn't connect voice session");
+        void actions.voiceDiag?.(sessionId, text, "error");
+        setNote(text);
         setPhase("paused");
       }
     }).then((session) => {
@@ -49232,6 +49466,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     }).catch((error) => {
       if (disposed) return;
       const msg = error?.kind === "blocked" ? t(CAPTURE_NOTES.blocked) : error?.kind === "unavailable" ? t(CAPTURE_NOTES.unavailable) : error?.message || t("Couldn't connect voice session");
+      void actions.voiceDiag?.(sessionId, msg, "error");
       setNote(msg);
       setPhase("paused");
     });
@@ -49242,7 +49477,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
       pendingDelegation.current = null;
       current2?.close();
     };
-  }, [engine, sessionId]);
+  }, [engine, sessionId, liveAttempt]);
   (0, import_react74.useEffect)(() => {
     if (engine !== "live") {
       prevLocation.current = runtime.location;
@@ -49258,10 +49493,10 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     });
   }, [engine, runtime.location, runtime.machineId, runtime.machineName]);
   (0, import_react74.useEffect)(() => {
-    if (!note) return void 0;
+    if (!note || engine === "live" && phase === "paused" && !liveRef.current) return void 0;
     const timer = setTimeout(() => setNote(""), 2600);
     return () => clearTimeout(timer);
-  }, [note]);
+  }, [note, engine, phase]);
   (0, import_react74.useEffect)(() => {
     if (engine !== "legacy" || !speech) return void 0;
     let live = true;
@@ -49366,7 +49601,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
     };
   }, [engine, speech, catalog, listen, cycle]);
   (0, import_react74.useEffect)(() => {
-    if (phase !== "thinking" || running || waiting.current === null) return void 0;
+    if (engine !== "live" && phase !== "thinking" || running || waiting.current === null) return void 0;
     const count = lastReply.slice(0, lastReply.indexOf("|"));
     const turn2 = Number(lastReply.slice(lastReply.indexOf("|") + 1));
     if (count === waiting.current) return void 0;
@@ -49376,7 +49611,7 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
         const delegationId = pendingDelegation.current;
         pendingDelegation.current = null;
         setHeard("");
-        setPhase("listening");
+        setPhase((curr) => curr === "paused" ? curr : "listening");
         liveRef.current.sendCommentary(delegationId, text);
         return;
       }
@@ -49438,7 +49673,11 @@ function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessi
   const togglePause = () => {
     if (engine === "live") {
       if (phase === "paused") {
-        liveRef.current?.setMuted(false);
+        if (!liveRef.current) {
+          setLiveAttempt((n) => n + 1);
+          return;
+        }
+        liveRef.current.setMuted(false);
         setPhase("listening");
       } else {
         liveRef.current?.setMuted(true);
