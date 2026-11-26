@@ -1505,7 +1505,11 @@ export function install(rt) {
     // A call the speaking member answers keeps the task's category; "@Name" itself
     // cannot state one, so a preset member is refused with a notice rather than skipped.
     const category = slot?.category ?? slot?.routing?.category
-    const decisions = callees.map(peer => [peer, rt.botResponse.check({ sender: member.id, recipient: peer, room, named: found.includes(peer), idle: idleText, chain, text, kind: 'call', parent, reviewFix, category })])
+    // Naming only the immediate upstream caller hands the result back; anything else is a new call.
+    const trail = slot?.routing?.trail ?? slot?.parent?.trail ?? []
+    const upstream = Array.isArray(trail) && trail.length > 0 ? trail[trail.length - 1] : undefined
+    const returning = upstream !== undefined && callees.length === 1 && callees[0].id === upstream
+    const decisions = callees.map(peer => [peer, rt.botResponse.check({ sender: member.id, recipient: peer, room, result: returning, named: found.includes(peer), idle: idleText, chain, text, kind: 'call', parent, reviewFix, category })])
 
     for (const [peer, decision] of decisions) {
       if (decision.allow) continue
@@ -1526,8 +1530,12 @@ export function install(rt) {
     const namedPeers = callees.filter(peer => all || found.includes(peer))
     const heard = callees.filter(peer => !namedPeers.includes(peer))
     const callScope = { parent, event: `line:${room.seq}`, reviewFix, text, category }
-    if (namedPeers.length > 0) callIn(round, namedPeers, `${member.name} mentioned you`, member.id, callScope)
-    if (heard.length > 0) callIn(round, heard, `${member.name} posted in the group`, member.id, callScope)
+    if (returning) {
+      callIn(round, callees, `${member.name} finished the work you asked for`, undefined, { ...callScope, from: member.id, resultIds: new Set(callees.map(peer => peer.id)) })
+    } else {
+      if (namedPeers.length > 0) callIn(round, namedPeers, `${member.name} mentioned you`, member.id, callScope)
+      if (heard.length > 0) callIn(round, heard, `${member.name} posted in the group`, member.id, callScope)
+    }
     // An @Name from the admin hands the member its goal task.
     if (rt.isAdminOf(room, member.id)) for (const peer of callees) rt.goalTaskWorking?.(room.id, peer.id)
   }
@@ -1630,7 +1638,7 @@ export function install(rt) {
     let worked = false
     // A step answers a Bot when a Bot called it: by name, or the round a Bot's own post
     // opened (#853).
-    const answeredBot = slot.by !== undefined || slot.fromBot === true
+    const answeredBot = slot.by !== undefined || slot.fromBot === true || slot.result === true || slot.routing?.result === true
     const onWork = () => {
       worked = true
       slot.worked = true
@@ -1916,7 +1924,8 @@ export function install(rt) {
     const ordered = holdsPost ? false : opened.ordered
     // A batch's last result wakes the Bot that asked, with the results of the whole batch.
     const wake = opener.batch === undefined || opener.askedBy === undefined ? undefined : wakeOf(opener.batch)
-    const calledByOpener = speakers.filter(member => named.includes(member))
+    const resultFor = member => resultCall(opener, member, named) || opener.admitted?.[member.id]?.result === true
+    const calledByOpener = speakers.filter(member => named.includes(member) && !resultFor(member))
     const openingBatchKey = opener.botId !== undefined && calledByOpener.length > 0 ? registerBatch(room.id, opener.botId, calledByOpener, opener.parent) : undefined
     // The admin's own post that opens a round hands goal tasks the same way a call does.
     if (rt.isAdminOf(room, opener.botId)) for (const member of calledByOpener) rt.goalTaskWorking?.(room.id, member.id)
@@ -1954,12 +1963,12 @@ export function install(rt) {
         category: opener.category,
         reviewFix: opener.reviewFix ?? reviewFixOf(opener.text),
         text: opener.text,
-        ...(opener.botId !== undefined && resultCall(opener, member, named) ? { result: true } : {}),
+        ...(opener.botId !== undefined && resultFor(member) ? { result: true } : {}),
         ...(opener.kickoff ? { note: 'the group was just created' } : {}),
         ...(opener.goal === 'draft' || (draftPost !== undefined && admin !== undefined && member.id === admin.id) ? { note: 'the user wants to set a goal for this group' } : {}),
         ...(opener.goal === 'nudge' ? { note: 'goal check' } : {}),
         ...(opener.goal === 'resume' ? { note: 'the user resumed the goal' } : {}),
-        ...(named.includes(member) ? { by: opener.botId, ...(openingBatchKey ? { batchKey: openingBatchKey } : {}) } : {}),
+        ...(named.includes(member) && !resultFor(member) ? { by: opener.botId, ...(openingBatchKey ? { batchKey: openingBatchKey } : {}) } : {}),
         ...(opener.done ? { note: `${opener.name ?? 'a member'} finished the work you asked for` } : {}),
         ...(wake !== undefined && member.id === opener.askedBy ? { finished: wake, ...(named.includes(member) ? {} : { note: finishedNote(wake.names) }) } : {}),
       })),
@@ -2206,7 +2215,7 @@ export function install(rt) {
     const everyone = room.members.map(rt.botOf).filter(Boolean)
     const named = (mentionsOf(opener, everyone) ?? mentionsIn(opener.text ?? '', everyone, opener.references)).found
     const idle = isIdleRelayText(opener.text ?? '', everyone, [])
-    const allowed = speakers.filter(bot => rt.botResponse.check({ sender: opener.botId, recipient: bot, room, result: resultCall(opener, bot, named), named: named.includes(bot), idle, text: opener.text,
+    const allowed = speakers.filter(bot => rt.botResponse.check({ sender: opener.botId, recipient: bot, room, result: resultCall(opener, bot, named) || opener.admitted?.[bot.id]?.result === true, named: named.includes(bot), idle, text: opener.text,
       event: opener.event, parent: opener.parent, finding: opener.finding, category: opener.category, reviewFix: opener.reviewFix ?? reviewFixOf(opener.text), kind: 'post' }).allow)
     return { speakers: allowed, ordered: raw.ordered && allowed.length > 1 }
   }
@@ -2257,12 +2266,13 @@ export function install(rt) {
     if (idlePost && room.idlePaused !== undefined && holdIdleCalls(room, round, sender, opened.speakers, { named, all: (mentionsOf(post, everyone) ?? mentionsIn(text, everyone)).all === true })) return true
     const { speakers, ordered } = opened
     if (speakers.length === 0) return false
-    const by = speakers.filter(peer => named.includes(peer))
-    const rest = speakers.filter(peer => !named.includes(peer))
+    const resultFor = peer => resultCall(post, peer, named) || extra.admitted?.[peer.id]?.result === true
+    const by = speakers.filter(peer => named.includes(peer) && !resultFor(peer))
+    const rest = speakers.filter(peer => !by.includes(peer))
     const wake = extra.batch === undefined ? undefined : wakeOf(extra.batch)
     const note = extra.done ? `${sender.name} finished the work you asked for` : undefined
     callIn(round, by, note ?? `${sender.name} mentioned you`, sender.id, { ...scope, ordered })
-    const results = new Set(rest.filter(peer => resultCall(post, peer, named)).map(peer => peer.id))
+    const results = new Set(rest.filter(peer => resultFor(peer)).map(peer => peer.id))
     callIn(round, rest, wake === undefined ? note : finishedNote(wake.names), undefined, { ...scope, ordered, from: sender.id, resultIds: results })
     if (wake !== undefined) giveResults(round, extra.askedBy, wake)
     if (rt.isAdminOf(room, sender.id)) for (const peer of speakers) rt.goalTaskWorking?.(room.id, peer.id)

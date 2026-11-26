@@ -192,6 +192,28 @@ test('message_bot from a group to one of its members calls it there, as "@Name" 
   assert.deepEqual([host.agentOf('b').calls, host.agentOf('gc').calls], [[], []])
 })
 
+test('message_bot back to the upstream caller returns the group result', async (t) => {
+  const host = await start(t, { botResponse: { mode: 'all' } }, undefined, undefined, {
+    a: { responsibility: { preset: 'coding', categories: ['coding', 'coordination', 'review'] } },
+  })
+  host.round('c1', host.say('@Chief 安排一下文档'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  const sent = await host.tool('message_bot', { to: 'Writer', message: '把文档整理好' }, 'ga')
+  assert.match(sent, /^Request for Writer recorded in "Ops"/)
+  host.finish('ga', '安排好了。')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+
+  const returned = await host.tool('message_bot', { to: 'Chief', message: '整理完成，可以验收' }, 'gb')
+  assert.match(returned, /^Request for Chief recorded in "Ops"/)
+  await settle(() => host.agentOf('ga').calls.length === 2)
+  assert.match(text(host.agentOf('ga').calls.at(-1)), /整理完成，可以验收/)
+  host.begin('ga')
+  host.finish('ga', '收到了。')
+  host.finish('gb', '整理完成，可以验收')
+})
+
 test('a group Session made before the member\'s level applied gets it on the next sync', async (t) => {
   const llm = {
     listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
