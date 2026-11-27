@@ -175,14 +175,18 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
     requestHeader: () => ({ config: { provider: 'mock', model: 'mock-model' } }),
     toolHistory: () => [],
   })
-  const makeAgent = (id) => ({
-    id,
-    session: makeSession(id),
-    inbox: { nextStep: [], nextTurn: [] },
-    whenIdle: async () => {},
-    runMaintenance: async fn => fn(new AbortController().signal),
-    followup: () => {},
-  })
+  const makeAgent = (id) => {
+    const agent = {
+      id,
+      session: makeSession(id),
+      inbox: { nextStep: [], nextTurn: [] },
+      whenIdle: async () => {},
+      runMaintenance: async fn => fn(new AbortController().signal),
+      followups: [],
+    }
+    agent.followup = message => agent.followups.push(message)
+    return agent
+  }
   const agentsMap = new Map([
     ['s_plan_room', makeAgent('s_plan_room')],
     ['s_code_room', makeAgent('s_code_room')],
@@ -202,6 +206,8 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   })
   ctx.sessions = sessionsSvc
   ctx.llm.resolveModelInfo = async () => undefined
+  const infos = []
+  ctx.logger.info = (...args) => infos.push(args.join(' '))
   ctx.sessionController = {
     page: async () => ({ records: dshEvents.map(event => ({ event })), hasMore: false }),
   }
@@ -214,7 +220,10 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   })
   await rt.load()
 
-  rt.resolveAgent = async id => agentsMap.get(id) ?? makeAgent(id)
+  rt.resolveAgent = async (id) => {
+    if (!agentsMap.has(id)) agentsMap.set(id, makeAgent(id))
+    return agentsMap.get(id)
+  }
   rt.createSession = async () => `s_fresh_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`
   rt.selectSessionModel = async () => {}
   rt.ensureCapabilities = async () => {}
@@ -222,7 +231,7 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   const fullNote = [
     '## Goals\nFix bug in group room',
     '## Constraints and preferences\nNone',
-    '## Progress\nDone: Fixed bug; In progress: None; Blocked: None',
+    '## Progress\nDone: Coder fixed the bug; In progress: None; Blocked: None',
     '## Decisions\nDone',
     '## Facts to keep\n32/32 tests passed',
     '## Open threads\n(none)',
@@ -293,4 +302,51 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   assert.match(room.parts.at(-1).note, /## Goals/)
   assert.equal(asked[0]?.keeper, 'Planner', 'the room admin wrote the note')
   assert.ok(kept.some(input => input.roomId === 'room_1p1' && input.kind === 'room-part'), 'the room note went to memory')
+
+  const freshRoom = await rt.resolveAgent(room.sessionId)
+  const handoffText = freshRoom.followups.map(message => message.content.map(block => block.text).join('\n')).join('\n')
+  const survival = [
+    ['Who fixed the bug?', 'Coder'],
+    ['What was the test result?', '32/32 tests passed'],
+    ['What is the next step?', '(none)'],
+  ]
+  for (const [question, answer] of survival) assert.ok(handoffText.includes(answer), `${question}: missing ${answer}`)
+
+  const firstFreshId = room.sessionId
+  freshRoom.session.deriveMessages = () => [
+    { role: 'user', content: [{ type: 'text', text: 'Fix bug' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Fixed bug, 32/32 pass.' }] },
+    { role: 'tool', content: [{ type: 'text', text: 'test output' }] },
+  ]
+  rt.groupRows = () => []
+  const notesBefore = asked.length
+  const memoryBefore = kept.length
+  const emptySweep = await rt.sweepIdleParts({ minMessages: 2, minTokens: 0, idleMs: 1_000, now: 200_000 })
+  assert.ok(emptySweep.length >= 1, 'the empty room rotated')
+  for (let i = 0; i < 60 && [...rt.switchJobs()].length > 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.notEqual(room.sessionId, firstFreshId)
+  assert.equal(room.parts.at(-1).fallback, 'failed', 'an empty room moves on with the honest fallback')
+  assert.equal(asked.length, notesBefore, 'the empty room never reaches the note writer')
+  const fallbackMemory = kept.slice(memoryBefore).find(input => input.roomId === 'room_1p1' && input.kind === 'room-part')
+  assert.ok(fallbackMemory, 'the fallback went to memory')
+  assert.match(fallbackMemory.summary, /Latest shared lines:/)
+  assert.ok(infos.some(line => line.includes('transcript fallback')), 'the fallback was logged')
+
+  rt.config.kevUrl = 'off'
+  rt.config.stewardModel = 'mock/steward'
+  rt.kevSteward = undefined
+  const stewardCalls = []
+  rt.assembleLlm = async (options) => {
+    stewardCalls.push(options)
+    return {
+      finish: { kind: 'stop' },
+      blocks: () => [{ type: 'text', text: '{"action":"switch","reason":"done"}' }],
+    }
+  }
+  const fallbackSweep = await rt.sweepIdleParts({ minMessages: 2, minTokens: 0, idleMs: 1_000, now: 300_000, dryRun: true })
+  assert.ok(fallbackSweep.length >= 1, 'the sweep still rotates with kev off')
+  assert.ok(stewardCalls.some(options => options.purpose === 'compaction' && options.provider === 'mock' && options.model === 'steward'), 'the sweep asked the configured steward model')
 })
