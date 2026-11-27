@@ -124,7 +124,7 @@ test('buildGroupTrace + saveGroupTrace persist project context, interactions, in
   }
 })
 
-test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts writes durable group trace on switch', async (t) => {
+async function roomTraceScenario(t, scenario = 'baseline') {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-parts-trace-'))
   const team = {
     version: 1,
@@ -133,6 +133,7 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
     bots: {
       b_plan: { id: 'b_plan', sessionId: 'b_plan', name: 'Planner', role: 'Planning', instructions: '', createdAt: 1 },
       b_code: { id: 'b_code', sessionId: 'b_code', name: 'Coder', role: '', instructions: '', createdAt: 1 },
+      b_out: { id: 'b_out', sessionId: 'b_out', name: 'Outside', role: '', instructions: '', createdAt: 1 },
     },
     rooms: {
       room_1p1: {
@@ -253,17 +254,35 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   assert.deepEqual((await rt.groupLinesAfter('room_1p1', 0)).map(row => row.text), ['first', 'second'], 'the complete ledger includes session lines and rows after anchors')
   const warnings = []
   rt.warn = (...args) => warnings.push(args.join(' '))
+  const realGroupRows = rt.groupRows
+  const realGroupLinesAfter = rt.groupLinesAfter
   const asked = []
   const groupRowsCalls = []
+  const snapshots = []
+  const transcript = scenario === 'oversize'
+    ? Array.from({ length: 33 }, (_, i) => ({ who: 'User', text: `marker-${i + 1} ${'字'.repeat(8000)}`, seq: i + 1, time: 130 + i }))
+    : ['large', 'failed', 'late'].includes(scenario)
+      ? Array.from({ length: 100 }, (_, i) => ({ who: 'User', text: `marker-${i + 1} ${'字'.repeat(1000)}`, seq: i + 1, time: 130 + i }))
+    : [
+        { who: 'User', text: 'Planner, ask Coder to fix the bug.', seq: 1, time: 120 },
+        { who: 'Coder', text: 'Done: fixed bug and 32/32 tests pass.', seq: 2, time: 130 },
+      ]
   rt.groupRows = (roomId, from) => {
     groupRowsCalls.push({ roomId, from })
-    return [
-      { who: 'User', text: 'Planner, ask Coder to fix the bug.', seq: 1, time: 120 },
-      { who: 'Coder', text: 'Done: fixed bug and 32/32 tests pass.', seq: 2, time: 130 },
-    ]
+    if (scenario === 'persist') snapshots.push({ current: rt.sessionOfRoom(rt.roomOf(roomId)), saved: JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[roomId].sessionId })
+    return transcript.filter(row => row.seq > from)
   }
   rt.groupLinesAfter = async (roomId, from) => rt.groupRows(roomId, from)
-  rt.botShot = async (keeper, system, text) => { asked.push({ keeper: keeper.name, text }); return fullNote }
+  if (scenario === 'trace') {
+    rt.groupRows = realGroupRows
+    rt.groupLinesAfter = realGroupLinesAfter
+  }
+  rt.botShot = async (keeper, system, text) => {
+    asked.push({ keeper: keeper.name, text })
+    if (scenario === 'note-busy') rt.roomProgress.set('new-round', { roomId: 'room_1p1', slots: [] })
+    if (scenario === 'late' && !transcript.some(line => line.seq === 101)) transcript.push({ who: 'User', text: 'late concurrent line', seq: 101, time: 999 })
+    return ['failed', 'late'].includes(scenario) ? '' : fullNote
+  }
   rt.kevSteward = async () => ({
     action: 'switch',
     pSwitch: 0.88,
@@ -272,6 +291,25 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   })
 
   const room = rt.roomOf('room_1p1')
+  let concurrentSave
+  if (['concurrent', 'commit-failure', 'commit-busy'].includes(scenario)) {
+    const commit = rt.commitRoomPart
+    let checks = 0
+    rt.commitRoomPart = (target, oldId, freshId, segment, valid) => commit(target, oldId, freshId, segment, () => {
+      checks += 1
+      if (scenario === 'commit-failure') return false
+      if (checks === 2 && scenario === 'concurrent') {
+        room.notice = 'concurrent room update'
+        concurrentSave = rt.save()
+      }
+      if (checks === 2 && scenario === 'commit-busy') rt.roomProgress.set('new-round', { roomId: room.id, slots: [] })
+      return valid()
+    })
+  }
+  if (scenario === 'flush-failure') sessionsSvc.flush = async session => {
+    if (session.id.startsWith('s_fresh_')) throw new Error('injected handoff flush failure')
+  }
+  if (['failed', 'late'].includes(scenario)) room.parts = [{ sessionId: 'earlier', endedAt: 110, groupSeq: 0, note: fullNote }]
   assert.equal(rt.isRoomBusy(room), true, 'active room task marks room busy')
 
   // Clear open task, set active roomProgress -> still busy
@@ -293,6 +331,73 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
     await new Promise(resolve => setTimeout(resolve, 15))
   }
   await new Promise(resolve => setTimeout(resolve, 50))
+
+  if (scenario === 'trace') {
+    const dir = join(home, 'memory', 'groups', room.id, 'traces')
+    const traces = readdirSync(dir).filter(name => name.endsWith('.json')).map(name => JSON.parse(readFileSync(join(dir, name), 'utf8')))
+    const trace = traces.find(item => item.sessionId === 'room_1p1')
+    assert.ok(trace, 'room trace was written')
+    assert.deepEqual(trace.interactions.map(item => item.text), ['first', 'second'])
+    return
+  }
+  if (scenario === 'large') {
+    assert.equal(room.parts.at(-1).groupSeq, 100)
+    for (const line of transcript) assert.ok(asked.some(call => call.text.includes(line.text)), `row ${line.seq} was not supplied whole to the note writer`)
+    assert.ok(asked.length > 1, 'a large transcript is processed in bounded chunks')
+    return
+  }
+  if (scenario === 'oversize') {
+    assert.equal(asked.length, 0, 'an over-limit transcript must not receive a partial note')
+    assert.equal(room.parts.at(-1).fallback, 'failed')
+    assert.equal(room.parts.at(-1).groupSeq, 0)
+    assert.equal(room.parts.at(-1).sizeGroupSeq, 33)
+    assert.ok(warnings.some(line => line.includes('bounded note input')))
+    return
+  }
+  if (scenario === 'late') {
+    assert.equal(room.parts.at(-1).groupSeq, 0, 'the failed note did not cover the earlier rows')
+    assert.equal(room.parts.at(-1).sizeGroupSeq, 100, 'the late row must not be counted as part of the closed snapshot')
+    assert.deepEqual((await rt.groupLinesAfter(room.id, 100)).map(line => line.text), ['late concurrent line'])
+    return
+  }
+  if (scenario === 'failed') {
+    assert.equal(room.parts.at(-1).fallback, 'failed')
+    const fresh = await rt.resolveAgent(room.sessionId)
+    fresh.session.header.cwd = rt.workDirOf({ roomId: room.id }) ?? rt.teamFolder()
+    assert.equal(room.parts.at(-1).sizeGroupSeq, 100)
+    assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[room.id].parts.at(-1).sizeGroupSeq, 100)
+    const preStep = ctx.listeners.get('agent/pre-step').at(-1)
+    const answer = await preStep({ agent: fresh, messages: [], step: 1, signal: AbortSignal.timeout(5000) }, async () => 'next')
+    assert.equal(answer, 'next', `the same old ledger rows must not force another room move; calls: ${JSON.stringify(groupRowsCalls.slice(-3))}`)
+    return
+  }
+  if (scenario === 'note-busy') {
+    assert.equal(room.sessionId, 'room_1p1', 'a new round began before room ownership changed')
+    return
+  }
+  if (['commit-failure', 'commit-busy', 'flush-failure'].includes(scenario)) {
+    assert.equal(room.sessionId, 'room_1p1')
+    assert.equal(room.parts?.length ?? 0, 0)
+    const savedRoom = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[room.id]
+    assert.equal(savedRoom.sessionId, 'room_1p1')
+    assert.equal(savedRoom.parts?.length ?? 0, 0)
+    assert.ok(warnings.some(line => line.includes('did not move on')))
+    return
+  }
+  if (scenario === 'concurrent') {
+    await concurrentSave
+    const savedRoom = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[room.id]
+    assert.equal(room.notice, 'concurrent room update')
+    assert.equal(savedRoom.notice, room.notice)
+    assert.equal(savedRoom.sessionId, room.sessionId)
+    assert.ok(savedRoom.parts.at(-1).handoff)
+    return
+  }
+  if (scenario === 'persist') {
+    assert.ok(snapshots.length > 0)
+    assert.ok(snapshots.every(snapshot => snapshot.current === snapshot.saved), JSON.stringify(snapshots))
+    return
+  }
 
   const traceDir = join(home, 'memory', 'groups', room.id, 'traces')
   const traceFiles = readdirSync(traceDir).filter(f => f.endsWith('.json'))
@@ -319,6 +424,16 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   const freshRoom = await rt.resolveAgent(room.sessionId)
   const handoffText = freshRoom.followups.map(message => message.content.map(block => block.text).join('\n')).join('\n')
   assert.equal(reloaded.roomOf(room.id).parts.at(-1).handoff, handoffText, 'complete delivered handoff must survive a reload')
+  const readGroup = rt.teamTools.find(tool => tool.name === 'read_group_chat')
+  const memberRead = await readGroup.execute({ group: room.name }, { agent: { id: room.sessions.b_code } })
+  assert.ok(!memberRead.includes('Only Bots on the team'), memberRead)
+  assert.match(memberRead, /shared group handoff.*part 1/)
+  const memberHandoff = await readGroup.execute({ group: room.name, part: 1 }, { agent: { id: room.sessions.b_code } })
+  assert.equal(memberHandoff, handoffText)
+  assert.ok(memberHandoff.includes(fullNote), 'a group member can retrieve the shared handoff')
+  const outsiderRead = await readGroup.execute({ group: room.name, part: 1 }, { agent: { id: 'b_out' } })
+  assert.match(outsiderRead, /No group chat/)
+  assert.ok(!outsiderRead.includes(fullNote), 'an outsider cannot read the group handoff')
   const survival = [
     ['Who fixed the bug?', 'Coder'],
     ['What was the test result?', '32/32 tests passed'],
@@ -371,4 +486,17 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   const fallbackSweep = await rt.sweepIdleParts({ minMessages: 2, minTokens: 0, idleMs: 1_000, now: 300_000, dryRun: true })
   assert.ok(fallbackSweep.length >= 1, 'the sweep still rotates with kev off')
   assert.ok(stewardCalls.some(options => options.purpose === 'compaction' && options.provider === 'mock' && options.model === 'steward'), 'the sweep asked the configured steward model')
-})
+}
+
+test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts writes durable group trace on switch', roomTraceScenario)
+test('a saved room trace includes rows after a relay boundary', t => roomTraceScenario(t, 'trace'))
+test('a room note cannot advance past unseen early transcript', t => roomTraceScenario(t, 'large'))
+test('an oversized room transcript gets an honest bounded fallback', t => roomTraceScenario(t, 'oversize'))
+test('a failed room note does not repeat size rotation over the same rows', t => roomTraceScenario(t, 'failed'))
+test('a late group line remains beyond the failed note size boundary', t => roomTraceScenario(t, 'late'))
+test('a room that becomes busy while its note is written does not rotate', t => roomTraceScenario(t, 'note-busy'))
+test('room ownership does not move before the new owner is persisted', t => roomTraceScenario(t, 'persist'))
+test('a concurrent room update survives a room switch', t => roomTraceScenario(t, 'concurrent'))
+test('a rejected room commit leaves the previous owner intact', t => roomTraceScenario(t, 'commit-failure'))
+test('a room becoming busy during persistence keeps its previous owner', t => roomTraceScenario(t, 'commit-busy'))
+test('a failed handoff flush leaves the previous owner intact', t => roomTraceScenario(t, 'flush-failure'))

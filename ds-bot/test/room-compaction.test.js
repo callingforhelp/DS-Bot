@@ -153,6 +153,30 @@ test('new ledger sequence is counted even at the previous end timestamp', async 
   assert.ok(env.rowCalls.some(call => call.from === 10))
 })
 
+test('a room that becomes busy during the transcript read does not move', async () => {
+  const env = harness({ rows: [row(textTokens(90_000))] })
+  const read = env.rt.groupLinesAfter
+  env.rt.groupLinesAfter = async (...args) => {
+    const lines = await read(...args)
+    env.rt.roomProgress.set('new-round', { roomId: 'r1', slots: [] })
+    return lines
+  }
+  assert.equal(await env.step(), 'next')
+  assert.equal([...env.rt.switchJobs()].length, 0)
+})
+
+test('a room that becomes busy while the steward decides does not move', async () => {
+  const env = harness({ rows: [row(textTokens(60_000))], decision: '{"action":"switch","reason":"done"}' })
+  const ask = env.rt.assembleLlm
+  env.rt.assembleLlm = async (...args) => {
+    const answer = await ask(...args)
+    env.rt.roomProgress.set('new-round', { roomId: 'r1', slots: [] })
+    return answer
+  }
+  assert.equal(await env.step(), 'next')
+  assert.equal([...env.rt.switchJobs()].length, 0)
+})
+
 test('a short, busy, or already-ended room transcript does not move', async () => {
   const short = harness({ rows: [row(textTokens(59_999))] })
   assert.equal(await short.step(), 'next')

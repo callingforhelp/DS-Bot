@@ -908,6 +908,7 @@ export function install(rt) {
       members,
       notice,
       goal,
+      room.parts?.at(-1)?.handoff ? `The latest shared group handoff is available with read_group_chat using part ${room.parts.length}.` : '',
       leads ? adminNote(room) : '',
       earlier.length ? `Earlier in the group, before this round (context only):\n${transcript(earlier, memberText(room))}` : '',
       owed.length ? `Results of the work you asked for that the lines here leave out (oldest first):\n${owed.map(result => (result.line
@@ -2144,6 +2145,7 @@ export function install(rt) {
     parameters: {
       group: GROUP_REF,
       seq: { type: 'integer', description: 'Read one message whole: the seq that a cut message or a memory source names, however old' },
+      part: { type: 'integer', description: 'Read the shared handoff from an earlier group part, numbered from 1' },
       query: { type: 'string', description: 'Words to find in everything said in this group, newest first' },
     },
     output,
@@ -2154,6 +2156,11 @@ export function install(rt) {
       const { room, error } = rt.pickRoom(args.group, self)
       if (error) return error
       ensureRoomLog(room)
+      if (args.part !== undefined) {
+        const part = Number(args.part)
+        const handoff = Number.isInteger(part) && part > 0 ? room.parts?.[part - 1]?.handoff : undefined
+        return typeof handoff === 'string' && handoff !== '' ? handoff : `"${room.name}" has no saved handoff for part ${args.part}.`
+      }
       if (args.seq !== undefined) {
         const seq = Number(args.seq)
         const line = room.log.find(entry => entry.seq === seq)
@@ -2176,7 +2183,9 @@ export function install(rt) {
         return length <= TEXT_KEPT ? line.text : `${headOf(line.text, TEXT_KEPT)}… (cut; ${length} characters in all; read_group_chat with seq ${line.seq} reads it whole)`
       }
       const lines = room.log.slice(-ROOM_READ_MAX)
-      return lines.length === 0 ? `"${room.name}" has no messages yet.` : `Latest in "${room.name}" (oldest first):\n${transcript(lines, short)}`
+      const latest = lines.length === 0 ? `"${room.name}" has no messages yet.` : `Latest in "${room.name}" (oldest first):\n${transcript(lines, short)}`
+      const handoff = room.parts?.at(-1)?.handoff
+      return typeof handoff === 'string' && handoff !== '' ? `${latest}\n\nThe latest shared group handoff is available with read_group_chat using part ${room.parts.length}.` : latest
     },
   }))
 
