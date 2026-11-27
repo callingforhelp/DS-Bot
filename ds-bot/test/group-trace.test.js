@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionId } from '@deepseek-ai/dsh-session'
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
@@ -176,17 +175,22 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
     requestHeader: () => ({ config: { provider: 'mock', model: 'mock-model' } }),
     toolHistory: () => [],
   })
-  const makeAgent = (id) => ({
-    id,
-    session: makeSession(id),
-    inbox: { nextStep: [], nextTurn: [] },
-    whenIdle: async () => {},
-    runMaintenance: async fn => fn(new AbortController().signal),
-    followup: () => {},
-  })
+  const makeAgent = (id) => {
+    const agent = {
+      id,
+      session: makeSession(id),
+      inbox: { nextStep: [], nextTurn: [] },
+      whenIdle: async () => {},
+      runMaintenance: async fn => fn(new AbortController().signal),
+      followups: [],
+    }
+    agent.followup = message => agent.followups.push(message)
+    return agent
+  }
   const agentsMap = new Map([
     ['s_plan_room', makeAgent('s_plan_room')],
     ['s_code_room', makeAgent('s_code_room')],
+    ['room_1p1', makeAgent('room_1p1')],
   ])
   const sessionsSvc = {
     get: id => agentsMap.get(id)?.session,
@@ -214,7 +218,10 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   })
   await rt.load()
 
-  rt.resolveAgent = async id => agentsMap.get(id) ?? makeAgent(id)
+  rt.resolveAgent = async (id) => {
+    if (!agentsMap.has(id)) agentsMap.set(id, makeAgent(id))
+    return agentsMap.get(id)
+  }
   rt.createSession = async () => `s_fresh_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`
   rt.selectSessionModel = async () => {}
   rt.ensureCapabilities = async () => {}
@@ -222,7 +229,7 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   const fullNote = [
     '## Goals\nFix bug in group room',
     '## Constraints and preferences\nNone',
-    '## Progress\nDone: Fixed bug; In progress: None; Blocked: None',
+    '## Progress\nDone: Coder fixed the bug; In progress: None; Blocked: None',
     '## Decisions\nDone',
     '## Facts to keep\n32/32 tests passed',
     '## Open threads\n(none)',
@@ -240,6 +247,23 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
     kind: 'request',
     text: 'Fix bug',
   })
+  rt.ledger.append('group-room_1p1', { seq: 1, time: 120, who: 'User', text: 'first', session: true })
+  rt.ledger.append('group-room_1p1', { event: 'anchor', id: 'a', from: 2 })
+  rt.ledger.append('group-room_1p1', { seq: 2, time: 130, who: 'Coder', botId: 'b_code', text: 'second' })
+  assert.deepEqual((await rt.groupLinesAfter('room_1p1', 0)).map(row => row.text), ['first', 'second'], 'the complete ledger includes session lines and rows after anchors')
+  const warnings = []
+  rt.warn = (...args) => warnings.push(args.join(' '))
+  const asked = []
+  const groupRowsCalls = []
+  rt.groupRows = (roomId, from) => {
+    groupRowsCalls.push({ roomId, from })
+    return [
+      { who: 'User', text: 'Planner, ask Coder to fix the bug.', seq: 1, time: 120 },
+      { who: 'Coder', text: 'Done: fixed bug and 32/32 tests pass.', seq: 2, time: 130 },
+    ]
+  }
+  rt.groupLinesAfter = async (roomId, from) => rt.groupRows(roomId, from)
+  rt.botShot = async (keeper, system, text) => { asked.push({ keeper: keeper.name, text }); return fullNote }
   rt.kevSteward = async () => ({
     action: 'switch',
     pSwitch: 0.88,
@@ -276,7 +300,75 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   const savedTrace = JSON.parse(readFileSync(join(traceDir, traceFiles[0]), 'utf8'))
   assert.equal(savedTrace.roomName, '1+1 Routing')
   assert.equal(savedTrace.reason, 'daily-sweep')
-  assert.equal(savedTrace.interBotTrace.length, 1)
+  assert.equal(savedTrace.interBotTrace.length, 0, 'unscoped pair ledgers must not enter a group trace')
   assert.equal(savedTrace.project.completedTasks.length, 1)
   assert.equal(savedTrace.kevDecision.pSwitch, 0.88)
+  // A second runtime loads the saved state, rather than relying on the in-memory room.
+  assert.ok(room.parts?.length >= 1, 'the room part was recorded')
+  assert.equal(room.parts.at(-1).fallback, undefined, 'no fallback when a note was written')
+  assert.equal(room.parts.at(-1).note, fullNote)
+  assert.equal(asked[0]?.keeper, 'Planner', 'the room admin wrote the note')
+  assert.ok(warnings.some(line => line.includes('not added to a memory index') && line.includes('unavailable')), 'missing index was not warned')
+  const reloadCtx = fakeContext({ services: { agents: agentsMap, sessions: sessionsSvc, llm: { resolveModelInfo: async () => undefined } } })
+  reloadCtx.workspaceRegistry = registry
+  const reloaded = createRuntime(reloadCtx, { home })
+  await reloaded.load()
+  assert.equal(reloaded.roomOf(room.id).parts.at(-1).note, fullNote, 'full note must survive a reload')
+  await reloadCtx.dispose()
+
+  const freshRoom = await rt.resolveAgent(room.sessionId)
+  const handoffText = freshRoom.followups.map(message => message.content.map(block => block.text).join('\n')).join('\n')
+  assert.equal(reloaded.roomOf(room.id).parts.at(-1).handoff, handoffText, 'complete delivered handoff must survive a reload')
+  const survival = [
+    ['Who fixed the bug?', 'Coder'],
+    ['What was the test result?', '32/32 tests passed'],
+    ['What is the next step?', '(none)'],
+  ]
+  for (const [question, answer] of survival) assert.ok(handoffText.includes(answer), `${question}: missing ${answer}`)
+  assert.ok(groupRowsCalls.length > 0, 'the room note and trace did not read the shared transcript')
+  assert.ok(groupRowsCalls.every(call => call.from === 0), `shared transcript reads did not start at the first row: ${JSON.stringify(groupRowsCalls)}`)
+
+  const firstFreshId = room.sessionId
+  freshRoom.session.deriveMessages = () => [
+    { role: 'user', content: [{ type: 'text', text: 'Fix bug' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Fixed bug, 32/32 pass.' }] },
+    { role: 'tool', content: [{ type: 'text', text: 'test output' }] },
+  ]
+  for (let index = 1; index <= 14; index += 1) {
+    dshEvents.push({
+      type: 'user/message',
+      seq: dshEvents.length + 1,
+      time: 140 + index,
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text: `fallback line ${index}` }] },
+    })
+  }
+  freshRoom.session.seq = dshEvents.length
+  rt.groupRows = () => []
+  const notesBefore = asked.length
+  const emptySweep = await rt.sweepIdleParts({ minMessages: 2, minTokens: 0, idleMs: 1_000, now: 200_000 })
+  assert.ok(emptySweep.length >= 1, 'the empty room rotated')
+  for (let i = 0; i < 60 && [...rt.switchJobs()].length > 0; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.notEqual(room.sessionId, firstFreshId)
+  assert.equal(room.parts.at(-1).fallback, 'failed', 'an empty room moves on with the honest fallback')
+  assert.equal(asked.length, notesBefore, 'the empty room never reaches the note writer')
+  assert.equal(room.parts.at(-1).note, fullNote, 'the earlier full note remains available on fallback')
+  assert.ok(warnings.some(line => line.includes('handoff note') && line.includes('failed')), 'note failure was not warned')
+
+  rt.config.kevUrl = 'off'
+  rt.config.stewardModel = 'mock/steward'
+  rt.kevSteward = undefined
+  const stewardCalls = []
+  rt.assembleLlm = async (options) => {
+    stewardCalls.push(options)
+    return {
+      finish: { kind: 'stop' },
+      blocks: () => [{ type: 'text', text: '{"action":"switch","reason":"done"}' }],
+    }
+  }
+  const fallbackSweep = await rt.sweepIdleParts({ minMessages: 2, minTokens: 0, idleMs: 1_000, now: 300_000, dryRun: true })
+  assert.ok(fallbackSweep.length >= 1, 'the sweep still rotates with kev off')
+  assert.ok(stewardCalls.some(options => options.purpose === 'compaction' && options.provider === 'mock' && options.model === 'steward'), 'the sweep asked the configured steward model')
 })
