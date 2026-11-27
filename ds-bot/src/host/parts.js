@@ -637,6 +637,27 @@ export function install(rt) {
     throw new Error(`no usable note in ${NOTE_ATTEMPTS} attempts on ${route.provider}/${route.model}; the last one: ${written.problem}`)
   }
 
+  // The note, or when none could be written the latest lines of the shared transcript,
+  // go to memory as one observation of the room. Never throws: memory must not block a move.
+  function keepRoomMemory(room, sessionId, note, carried) {
+    try {
+      const tail = [...(carried?.recent ?? []), ...(carried?.earlier ?? [])].slice(0, 12).join('\n')
+      const summary = note ?? tail
+      if (typeof summary !== 'string' || summary === '') return
+      const result = rt.ingestObservation?.({
+        kind: 'room-part',
+        title: `${room.name}: part ${(room.parts?.length ?? 0) + 1} handoff${note === undefined ? ' (no note)' : ''}`,
+        summary,
+        roomId: room.id,
+        sessionId,
+        idempotencyKey: `room-part:${room.id}:${sessionId}`,
+      })
+      if (result?.skipped === 'unavailable') rt.warn('ds-bot: room memory for %s was not kept: unavailable', room.name)
+    } catch (error) {
+      rt.warn('ds-bot: room memory for %s was not kept: %s', room.name, error)
+    }
+  }
+
   // The group's own Session only relays, so it has no route a note could be written
   // with. The room's keeper (its admin, else the first member) reads the shared
   // transcript instead and writes the same note, so a room part never moves on empty.
@@ -1464,6 +1485,9 @@ export function install(rt) {
       : { fallback: whole ? 'whole' : job.failed !== undefined ? 'failure' : job.overflow ? 'overflow' : job.cutoff === true ? 'cutoff' : 'failed', ...earlierNote }
     carried ??= await readLines()
     if (signal.aborted) throw signal.reason
+    // What the old part held is written to memory before it leaves the working context, so
+    // a part that moves on with no note, or a note nobody reads again, loses no decision.
+    if (bot === undefined && room !== undefined) keepRoomMemory(room, agent.id, written?.note, carried)
     const dir = taskEntry?.workDir !== undefined
       ? (taskEntry.workDir ?? undefined)
       : rt.workDirOf(effectiveRoom !== undefined && job.roomId === undefined ? { ...job, roomId: effectiveRoom.id } : job)

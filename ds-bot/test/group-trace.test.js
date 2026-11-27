@@ -186,6 +186,7 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   const agentsMap = new Map([
     ['s_plan_room', makeAgent('s_plan_room')],
     ['s_code_room', makeAgent('s_code_room')],
+    ['room_1p1', makeAgent('room_1p1')],
   ])
   const sessionsSvc = {
     get: id => agentsMap.get(id)?.session,
@@ -239,6 +240,14 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
     kind: 'request',
     text: 'Fix bug',
   })
+  const kept = []
+  const asked = []
+  rt.groupRows = () => [
+    { who: 'User', text: 'Planner, ask Coder to fix the bug.', seq: 1, time: 120 },
+    { who: 'Coder', text: 'Done: fixed bug and 32/32 tests pass.', seq: 2, time: 130 },
+  ]
+  rt.botShot = async (keeper, system, text) => { asked.push({ keeper: keeper.name, text }); return fullNote }
+  rt.ingestObservation = input => { kept.push(input); return { inserted: true } }
   rt.kevSteward = async () => ({
     action: 'switch',
     pSwitch: 0.88,
@@ -278,4 +287,10 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   assert.equal(savedTrace.interBotTrace.length, 1)
   assert.equal(savedTrace.project.completedTasks.length, 1)
   assert.equal(savedTrace.kevDecision.pSwitch, 0.88)
+  // The group's own part moved on with a note the room keeper wrote, and memory kept it.
+  assert.ok(room.parts?.length >= 1, 'the room part was recorded')
+  assert.equal(room.parts.at(-1).fallback, undefined, 'no fallback when a note was written')
+  assert.match(room.parts.at(-1).note, /## Goals/)
+  assert.equal(asked[0]?.keeper, 'Planner', 'the room admin wrote the note')
+  assert.ok(kept.some(input => input.roomId === 'room_1p1' && input.kind === 'room-part'), 'the room note went to memory')
 })
