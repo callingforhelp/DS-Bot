@@ -251,10 +251,14 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   })
   const kept = []
   const asked = []
-  rt.groupRows = () => [
-    { who: 'User', text: 'Planner, ask Coder to fix the bug.', seq: 1, time: 120 },
-    { who: 'Coder', text: 'Done: fixed bug and 32/32 tests pass.', seq: 2, time: 130 },
-  ]
+  const groupRowsCalls = []
+  rt.groupRows = (roomId, from, to) => {
+    groupRowsCalls.push({ roomId, from, to })
+    return [
+      { who: 'User', text: 'Planner, ask Coder to fix the bug.', seq: 1, time: 120 },
+      { who: 'Coder', text: 'Done: fixed bug and 32/32 tests pass.', seq: 2, time: 130 },
+    ]
+  }
   rt.botShot = async (keeper, system, text) => { asked.push({ keeper: keeper.name, text }); return fullNote }
   rt.ingestObservation = input => { kept.push(input); return { inserted: true } }
   rt.kevSteward = async () => ({
@@ -311,6 +315,8 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
     ['What is the next step?', '(none)'],
   ]
   for (const [question, answer] of survival) assert.ok(handoffText.includes(answer), `${question}: missing ${answer}`)
+  assert.ok(groupRowsCalls.length > 0, 'the room note and trace did not read the shared transcript')
+  assert.ok(groupRowsCalls.every(call => call.from === 0 && call.to === Number.MAX_SAFE_INTEGER), `shared transcript reads did not cover the whole book: ${JSON.stringify(groupRowsCalls)}`)
 
   const firstFreshId = room.sessionId
   freshRoom.session.deriveMessages = () => [
@@ -318,6 +324,15 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
     { role: 'assistant', content: [{ type: 'text', text: 'Fixed bug, 32/32 pass.' }] },
     { role: 'tool', content: [{ type: 'text', text: 'test output' }] },
   ]
+  for (let index = 1; index <= 14; index += 1) {
+    dshEvents.push({
+      type: 'user/message',
+      seq: dshEvents.length + 1,
+      time: 140 + index,
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text: `fallback line ${index}` }] },
+    })
+  }
+  freshRoom.session.seq = dshEvents.length
   rt.groupRows = () => []
   const notesBefore = asked.length
   const memoryBefore = kept.length
@@ -333,6 +348,8 @@ test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts wri
   const fallbackMemory = kept.slice(memoryBefore).find(input => input.roomId === 'room_1p1' && input.kind === 'room-part')
   assert.ok(fallbackMemory, 'the fallback went to memory')
   assert.match(fallbackMemory.summary, /Latest shared lines:/)
+  assert.match(fallbackMemory.summary, /fallback line 14/, 'the fallback missed the newest shared line')
+  assert.doesNotMatch(fallbackMemory.summary, /fallback line 1\b/, 'the fallback kept older lines instead of the latest twelve')
   assert.ok(infos.some(line => line.includes('transcript fallback')), 'the fallback was logged')
 
   rt.config.kevUrl = 'off'

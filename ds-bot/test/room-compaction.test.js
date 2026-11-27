@@ -10,6 +10,7 @@ function harness({ rows = [], decision = '{"action":"compact","reason":"still wo
   const ctx = fakeContext({ services: { tokenMeter: { measure: () => ({ totalTokens: 0 }) } } })
   const warnings = []
   const stewardCalls = []
+  const rowCalls = []
   const room = {
     id: 'r1',
     name: '1+1 Routing',
@@ -68,7 +69,10 @@ function harness({ rows = [], decision = '{"action":"compact","reason":"still wo
     live: new Map(),
     roomProgress: new Map(),
     waitingView: () => ({}),
-    groupRows: () => rows,
+    groupRows: (roomId, from, to) => {
+      rowCalls.push({ roomId, from, to })
+      return rows
+    },
     groupSessionsOf: () => [],
     unreadOf: () => [],
     sessionOfRoom: () => room.sessionId,
@@ -92,7 +96,7 @@ function harness({ rows = [], decision = '{"action":"compact","reason":"still wo
   partsInstall(rt)
   const preStep = ctx.listeners.get('agent/pre-step').at(-1)
   const step = () => preStep({ agent, messages: [], step: 1, signal: AbortSignal.timeout(5_000) }, async () => 'next')
-  return { rt, room, step, stewardCalls, warnings }
+  return { rt, room, agent, step, stewardCalls, rowCalls, warnings }
 }
 
 test('a room past the soft token limit moves on when the steward says switch', async () => {
@@ -113,11 +117,40 @@ test('a room past the soft token limit stays when the steward says compact', asy
   assert.equal([...env.rt.switchJobs()].length, 0)
 })
 
+test('the configured steward model does not depend on the group Session route', async () => {
+  const env = harness({ rows: [row(textTokens(60_000))] })
+  env.agent.session.requestHeader = () => ({})
+  assert.equal(await env.step(), 'next')
+  assert.equal(env.stewardCalls.length, 1)
+  assert.equal(env.stewardCalls[0].provider, 'openai-metered')
+  assert.equal(env.stewardCalls[0].model, 'gpt-6.2-sol')
+})
+
 test('a room past the hard token limit moves on without asking the steward', async () => {
   const env = harness({ rows: [row(textTokens(90_000))] })
   const answer = await env.step()
   assert.equal(answer.kind, 'enter')
   assert.equal(env.stewardCalls.length, 0)
+})
+
+test('room size reads the shared transcript from the first ledger row', async () => {
+  const env = harness({ rows: [row('short')] })
+  assert.equal(await env.step(), 'next')
+  assert.ok(env.rowCalls.length > 0, 'the transcript was not read')
+  assert.ok(env.rowCalls.every(call => call.roomId === 'r1' && call.from === 0 && call.to === Number.MAX_SAFE_INTEGER), `bad row reads: ${JSON.stringify(env.rowCalls)}`)
+})
+
+test('the steward recheck watermark resets when the room part moves', async () => {
+  const rows = [row(textTokens(60_000), 10)]
+  const env = harness({ rows })
+  assert.equal(await env.step(), 'next')
+  assert.equal(env.stewardCalls.length, 1)
+
+  env.room.parts.push({ sessionId: 'old', endedAt: 100 })
+  rows.length = 0
+  rows.push(row(textTokens(60_000), 101))
+  assert.equal(await env.step(), 'next')
+  assert.equal(env.stewardCalls.length, 2, 'the fresh part was not checked at the soft line')
 })
 
 test('a short, busy, or already-ended room transcript does not move', async () => {

@@ -240,18 +240,20 @@ export function install(rt) {
   const ROOM_RECHECK_TOKENS = 10_000
   const roomStewardChecks = new Map()
   const roomRowName = row => row?.who ?? row?.name ?? (row?.kind === 'user' ? 'User' : 'unknown')
+  // `to` left open reads only one relay round; the room transcript is the whole book.
+  const allGroupRows = roomId => rt.groupRows(roomId, 0, Number.MAX_SAFE_INTEGER)
   function roomTranscript(room) {
-    if (typeof rt.groupRows !== 'function') return { rows: [], tokens: 0 }
     const since = Number(room.parts?.at(-1)?.endedAt ?? 0)
+    if (typeof rt.groupRows !== 'function') return { rows: [], tokens: 0, since }
     const rows = []
     let tokens = 0
-    for (const row of rt.groupRows(room.id)) {
+    for (const row of allGroupRows(room.id)) {
       if (typeof row?.text !== 'string' || row.text === '') continue
       if (Number(row.time ?? row.at ?? 0) <= since) continue
       rows.push(row)
       tokens += estimateTokens(row.text)
     }
-    return { rows, tokens }
+    return { rows, tokens, since }
   }
   function roomMoveLines() {
     const check = Number(rt.config?.roomMoveTokens ?? ROOM_MOVE_TOKENS)
@@ -262,12 +264,16 @@ export function install(rt) {
     if (room === undefined || typeof rt.groupRows !== 'function' || isRoomBusy(room, { excludeSessionId: sessionId })) return undefined
     const lines = roomMoveLines()
     if (lines === undefined) return undefined
-    const { rows, tokens } = roomTranscript(room)
+    const { rows, tokens, since } = roomTranscript(room)
     if (tokens < lines.check) return undefined
     if (tokens >= lines.hard) return { action: 'switch', hard: true, tokens }
-    const checked = roomStewardChecks.get(room.id)
-    if (checked !== undefined && tokens < checked + ROOM_RECHECK_TOKENS) return undefined
-    roomStewardChecks.set(room.id, tokens)
+    let checked = roomStewardChecks.get(room.id)
+    if (checked !== undefined && checked.since !== since) {
+      roomStewardChecks.delete(room.id)
+      checked = undefined
+    }
+    if (checked !== undefined && tokens < checked.tokens + ROOM_RECHECK_TOKENS) return undefined
+    roomStewardChecks.set(room.id, { since, tokens })
     const transcript = rows.slice(-STEWARD_LINES).reverse().map((row) => {
       const speaker = roomRowName(row)
       const user = row.kind === 'user' || speaker === 'User' || speaker === 'user'
@@ -690,7 +696,7 @@ export function install(rt) {
   // throws: memory must not block a move.
   function keepRoomMemory(room, sessionId, note, carried) {
     try {
-      const tail = [...(carried?.recent ?? []), ...(carried?.earlier ?? [])].slice(0, 12).join('\n')
+      const tail = [...(carried?.recent ?? []), ...(carried?.earlier ?? [])].slice(-12).join('\n')
       let summary = note
       if (summary === undefined) {
         const sections = []
@@ -727,7 +733,7 @@ export function install(rt) {
   async function writeRoomNote(room, signal) {
     const keeper = rt.botOf(room.admin) ?? room.members.map(id => rt.botOf(id)).find(Boolean)
     if (keeper === undefined || typeof rt.botShot !== 'function') throw new Error('no Bot is available to write the room note')
-    const rows = (typeof rt.groupRows === 'function' ? rt.groupRows(room.id) : []).filter(row => typeof row?.text === 'string' && row.text !== '')
+    const rows = (typeof rt.groupRows === 'function' ? allGroupRows(room.id) : []).filter(row => typeof row?.text === 'string' && row.text !== '')
     const kept = []
     let used = 0
     for (let at = rows.length - 1; at >= 0; at -= 1) {
@@ -913,7 +919,8 @@ export function install(rt) {
     const session = agent.session
     const local = localPart(session)
     const own = session.requestHeader()?.config
-    if (!own?.provider || !own?.model) return undefined
+    const configured = splitRef(rt.config?.stewardModel)
+    if (!local && configured === undefined && (!own?.provider || !own?.model)) return undefined
     const place = placeOf(agent.id)
     const room = place?.roomId !== undefined ? rt.roomOf(place.roomId) : undefined
     const group = givenGroup ?? room !== undefined
@@ -950,7 +957,7 @@ export function install(rt) {
     if (local) return parseDecision(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) }))
     // `stewardModel` (a ref such as openai-metered/gpt-6.2-sol) makes the decision on that
     // model through DS Bot's own provider setup, so the key stays where the user put it.
-    const route = splitRef(rt.config?.stewardModel) ?? own
+    const route = configured ?? own
     const info = await ctx.llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
     // The decision needs no long thinking.
     const off = info?.reasoning?.efforts?.some(effort => effort.id === 'off')
@@ -1579,6 +1586,7 @@ export function install(rt) {
     const segment = { sessionId: agent.id, endedAt: Date.now(), ...(tokens !== undefined ? { tokens } : {}), ...noted }
     if (bot === undefined) {
       ;(room.parts ??= []).push(segment)
+      roomStewardChecks.delete(room.id)
       room.sessionId = freshId
       if (job.resumeOrigin !== undefined) rt.peekImOrigin?.(freshId, job.resumeOrigin)
     } else if (room !== undefined) {
@@ -1612,7 +1620,7 @@ export function install(rt) {
     lastKevDecisions.delete(agent.id)
     if (effectiveRoom !== undefined && typeof rt.home === 'string' && rt.home !== '' && rt.readOnly?.() === undefined) {
       const partStartedAt = Number(previous?.endedAt ?? effectiveRoom.createdAt ?? 0)
-      const groupRows = typeof rt.groupRows === 'function' ? rt.groupRows(effectiveRoom.id) : []
+      const groupRows = typeof rt.groupRows === 'function' ? allGroupRows(effectiveRoom.id) : []
       const pairRecords = rt.ledger?.records
         ? collectPairRecords({
             members: effectiveRoom.members ?? [],
