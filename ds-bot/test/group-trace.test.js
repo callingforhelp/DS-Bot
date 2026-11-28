@@ -179,6 +179,7 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   const makeAgent = (id) => {
     const agent = {
       id,
+      status: 'idle',
       session: makeSession(id),
       inbox: { nextStep: [], nextTurn: [] },
       whenIdle: async () => {},

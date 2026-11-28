@@ -24,7 +24,9 @@ import { buildCheckpointPack, extractToolTrail, toolArgSummary as summarizeToolA
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
-import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, DEFAULT_KEV_URL, STEWARD_SYSTEM, askKevSteward, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
+import { buildGroupTrace, saveGroupTrace } from './group-trace.js'
+import { openTasksOf } from './tasks.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, textOf } from './text.js'
 import { pageThinkingMs } from './thinking.js'
@@ -216,6 +218,34 @@ export function install(rt) {
   const STEWARD_LINES = 40
   const FOLDER_RETRY_MS = 300_000
   const PAUSE_NOTE = 'DS Bot paused your turn for a context check. Go on with it now from where you stopped.'
+  const lastKevDecisions = new Map()
+
+  // A group part may rotate only while the group itself is quiet: no open group task,
+  // round, waiting handoff/card, live member turn, or member question/view is left
+  // behind by archiving the session that still owns it.
+  function isRoomBusy(room, { excludeSessionId } = {}) {
+    if (!room) return false
+    if (openTasksOf(room).length > 0) return true
+    for (const round of rt.roomProgress?.values?.() ?? []) {
+      if (round?.roomId === room.id) return true
+    }
+    const waiting = rt.waitingView?.()
+    if (waiting?.[room.id] !== undefined) return true
+    const sessionIds = [
+      room.sessionId,
+      ...(room.members ?? []).map(memberId => {
+        if (waiting?.[memberId] !== undefined) return '__WAITING__'
+        return room.sessions?.[memberId]
+      }),
+    ]
+    for (const sid of sessionIds) {
+      if (sid === '__WAITING__') return true
+      if (!sid || sid === excludeSessionId) continue
+      if (rt.live?.get(sid)?.turn !== undefined) return true
+      if (state.questions?.[sid] !== undefined || state.views?.[sid] !== undefined) return true
+    }
+    return false
+  }
 
   // A broken provider adapter must not crash every turn; estimate from the
   // derived messages instead, with one warning.
@@ -1501,25 +1531,49 @@ export function install(rt) {
 
   // The steward's call: the latest messages of this part, and nothing of the Bot's
   // own prefix, so it stays small. Undefined when its answer names no action.
-  async function askSteward(agent, { midTurn }) {
+  async function askSteward(agent, { midTurn, lines: givenLines, group: givenGroup, checkpoints: givenCheckpoints }) {
     const session = agent.session
     const local = localPart(session)
     const own = session.requestHeader()?.config
     if (!own?.provider || !own?.model) return undefined
-    const group = placeOf(agent.id)?.roomId !== undefined
+    const place = placeOf(agent.id)
+    const room = place?.roomId !== undefined ? rt.roomOf(place.roomId) : undefined
+    const group = givenGroup ?? (room !== undefined)
+    const effectiveMidTurn = Boolean(midTurn) || (room !== undefined && isRoomBusy(room, { excludeSessionId: agent.id }))
     const lines = []
-    // Scan up to HISTORY_SCAN_PAGES so a long tool-heavy turn still reaches the user's
-    // request, while normal turns stop on page 1 as soon as STEWARD_LINES are collected.
-    for await (const line of partLines(agent.id, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES })) {
-      lines.push({ who: line.who, text: line.who === 'you' || line.who === 'user' ? line.text.replace(/^(?:You|User): /, '') : line.text })
-      if (lines.length >= STEWARD_LINES) break
+    if (givenLines !== undefined) lines.push(...givenLines)
+    else {
+      // Scan up to HISTORY_SCAN_PAGES so a long tool-heavy turn still reaches the user's
+      // request, while normal turns stop on page 1 as soon as STEWARD_LINES are collected.
+      for await (const line of partLines(agent.id, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES })) {
+        lines.push({ who: line.who, text: line.who === 'you' || line.who === 'user' ? line.text.replace(/^(?:You|User): /, '') : line.text })
+        if (lines.length >= STEWARD_LINES) break
+      }
     }
     // A CLI's own compactions are this part's checkpoints.
-    const checkpoints = local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(session.deriveMessages())
-    const request = stewardRequest({ lines, midTurn, checkpoints, group })
+    const checkpoints = givenCheckpoints ?? (local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(session.deriveMessages()))
+    const kevUrl = rt.config?.kevUrl ?? process.env.DSBOT_KEV_URL ?? (process.env.NODE_TEST_CONTEXT ? undefined : DEFAULT_KEV_URL)
+    const kevResult = typeof rt.kevSteward === 'function'
+      ? await rt.kevSteward({ lines, midTurn: effectiveMidTurn, checkpoints, group, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) }).catch(() => undefined)
+      : await askKevSteward({
+          lines,
+          midTurn: effectiveMidTurn,
+          checkpoints,
+          group,
+          url: kevUrl,
+          model: rt.config?.kevModel ?? process.env.DSBOT_KEV_MODEL,
+          apiKey: rt.config?.kevApiKey ?? process.env.KEV_API_KEY,
+          signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+        })
+    if (kevResult !== undefined) lastKevDecisions.set(agent.id, kevResult)
+    if (kevResult?.action === 'switch' || kevResult?.action === 'compact') return kevResult.action
+    const request = stewardRequest({ lines, midTurn: effectiveMidTurn, checkpoints, group })
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
     if (local) return parseDecision(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) }))
-    const route = own
+    // `stewardModel` (a ref such as openai-metered/gpt-6.2-sol) makes the fallback
+    // decision on that model through DS Bot's provider setup; the Session's own route
+    // stays the default.
+    const route = splitRef(rt.config?.stewardModel) ?? own
     const { effort, limit } = await notePlan(route)
     // The decision needs no long thinking.
     const callOptions = {
@@ -2215,6 +2269,15 @@ export function install(rt) {
         flushNeeded = true
         continue
       }
+      // A part switch can deliver input long after the admission that created it.
+      // Re-check only that existing admission record here; first-time admission stays
+      // with the delivery/routing modules.
+      const routing = message.source?.routing
+      if (routing !== undefined && typeof rt.botResponse?.permitted === 'function'
+        && !rt.botResponse.permitted(routing, rt.botOf?.(routing.recipient)).allow) {
+        rt.dropWork?.(exchangeId)
+        continue
+      }
       const source = message.source
         ? { ...message.source, ...(key !== undefined && message.source.transferId === undefined ? { transferId: key } : {}) }
         : (key !== undefined ? { transferId: key } : undefined)
@@ -2834,12 +2897,13 @@ export function install(rt) {
   // `engine`: because the Bot now runs on something else (see engineMoved).
   // `idle`: initiated after a turn ended (after async checks like decide/canMakeRoom);
   // bail out atomically if a new turn started meanwhile so running work is never killed.
-  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, runtimeLost = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || runtimeLost || folder || engine || cutoff || preset } = {}) {
+  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, runtimeLost = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || runtimeLost || folder || engine || cutoff || preset, reason } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
     if (idle && !isAgentIdle(agent)) return false
     const resumeOrigin = resume || place.botId === undefined ? rt.holdImOrigin?.(agent.id) : undefined
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, runtimeLost, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    const resolvedReason = reason ?? (overflow ? 'overflow' : runtimeLost ? 'runtime-lost' : cutoff ? 'cutoff' : engine ? 'engine' : folder ? 'folder' : preset ? 'preset' : failed !== undefined ? 'failure' : 'steward')
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, runtimeLost, failed, bare, folder, engine, preset, hard, cutoff, reason: resolvedReason, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -3250,6 +3314,36 @@ export function install(rt) {
     }
     // A clear arriving during creation still belongs to the part made with the old pick.
     finishPresetClear(bot, agent.id, presetAtCreation !== undefined ? freshId : undefined)
+    const kevDecision = lastKevDecisions.get(agent.id)
+    lastKevDecisions.delete(agent.id)
+    let roomTrace
+    if (effectiveRoom !== undefined && typeof rt.home === 'string' && rt.home !== '' && !readOnly()) {
+      const partStartedAt = Number(previous?.endedAt ?? effectiveRoom.createdAt ?? 0)
+      const groupRows = typeof rt.groupLinesAfter === 'function' ? await rt.groupLinesAfter(effectiveRoom.id, 0).catch((error) => {
+        rt.warn('ds-bot: group trace for %s was not saved: the group ledger could not be read: %s', effectiveRoom.name, error)
+        return undefined
+      }) : undefined
+      // Pair ledgers are not scoped to this group and may contain private exchanges.
+      const pairRecords = []
+      const trace = groupRows === undefined ? undefined : buildGroupTrace({
+        room: effectiveRoom,
+        bot,
+        agentId: agent.id,
+        reason: job.reason ?? 'steward',
+        tokens,
+        note: noteBody ?? noted.note,
+        kevDecision,
+        workDir: dir,
+        groupRows,
+        pairRecords,
+        startedAt: partStartedAt,
+        endedAt: segment.endedAt,
+        botNameOf: id => rt.botOf?.(id)?.name ?? String(id ?? ''),
+      })
+      if (bot === undefined) roomTrace = trace
+      else if (trace !== undefined) await saveGroupTrace({ home: rt.home, trace })
+        .catch(error => rt.warn('ds-bot: group trace save for %s failed: %s', effectiveRoom.name, error))
+    }
     const hasRuntimeLostUnread = job.runtimeLost === true && !job.bare && unreadRequestsForRuntimeLost(session, agent.id, job).length > 0
     const resume = job.resume || (job.overflow && !job.bare) || job.runtimeLost
     const handoffResume = resume && !hasRuntimeLostUnread
@@ -3284,6 +3378,8 @@ export function install(rt) {
       }
     }
     await rt.save()
+    if (roomTrace !== undefined) await saveGroupTrace({ home: rt.home, trace: roomTrace })
+      .catch(error => rt.warn('ds-bot: group trace save for %s failed: %s', effectiveRoom.name, error))
     // A model the user picked until now went to the earlier part, which was still the
     // Bot's; from here on a change goes to the fresh one.
     const now = bot === undefined ? undefined : await freshRoute(bot, session)
@@ -3904,6 +4000,77 @@ export function install(rt) {
     } finally {
       checking.delete(agent.id)
     }
+  }
+
+  // Daily batch sweep: checks idle Bot/Room parts with the steward and rotates finished
+  // work without touching active turns, waiting cards, or ongoing work.
+  const DAILY_SWEEP_MS = 24 * 60 * 60 * 1000
+  const SWEEP_IDLE_MS = 30 * 60 * 1000
+  const SWEEP_MIN_MESSAGES = 4
+  const SWEEP_MIN_TOKENS = 2_000
+
+  async function sweepIdleParts({
+    minMessages = SWEEP_MIN_MESSAGES,
+    minTokens = SWEEP_MIN_TOKENS,
+    idleMs = SWEEP_IDLE_MS,
+    now = Date.now(),
+    dryRun = false,
+  } = {}) {
+    const results = []
+    for (const agent of ctx.get('agents')?.values?.() ?? []) {
+      const place = placeOf(agent.id)
+      if (place === undefined) continue
+      if (switches.has(agent.id) || checking.has(agent.id)) continue
+      if (!isAgentIdle(agent)) continue
+      if (place.roomId !== undefined) {
+        const room = rt.roomOf(place.roomId)
+        if (room === undefined || isRoomBusy(room)) continue
+      }
+      const placeKey = place.botId ?? place.roomId
+      if (placeKey !== undefined && rt.waitingView?.()[placeKey] !== undefined) continue
+      if (state.questions?.[agent.id] !== undefined || state.views?.[agent.id] !== undefined) continue
+      if (activeWorkSignals(agent).hasLiveActivity) continue
+      const tokens = tokensOf(agent.session)
+      if (tokens !== undefined && tokens < minTokens) continue
+      const events = agent.session?.snapshotEvents?.() ?? []
+      const lastEvent = events.at(-1)
+      const lastTime = Number(lastEvent?.timestamp ?? lastEvent?.time ?? 0)
+      if (Number.isFinite(lastTime) && lastTime > 0 && now - lastTime < idleMs) continue
+
+      const group = place.roomId !== undefined
+      const lines = []
+      for await (const line of partLines(agent.id, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES })) {
+        lines.push({ who: line.who, text: line.who === 'you' || line.who === 'user' ? line.text.replace(/^(?:You|User): /, '') : line.text })
+        if (lines.length >= STEWARD_LINES) break
+      }
+      if (lines.length < minMessages) continue
+
+      checking.add(agent.id)
+      try {
+        const local = localPart(agent.session)
+        const checkpoints = local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(agent.session.deriveMessages())
+        const action = await askSteward(agent, { midTurn: false, lines, group, checkpoints })
+        if (action !== 'switch') continue
+        const kevResult = lastKevDecisions.get(agent.id)
+        if (!dryRun && !switches.has(agent.id) && await canMakeRoom(agent)) {
+          startSwitch(agent, { hard: place.botId === undefined, reason: 'daily-sweep', idle: true })
+        }
+        results.push({ id: agent.id, action: 'switch', pSwitch: kevResult?.pSwitch, dryRun })
+      } finally {
+        checking.delete(agent.id)
+      }
+    }
+    return results
+  }
+
+  if (!process.env.NODE_TEST_CONTEXT && process.env.DSBOT_KEV_SWEEP !== 'off') {
+    ctx.effect(() => {
+      const sweepTimer = setInterval(() => {
+        void sweepIdleParts().catch(error => rt.warn('ds-bot: daily idle sweep failed: %s', error))
+      }, DAILY_SWEEP_MS)
+      sweepTimer.unref?.()
+      return () => clearInterval(sweepTimer)
+    }, 'ds-bot: daily idle part sweep')
   }
 
   // The newest turn/end among the Session's last events in memory.
@@ -4959,5 +5126,5 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, openTaskPart, forkForegroundPart, forgetSessionParts, recoverOverflowPart, recoverMissingSession, isSwitchingPart: id => switches.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values() })
+  Object.assign(rt, { clock, partsOf, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, openTaskPart, forkForegroundPart, forgetSessionParts, recoverOverflowPart, recoverMissingSession, isRoomBusy, sweepIdleParts, isSwitchingPart: id => switches.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values() })
 }

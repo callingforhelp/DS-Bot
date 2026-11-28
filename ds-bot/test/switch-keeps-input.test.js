@@ -256,6 +256,24 @@ test('a move that never started keeps carry and one pause note in the inbox; a r
   assert.deepEqual(host.state().switching, {})
 })
 
+test('forwarded input with a routing admission is checked again before delivery', async (t) => {
+  const host = await start({ services })
+  t.after(host.stop)
+  const routed = said('m1', 'held bot work', 'e-routed')
+  routed.source.routing = { key: 'routing-key', sender: 'a', recipient: 'b', task: 'task-1', hops: 1 }
+  const dropped = []
+  host.rt.botResponse = {
+    ...host.rt.botResponse,
+    permitted: () => ({ allow: false, reason: 'revoked' }),
+  }
+  host.rt.dropWork = (exchangeId) => dropped.push(exchangeId)
+  await moveWriter(host, [routed])
+  await until(() => host.state().bots.b.sessionId === 's1' && host.state().switching?.b === undefined)
+  const forwarded = host.agentOf('s1').calls.filter(([kind]) => kind === 'followup' || kind === 'inject').map(([, message]) => text(message))
+  assert.equal(forwarded.includes('held bot work'), false)
+  assert.deepEqual(dropped, ['e-routed'])
+})
+
 test('an ordinary failure during the move is still a warning, not the unload note', async (t) => {
   const fail = { create: new Error('disk full'), flush: new Error('disk full') }
   const host = await start({ fail, services })
