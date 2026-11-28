@@ -905,7 +905,7 @@ export const DE = {
   'Manage models': 'Modelle verwalten',
 
   // Shapes
-  Whale: 'Wal', Star: 'Stern', Moon: 'Mond', Cloud: 'Wolke', Spark: 'Funke', Bear: 'Bär', Puppy: 'Welpe',
+  Whale: 'Wal', Star: 'Stern', Moon: 'Mond', Spark: 'Funke', Bear: 'Bär', Puppy: 'Welpe',
   Squircle: 'Squircle', Blossom: 'Blüte', Octopus: 'Oktopus',
   Gumdrop: 'Fruchtgummi', Peanut: 'Erdnuss', Saucer: 'Untertasse', Sprout: 'Keimling', Bunny: 'Hase',
   Kitty: 'Kätzchen', Beacon: 'Leuchtfeuer', Plus: 'Plus', Magnet: 'Magnet', Acorn: 'Eichel', Pebbles: 'Kiesel',
@@ -1499,6 +1499,11 @@ export const DE = {
   'Resume listening': 'Weiter zuhören',
   Pause: 'Pausieren',
   'End voice chat': 'Sprachchat beenden',
+  'Expand voice chat': 'Sprachchat erweitern',
+  'Minimize voice chat': 'Sprachchat minimieren',
+  "Standby": "Standby",
+  "Cloud": "Cloud",
+  "Couldn't connect voice session": "Sprachsitzung konnte nicht verbunden werden",
   'Recognizing…': 'Wird erkannt…',
   'Voice input needs its speech model': 'Die Spracheingabe benötigt ein Sprachmodell',
   'Set up voice input': 'Spracheingabe einrichten',
