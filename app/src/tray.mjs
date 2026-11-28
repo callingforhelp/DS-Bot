@@ -9,18 +9,27 @@
  *   tooltip: string,
  *   open: { label: string, run: () => void },
  *   quit: { label: string, run: () => void },
- *   computer?: { onAction: (kind: string, botId: string | null) => void },
+ *   computer?: { onAction: (kind: string, botId: string | null) => void, stopAll?: () => string },
+ *   cliShim?: { label: string, run: () => void },
  *   log?: Pick<Console, 'warn'>,
- * }} options the mark, the tooltip and the two entries of the menu
- * @returns {{ tray: object, relabel: () => void, setComputer: (entries: object[]) => void, dispose: () => void }}
+ * }} options the mark, the tooltip and the entries of the menu
+ * @returns {{ tray: object, relabel: () => void, setComputer: (entries: object[]) => void, setCliShim: (shim?: { label: string, run: () => void }) => void, setSwarmBadge: (alert?: { count?: number, label?: string }) => void, dispose: () => void }}
  */
-export function createTray({ Tray, Menu, platform, image, tooltip, open, quit, computer, log = console }) {
+export function createTray({ Tray, Menu, platform, image, tooltip, open, quit, computer, cliShim: initialCliShim, log = console }) {
   const tray = new Tray(image)
   let disposed = false
   let entries = []
   let computerKey = '[]'
+  let cliShim = initialCliShim
+  let cliShimKey = JSON.stringify(initialCliShim?.label ?? null)
+  let swarmAlert = null
+  let swarmKey = 'null'
   const relabel = () => {
-    tray.setToolTip(tooltip)
+    const tip = swarmAlert?.label ? `${tooltip} (${swarmAlert.label})` : tooltip
+    tray.setToolTip(tip)
+    if (platform === 'darwin' && typeof tray.setTitle === 'function') {
+      tray.setTitle(swarmAlert?.count > 0 ? ` ${swarmAlert.count}` : '')
+    }
     const rows = entries.map(entry => ({
       label: entry.label,
       click: () => { computer?.onAction('stop', entry.botId ?? null) },
@@ -30,6 +39,8 @@ export function createTray({ Tray, Menu, platform, image, tooltip, open, quit, c
     })
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: open.label, click: () => { open.run() } },
+      ...(swarmAlert?.label ? [{ label: `Swarm: ${swarmAlert.label}`, enabled: false }] : []),
+      ...(cliShim ? [{ label: cliShim.label || 'Install dsbot-mem CLI', click: () => { cliShim.run() } }] : []),
       ...(rows.length > 0 ? [{ type: 'separator' }, ...rows] : []),
       { type: 'separator' },
       { label: quit.label, click: () => { quit.run() } },
@@ -49,6 +60,21 @@ export function createTray({ Tray, Menu, platform, image, tooltip, open, quit, c
       if (nextKey === computerKey) return
       computerKey = nextKey
       entries = filtered
+      if (!disposed) relabel()
+    },
+    setCliShim(shim) {
+      const nextKey = JSON.stringify(shim?.label ?? null)
+      if (nextKey === cliShimKey) return
+      cliShimKey = nextKey
+      cliShim = shim
+      if (!disposed) relabel()
+    },
+    setSwarmBadge(alert) {
+      const next = alert && (alert.count || alert.label) ? alert : null
+      const nextKey = JSON.stringify(next ? [next.count ?? 0, next.label ?? ''] : null)
+      if (nextKey === swarmKey) return
+      swarmKey = nextKey
+      swarmAlert = next
       if (!disposed) relabel()
     },
     /** Take the icon away; the app leaves no dead icon behind. */

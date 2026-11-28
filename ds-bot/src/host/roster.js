@@ -338,12 +338,17 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId }) {
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, executorModel, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId }) {
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind.
     const presetId = cleanPreset(agentPreset) ?? undefined
     // The model is fixed at creation, so a later change of the DSH default leaves it alone.
     const modelRef = model ? await rt.resolveModel(model) : pickModel ? undefined : await rt.defaultBotModel()
+    const hasExecutor = executorModel !== undefined && executorModel !== null && executorModel !== '' && executorModel !== 'auto'
+    const executorModelRef = hasExecutor ? await rt.resolveModel(executorModel) : executorModel === null || executorModel === '' ? null : undefined
+    if (typeof executorModelRef === 'string' && (rt.isLocalAgentRef?.(executorModelRef) || rt.isLocalAgentRef?.(modelRef))) {
+      throw new Error('A local agent CLI cannot use an executor model')
+    }
     const cleanAvatarValue = cleanAvatar(avatar, { engine: model ? rt.localAgentBadge?.(modelRef) : undefined })
     // A thinking level needs a model to resolve against; with none it would be dropped
     // silently, so the create fails before a Session is made.
@@ -374,6 +379,7 @@ export function install(rt) {
         ...(cleanAvatarValue ? { avatar: cleanAvatarValue } : {}),
         ...(presetId !== undefined ? { agentPreset: presetId } : {}),
         ...(modelRef ? { model: modelRef } : {}),
+        ...(executorModelRef !== undefined ? { executorModel: executorModelRef } : {}),
         ...(effortId ? { effort: effortId } : {}),
         ...(dir ? { workDir: dir } : {}),
         ...(extras.length > 0 ? { extraDirs: extras } : {}),
@@ -528,7 +534,8 @@ export function install(rt) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (bot.private === true) throw new Error(`${bot.name} is private, so it cannot be copied`)
-    const served = (await rt.catalog()).some(entry => entry.ref === bot.model)
+    const entries = await rt.catalog()
+    const served = entries.some(entry => entry.ref === bot.model)
     const model = served ? bot.model : undefined
     // A folder that went away since leaves the copy in the team workspace.
     const workDir = bot.workDir !== undefined && await rt.isFolder(bot.workDir) ? bot.workDir : undefined
@@ -548,6 +555,9 @@ export function install(rt) {
       color: bot.color,
       avatar,
       model,
+      // A Bot moved to a local agent before its executor was cleared keeps it stored,
+      // but the copy on that local agent cannot use it.
+      executorModel: bot.executorModel === null ? null : bot.executorModel && !rt.isLocalAgentRef?.(bot.model) && entries.some(entry => entry.ref === bot.executorModel) ? bot.executorModel : undefined,
       // A copy of a Bot on the model's own default stays on it (null marks the
       // explicit Default pick); else the create would inherit the profile level.
       effort: served ? (bot.effort ?? null) : undefined,
@@ -607,6 +617,12 @@ export function install(rt) {
     if (toLocalAgent && extraDirs?.length > 0) throw new Error(`${bot.name} runs on a local agent, which keeps its own file permissions, so it has no extra folders`)
     if (engineChanged && actorId !== undefined) throw new Error(`Only the user can change what ${bot.name} runs on, in the Bot's settings`)
     if (engineChanged && patch.changeEngine !== true) throw new Error(`Changing what ${bot.name} runs on needs a confirmation in the Bot's settings`)
+    const executorModelRef = patch.executorModel === undefined || patch.executorModel === 'auto' ? undefined
+      : patch.executorModel === null || patch.executorModel === '' ? null
+      : await rt.resolveModel(patch.executorModel)
+    if (typeof executorModelRef === 'string' && (rt.isLocalAgentRef?.(executorModelRef) || (engineBefore !== undefined && engineBefore !== 'model' && !modelRef) || (modelRef && rt.isLocalAgentRef?.(modelRef)))) {
+      throw new Error('A local agent CLI cannot use an executor model')
+    }
     const avatar = cleanAvatar(patch.avatar, {
       previousImage: bot.avatar?.image,
       engine: engineChanged ? rt.localAgentBadge?.(modelRef) : undefined,
@@ -657,6 +673,12 @@ export function install(rt) {
       if (modelRef === null) delete bot.model
       else bot.model = modelRef
       modelChanged = true
+    }
+    if (patch.executorModel !== undefined) {
+      if (executorModelRef === undefined) delete bot.executorModel
+      else bot.executorModel = executorModelRef
+    } else if (modelRef && rt.isLocalAgentRef?.(modelRef) && typeof bot.executorModel === 'string') {
+      delete bot.executorModel
     }
     // Extra folders cannot apply on a local agent, so a move there drops them.
     if (engineChanged && toLocalAgent) delete bot.extraDirs

@@ -10,6 +10,7 @@ import { GoalIsland, goalView } from './goal.js'
 import { ApprovalIslandPod, roomApprovals } from './member-status.js'
 import { TaskIslandPod, isActiveTask, taskCountsOf, tasksForChat } from './bot-tasks.js'
 import { viewBottom } from './motion.js'
+import { isComposerSeatMutation, readComposerHeight } from './composer-guards.js'
 import { t } from './i18n.js'
 
 // -------------------------------------------------------------------------
@@ -250,6 +251,7 @@ export function useTranscriptView() {
   useEffect(() => {
     let frame = 0
     let watched = null
+    let watchedSeat = null
     let headerEl = null
     const unpinned = pinWatch()
     const inComposer = (record) => {
@@ -258,9 +260,10 @@ export function useTranscriptView() {
       return typeof el?.closest === 'function' && el.closest('[data-composer-card]') !== null
     }
     const observer = new MutationObserver((records) => {
-      if (records.length > 0 && records.every(inComposer)) return
+      if (isComposerSeatMutation(records) || (records.length > 0 && records.every(inComposer))) return
       schedule()
     })
+    const seatResize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null
     const measure = () => {
       frame = 0
       const scroller = watched?.isConnected ? watched : document.querySelector('[data-conversation-scroll]')
@@ -268,6 +271,12 @@ export function useTranscriptView() {
         observer.disconnect()
         watched = scroller
         if (scroller) observer.observe(scroller, { childList: true, subtree: true })
+      }
+      const seat = scroller?.querySelector('[data-composer-seat]') ?? null
+      if (seat !== watchedSeat) {
+        seatResize?.disconnect()
+        watchedSeat = seat
+        if (seat) seatResize?.observe(seat)
       }
       if (!scroller) { setView(null); return }
       const box = scroller.getBoundingClientRect()
@@ -279,7 +288,7 @@ export function useTranscriptView() {
         const at = sep.getBoundingClientRect()
         divider = at.bottom <= headerBottom ? 'above' : at.top >= box.bottom ? 'below' : 'in-view'
       }
-      const composer = parseFloat(getComputedStyle(scroller).getPropertyValue('--dsh-composer-height')) || 152
+      const composer = readComposerHeight(scroller)
       const next = {
         unpinned: unpinned(scroller),
         divider,
@@ -302,6 +311,7 @@ export function useTranscriptView() {
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()
+      seatResize?.disconnect()
       document.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', schedule)
       window.visualViewport?.removeEventListener('resize', schedule)

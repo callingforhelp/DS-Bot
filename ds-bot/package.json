@@ -39,6 +39,7 @@
     "plugin.js",
     "index.js",
     "src/host/",
+    "src/mem-cli/",
     "src/client/agent-logos.js",
     "src/client/agent-routes.js",
     "src/client/inks.js",
@@ -116,6 +117,7 @@
   },
   "bin": {
     "ds-bot": "./bin/ds-bot-cli.mjs",
-    "ds-bot-mcp": "./bin/ds-bot-mcp.mjs"
+    "ds-bot-mcp": "./bin/ds-bot-mcp.mjs",
+    "dsbot-mem": "./bin/dsbot-mem.mjs"
   }
 }

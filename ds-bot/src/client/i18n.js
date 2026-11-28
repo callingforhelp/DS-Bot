@@ -703,6 +703,9 @@ const ZH = {
   'What this Bot is responsible for…': '这个 Bot 负责什么…',
   'Pick the model this Bot runs on.': '选择这个 Bot 使用的模型。',
   'This model is not available now. Pick another one.': '这个模型现在不可用，请换一个。',
+  'Executor model': '执行模型',
+  'Optional fast model for tool steps after planning (1+1 mode).': '可选的快速模型，用于规划后的工具执行步骤（1+1 模式）。',
+  'Same as model': '与主模型相同',
   'Every message of this Bot runs on it.': '这个 Bot 的每条消息都用它。',
   'Applies from the next message.': '从下一条消息开始生效。',
   // Agent preset: the harness preset a Bot's own sessions run on.
