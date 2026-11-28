@@ -8,6 +8,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { GOAL_IDLE_NUDGES, SOURCE_KIND } from './constants.js'
 import { headOf } from './text.js'
 import { output } from './tools.js'
+import { newTaskContext } from './bot-response-policy.js'
 
 const TITLE_MAX = 80
 const BRIEF_MAX = 2000
@@ -435,6 +436,10 @@ const DUTY_DRAFT = [
 const NUDGE_LINE = 'Goal check from DS Bot: nothing is running in this group and the goal is not finished. Take the next step now: hand out the current stage\'s tasks that are not done, check a stage whose members have reported, or complete the goal if every stage passed. If you are waiting for the user, reply [PASS].'
 const RESUME_LINE = 'The user resumed the goal. Take the next step now.'
 
+// The sender identity of a goal check: not a Bot, so only an explicit policy that
+// refuses every automatic sender keeps it out, and the check rides inside the goal's task.
+const GOAL_CHECK_SENDER = 'system:goal-check'
+
 export function install(rt) {
   const { ctx } = rt
 
@@ -534,14 +539,14 @@ export function install(rt) {
 
   // A goal message into the room's own Session, which relays it as a new round:
   // the user's draft request, a resume after the user continues, or an idle nudge.
-  async function queueGoalRelay(room, goal, text, senderName = 'You', origin) {
+  async function queueGoalRelay(room, goal, text, senderName = 'You', origin, routing) {
     const exchangeId = randomUUID()
     if (goal !== 'draft') rt.noteRoomRelayQueued?.(room.id, exchangeId)
     try {
       const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
       agent.followup(createUserMessage({
         content: [{ type: 'text', text }],
-        source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal, goalId: room.goal?.id, exchangeId, senderName, roomId: room.id, ...(origin?.via === undefined ? {} : { via: origin.via }) },
+        source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal, goalId: room.goal?.id, exchangeId, senderName, roomId: room.id, ...(origin?.via === undefined ? {} : { via: origin.via }), ...(routing ? { admitted: { [routing.recipient]: routing }, parent: routing } : {}) },
       }))
       await ctx.sessions.flush(agent.session)
     } catch (error) {
@@ -614,6 +619,7 @@ export function install(rt) {
       const admin = room.members.map(rt.botOf).filter(Boolean).find(bot => rt.isAdminOf(room, bot.id))
       if (admin === undefined) return { error: 'This group has no admin. Set one in the group settings first.' }
       const result = resumeGoal(room, 'user')
+      goal.taskContext = newTaskContext()
       rt.clearRoomIdleStreak?.(room.id)
       announce(room, result.reply)
       await rt.save()
@@ -672,12 +678,24 @@ export function install(rt) {
       await rt.save()
       return
     }
+    // The budget is spent before the first await: concurrent settlements of one quiet
+    // room serialize on it, so the idle limit holds however they interleave.
     goal.nudges += 1
     goal.revision += 1
     goal.updatedAt = Date.now()
+    // The check rides inside the goal's task: the deepest admission of this round, or
+    // the context the goal started with, so it never counts as new work of its own.
+    const parent = round.slots.reduce((scope, { routing }) => (routing !== undefined && routing.task === scope?.task && routing.hops > scope.hops ? routing : scope),
+      round.parent ?? goal.taskContext) ?? newTaskContext()
+    goal.taskContext = parent
+    const decision = await rt.botResponse.reserve({
+      sender: GOAL_CHECK_SENDER, recipient: admin, room, roomMember: true, continuation: true,
+      parent, kind: 'goal-check',
+    })
+    if (!decision.allow) return
     await rt.save()
     try {
-      await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot')
+      await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot', undefined, decision.routing)
     } catch (error) {
       rt.warn('ds-bot: goal check relay in %s failed: %s', room.name, error)
       goal.idle = true
@@ -843,6 +861,7 @@ export function install(rt) {
           break
         case 'start':
           result = startGoal(room, args, self, of, names)
+          if (room.goal !== undefined && room.goal.taskContext === undefined) room.goal.taskContext = rt.live.get(exec.agent?.id)?.taskContext ?? newTaskContext()
           next = 'Started. Hand out the tasks of stage 1 now, with @Name in your reply.'
           break
         case 'revise':

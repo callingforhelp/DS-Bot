@@ -19,6 +19,7 @@ import { stripOwnName } from './groups.js'
 import { answerSender, cutOffText, failureLine, turnFailure } from './turns.js'
 import { textOf } from './text.js'
 import { addressedSession, isActiveTask, ownChatSessions, returnAddress, sessionRoomId, threadCurrentOfPart, threadOfPart } from './threads.js'
+import { BotResponseRefusal } from './bot-response-policy.js'
 
 // Long enough for DSH to finish opening its workspaces after a start.
 export const RESUME_DELAY_MS = 3000
@@ -259,10 +260,10 @@ export function install(rt) {
     coord?.upsertTurn?.(id, next)
     persist()
   }
-  const forgetQueued = (exchangeId) => {
+  const forgetQueued = (exchangeId, routingKey) => {
     if (!stopped && rt.readOnly() === undefined) coord?.removeDelivery?.(exchangeId)
     for (const [sessionId, list] of Object.entries(queued)) {
-      const at = list.findIndex(item => item.args.exchangeId === exchangeId)
+      const at = list.findIndex(item => item.args.exchangeId === exchangeId && (routingKey === undefined || item.args.routing?.key === routingKey))
       if (at === -1) continue
       const rest = list.toSpliced(at, 1)
       queued = { ...queued }
@@ -325,6 +326,9 @@ export function install(rt) {
   // A failed delivery leaves the note (the next start sends it again) but not this
   // entry, so a retry in this run really sends it.
   const sending = new Map()
+  // A repeat delivery that failed after its admission keeps the routing it was admitted
+  // with, so retrying it does not count the same work against the policy twice.
+  const failed = new Map()
   rt.deliver = async (args) => {
     const address = inferAddress(args)
     const noted = { ...args, exchangeId: args.exchangeId ?? randomUUID(), transferId: args.transferId ?? randomUUID(), ...(address !== undefined ? { address } : {}) }
@@ -359,8 +363,13 @@ export function install(rt) {
       const running = sending.get(key)
       if (running !== undefined) return running
     }
-    // Committed synchronously to coordination.sqlite before it goes out so a turn
-    // taking it up or a crash mid-send never loses track of the obligation.
+    // The response-policy gate every automatic delivery passes through. A refusal is
+    // not queued at all; a refused result goes as a passive record that closes its work
+    // without a turn. A repeat of one that failed after it was admitted reuses that
+    // admission instead of burning a second event for the same delivery.
+    // Committed synchronously to coordination.sqlite before the admission wait, so the
+    // obligation is visible to unreadOf (batch liveness, room reports) while the policy
+    // gate runs, and a turn taking it up or a crash mid-send never loses track of it.
     const at = Date.now()
     const waiting = queued[sessionId] ?? []
     const idx = waiting.findIndex(item => item.args?.exchangeId === noted.exchangeId)
@@ -368,13 +377,43 @@ export function install(rt) {
     queued = { ...queued, [sessionId]: idx === -1 ? [...waiting, note] : waiting.with(idx, note) }
     coord?.upsertDelivery?.(sessionId, noted, at)
     persist()
+    const retryRouting = repeat ? failed.get(key) : undefined
+    let authorized
+    try {
+      authorized = await rt.authorizeDelivery(
+        retryRouting !== undefined ? { ...noted, routing: retryRouting } : noted,
+        retryRouting !== undefined ? { reuseRouting: true } : undefined,
+      )
+    } catch (error) {
+      forgetQueued(noted.exchangeId, (retryRouting ?? noted.routing)?.key)
+      if (retryRouting !== undefined && error instanceof BotResponseRefusal) failed.delete(key)
+      throw error
+    }
+    if (authorized.passive === true) {
+      forgetQueued(noted.exchangeId, noted.routing?.key)
+      if (repeat) failed.delete(key)
+      return deliver(authorized)
+    }
+    if (authorized.routing !== undefined) {
+      noted.routing = authorized.routing
+      const noteWithRouting = { at, args: noted }
+      const current = queued[sessionId] ?? []
+      const atIdx = current.findIndex(item => item.args?.exchangeId === noted.exchangeId)
+      if (atIdx !== -1) {
+        queued = { ...queued, [sessionId]: current.with(atIdx, noteWithRouting) }
+        coord?.upsertDelivery?.(sessionId, noted, at)
+      }
+    }
     const run = (async () => {
       try {
         return await deliver(noted)
       } catch (error) {
         // Drop deliveries whose Bot is gone or whose target task/group closed permanently.
         if (rt.botOf(noted.toId) === undefined || error?.code === 'bot/unresolved-return') {
-          forgetQueued(noted.exchangeId)
+          if (repeat) failed.delete(key)
+          forgetQueued(noted.exchangeId, noted.routing?.key)
+        } else if (repeat && noted.routing !== undefined) {
+          failed.set(key, noted.routing)
         }
         throw error
       }
@@ -660,7 +699,31 @@ export function install(rt) {
         steer: false,
         resent: true,
       }
-      const ok = await deliver(effectiveArgs)
+      // A resend reuses the admission its first send was given; a policy change while
+      // it waited can still refuse it here, and a result that may not start a turn is
+      // recorded passively instead of waking anyone.
+      let authorizedResend
+      try {
+        authorizedResend = await rt.authorizeDelivery(effectiveArgs)
+      } catch (error) {
+        if (error instanceof BotResponseRefusal) {
+          for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
+            if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
+          }
+          forgetQueued(args.exchangeId, args.routing?.key)
+          if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
+        } else {
+          rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error)
+        }
+        continue
+      }
+      if (authorizedResend.passive === true) {
+        for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
+          if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
+        }
+        forgetQueued(args.exchangeId, args.routing?.key)
+      }
+      const ok = await deliver(authorizedResend)
         .then(() => true, (error) => { rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error); return false })
       if (ok) {
         active.add(dest)

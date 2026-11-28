@@ -8,6 +8,8 @@ import { cleanAvatarImage } from './avatar.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { nameProblem } from '../shared/mentions.js'
+import { cleanResponsibility } from '../shared/responsibilities.js'
+import { normalizeResponsePolicies, policyPatch } from './bot-response-policy.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -338,7 +340,7 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId }) {
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, taskContext }) {
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind.
     const presetId = cleanPreset(agentPreset) ?? undefined
@@ -402,7 +404,7 @@ export function install(rt) {
       const opener = `${kickoff}\n${OWN_RULES}`
       const text = !main && language ? `${opener}\nWrite in ${language}.` : opener
       const bot = state.bots[id]
-      const greeting = { text, from: createdBy ?? null, ...(main ? { main: true } : {}) }
+      const greeting = { text, from: createdBy ?? null, ...(taskContext ? { taskContext } : {}), ...(main ? { main: true } : {}) }
       // The Bot is saved by now; a failure here must not archive it in the catch below.
       const scopeTools = () => rt.resolveAgent(id)
         .catch(error => rt.warn('ds-bot: scoped tools for %s not applied: %s', cleanName, error))
@@ -454,7 +456,7 @@ export function install(rt) {
     }
     sentKickoffs.set(bot.id, greeting)
     const text = greeting.afterUser ? `${AFTER_USER} ${writeIn(rt.uiLanguage?.())}\n${OWN_RULES}` : greeting.text
-    void rt.deliver({ fromId: greeting.from ?? undefined, ...(greeting.from === 'api:external' ? { fromName: 'External API' } : {}), toId: bot.id, text, role: 'kickoff' })
+    void rt.deliver({ fromId: greeting.from ?? undefined, ...(greeting.from === 'api:external' ? { fromName: 'External API' } : {}), toId: bot.id, text, role: 'kickoff', parent: greeting.taskContext, event: `kickoff:${bot.id}` })
       .catch((error) => {
         if (isMissingSessionError(error)) {
           const missingId = rt.chatOf(bot.id)
@@ -577,6 +579,14 @@ export function install(rt) {
     if (patch.agentPreset !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can choose the agent preset of ${bot.name}`)
     }
+    // Response policy and responsibility are admission authority: the user sets them,
+    // never a Bot acting through update_bot.
+    if (patch.botResponse !== undefined && actorId !== undefined) {
+      throw new Error(`Only the user can set who may start work in ${bot.name} with a message`)
+    }
+    if (patch.responsibility !== undefined && actorId !== undefined) throw new Error('Only the user can apply a responsibility preset')
+    const botResponse = policyPatch(patch.botResponse, new Set(Object.keys(state.bots)), id)
+    const responsibility = patch.responsibility === undefined ? undefined : cleanResponsibility(patch.responsibility)
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
     const presetBefore = bot.agentPreset
@@ -642,6 +652,9 @@ export function install(rt) {
     const instructionsBefore = bot.instructions
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, 24)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
+    if (responsibility !== undefined) bot.responsibility = responsibility
+    if (botResponse === null) delete bot.botResponse
+    else if (botResponse !== undefined) bot.botResponse = botResponse
     let modelChanged = false
     if (patch.color !== undefined) {
       if (patch.color === null) delete bot.color
@@ -718,7 +731,8 @@ export function install(rt) {
     // the notice still goes out.
     const selfEditInChat = actorId === bot.id && fromSessionId === rt.chatOf(bot.id)
     if (notes.length > 0 && bot.kickoff === undefined && !selfEditInChat) {
-      void rt.deliver({ toId: bot.id, text: notes.join('\n'), role: 'update' })
+      void rt.deliver({ fromId: actorId, toId: bot.id, text: notes.join('\n'), role: 'update',
+        parent: rt.live.get(fromSessionId)?.taskContext })
         .catch(error => rt.warn('ds-bot: profile update for %s not delivered: %s', bot.name, error?.message ?? error))
     }
     if (modelChanged) await rt.applyModel(bot, { force: true })
@@ -880,19 +894,21 @@ export function install(rt) {
   // member when it has one.
   const defaultAdmin = (members, createdBy) => (members.includes(createdBy) ? createdBy : members.find(rt.isMain) ?? null)
 
-  async function createRoom({ members: memberIds = [], name: roomName, avatar, notice, mode, admin, createdBy, section, sectionId } = {}) {
+  async function createRoom({ members: memberIds = [], name: roomName, avatar, notice, mode, admin, createdBy, section, sectionId, botResponse } = {}) {
     const members = [...new Set(memberIds)].filter(id => liveBot(id))
     checkMembers(members)
     const custom = cleanRoomName(roomName ?? '')
     const adminId = admin !== undefined ? admin : defaultAdmin(members, createdBy)
     if (adminId !== null && !members.includes(adminId)) throw new Error('The admin must be a member of the group')
     if (mode !== undefined && !ROOM_MODES.includes(mode)) throw new Error(`Reply mode must be one of ${ROOM_MODES.join(', ')}`)
+    if (botResponse !== undefined && createdBy !== undefined && createdBy !== null && liveBot(createdBy)) throw new Error('Only the user can set who may start work in a group with a message')
+    const policy = policyPatch(botResponse, new Set(Object.keys(state.bots)))
     if (section !== undefined || sectionId !== undefined) resolveSectionInput({ section, sectionId }, { allowCreate: false })
     const photo = cleanRoomAvatar(avatar)
-    return holdName('room', custom, () => buildRoom({ members, custom, avatar: photo, notice, mode, adminId, createdBy, section, sectionId }))
+    return holdName('room', custom, () => buildRoom({ members, custom, avatar: photo, notice, mode, adminId, createdBy, section, sectionId, botResponse: policy ?? undefined }))
   }
 
-  async function buildRoom({ members, custom, avatar, notice, mode, adminId, createdBy, section, sectionId }) {
+  async function buildRoom({ members, custom, avatar, notice, mode, adminId, createdBy, section, sectionId, botResponse }) {
     const title = custom || autoRoomName(members)
     // The group's own Session only relays; like a member's it moves to a fresh part
     // in the group's folder once the group has one (parts.js).
@@ -914,6 +930,7 @@ export function install(rt) {
         members: live,
         admin: lead,
         mode: mode ?? 'admin',
+        ...(botResponse === undefined ? {} : { botResponse }),
         notice: cleanNotice(notice),
         createdAt: Date.now(),
         createdBy: createdBy ?? null,
@@ -963,6 +980,8 @@ export function install(rt) {
       admin = null
     }
     if (patch.mode !== undefined && !ROOM_MODES.includes(patch.mode)) throw new Error(`Reply mode must be one of ${ROOM_MODES.join(', ')}`)
+    if (patch.botResponse !== undefined && actorId !== undefined) throw new Error(`Only the user can set who may start work in "${room.name}" with a message`)
+    const botResponse = policyPatch(patch.botResponse, new Set(Object.keys(state.bots)))
     const notice = patch.notice === undefined ? undefined : cleanNotice(patch.notice)
     if ((patch.workDir !== undefined || patch.extraDirs !== undefined) && byAdmin) throw new Error(`Only the user or a Main Bot can set the folder of "${room.name}"`)
     if ((patch.section !== undefined || patch.sectionId !== undefined) && byAdmin) {
@@ -978,7 +997,7 @@ export function install(rt) {
     // The second run is the last check before the change is written, so no other change
     // can take the name in between.
     const name = patch.name === undefined ? undefined : cleanRoomName(patch.name, room.id)
-    return { members, admin, name, notice, permission }
+    return { members, admin, name, notice, permission, botResponse }
   }
 
   // `actorId` is the Bot asking, or undefined for the user. Returns what changed, in words.
@@ -997,7 +1016,7 @@ export function install(rt) {
     // No await from here until every change is written.
     const room = rt.roomOf(id)
     if (room === undefined) throw new Error('Unknown group chat')
-    const { members, admin, name, notice, permission } = planRoomChange(room, patch, actorId)
+    const { members, admin, name, notice, permission, botResponse } = planRoomChange(room, patch, actorId)
 
     const changes = []
     const names = ids => ids.map(member => liveBot(member)?.name).filter(Boolean).join(', ')
@@ -1028,6 +1047,12 @@ export function install(rt) {
     if (notice !== undefined && notice !== (room.notice ?? '')) {
       room.notice = notice
       changes.push(notice ? 'updated the notice' : 'cleared the notice')
+    }
+    if (botResponse !== undefined) {
+      const beforePolicy = JSON.stringify(room.botResponse ?? null)
+      if (botResponse === null) delete room.botResponse
+      else room.botResponse = botResponse
+      if (JSON.stringify(room.botResponse ?? null) !== beforePolicy) changes.push(botResponse === null ? "Bot messages follow each Bot's own setting again" : `Bot messages here: ${botResponse.mode}`)
     }
     if (avatar !== undefined && avatar?.image !== room.avatar?.image) {
       if (avatar === null) delete room.avatar
@@ -1306,6 +1331,7 @@ export function install(rt) {
         .catch(error => rt.warn('ds-bot: cleaning group reports for deleted Bot %s failed: %s', bot.name, error))
       await followMemberNames(touched)
       await rt.forgetBotSecrets(id)
+      normalizeResponsePolicies(state)
       const archivePath = await archived
       if (closedArchive !== undefined) {
         // No path means nothing was moved: a memory that stayed in place is a region already.

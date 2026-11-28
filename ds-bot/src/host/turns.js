@@ -14,6 +14,7 @@ import { viaOf } from '../shared/im-platforms.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { reminderText } from './schedules.js'
 import { usageChunk } from './usage.js'
+import { newTaskContext } from './bot-response-policy.js'
 
 // Failures only the user can fix: a key, a sign-in, a balance. They block the Bot
 // until it is fixed (`bot.blocked`, for the repair card).
@@ -115,6 +116,9 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const target = resolvedTarget
   const targetSessionId = target ?? rt.chatOf?.(toId) ?? toId
   const name = rt.botOf(fromId)?.name ?? 'The other Bot'
+  // The admission trail this answer belongs to: the task the original request was
+  // admitted under, so the reply is a result inside the same task rather than new work.
+  const parent = source.routing ?? rt.state?.works?.[source.exchangeId]?.routing ?? source.taskContext
   const obligationId = typeof options?.obligationId === 'string' && options.obligationId !== '' ? options.obligationId : undefined
   const guards = guardsOf(rt)
   const exchangeKey = typeof source.exchangeId === 'string' && source.exchangeId !== ''
@@ -195,6 +199,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     replyTo: source.exchangeId,
     exchangeId,
     address,
+    ...(parent !== undefined ? { parent } : {}),
     ...(work ? { work } : {}),
     ...(workRef ? { workRef } : {}),
     ...(failureRequestId === undefined ? {} : { failureRequestId }),
@@ -228,6 +233,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
       role: 'reply',
       replyTo: source.exchangeId,
       address,
+      ...(parent !== undefined ? { parent } : {}),
       ...(work ? { work } : {}),
       ...(failureRequestId === undefined ? {} : { failureRequestId }),
     }).catch((again) => {
@@ -354,6 +360,8 @@ export function install(rt) {
       ...(info?.workRef ? { workRef: info.workRef } : {}),
       ...(keeps && info.senderRoomId ? { fromRoomId: info.senderRoomId } : {}),
       ...(keeps && info.senderPart ? { fromPart: info.senderPart } : {}),
+      ...(keeps && info.routing ? { routing: info.routing } : {}),
+      ...(keeps && info.taskContext ? { taskContext: info.taskContext } : {}),
       note,
       retried: true,
       text,
@@ -811,6 +819,7 @@ export function install(rt) {
   // package that only opens a part is acknowledged with a fixed line, also hidden.
   const claimTrigger = (sessionId, entry, info) => {
     entry.info = info
+    entry.taskContext = info.routing ?? info.taskContext ?? entry.taskContext
     // A turn that was stopped for a part switch brings its joined requests along.
     if (Array.isArray(info.joined) && info.joined.length > 0) {
       entry.joined = info.joined.filter(item => item?.info !== undefined && item.info !== null)
@@ -1239,6 +1248,7 @@ export function install(rt) {
         entry.claimed = []
         entry.retrying = false
         entry.answers = false
+        entry.taskContext = undefined
         entry.opened = false
         entry.userInput = false
         entry.joined = []
@@ -1274,6 +1284,7 @@ export function install(rt) {
           entry.opened = true
           entry.carried = true
           entry.userInput = Boolean(entry.userInput || carry.userInput)
+          entry.taskContext = carry.taskContext
           if (carry.info !== undefined) claimTrigger(id, entry, carry.info)
           entry.joined = carry.joined
           // A request the carry displaced as this turn's trigger keeps its deferred
@@ -1405,6 +1416,11 @@ export function install(rt) {
             ...(source.parentBatchKey ? { parentBatchKey: source.parentBatchKey } : {}),
             ...(source.fromRoomId ? { fromRoomId: source.fromRoomId } : {}),
             ...(source.fromPart ? { fromPart: source.fromPart } : {}),
+            ...(source.admitted ? { admitted: source.admitted } : {}),
+            ...(source.finding ? { finding: source.finding } : {}),
+            ...(source.category ? { category: source.category } : {}),
+            ...(source.reviewFix ? { reviewFix: true } : {}),
+            ...(source.parent ? { parent: source.parent } : {}),
             // A post written into a running round already carries its log seq, or true
             // when its event needed none; the relay must not write it again.
             ...(source.logged !== undefined ? { logged: source.logged } : {}),
@@ -1423,6 +1439,8 @@ export function install(rt) {
             ...(source.goal !== undefined ? { goal: source.goal } : {}),
             ...(source.goalId !== undefined ? { goalId: source.goalId } : {}),
             ...(source.via !== undefined ? { via: source.via } : {}),
+            ...(source.admitted ? { admitted: source.admitted } : {}),
+            ...(source.parent ? { parent: source.parent } : {}),
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
         } else if (source?.kind === SOURCE_KIND) {
@@ -1503,6 +1521,7 @@ export function install(rt) {
           const own = rt.chatOwners.get(id)
           if (own !== undefined && !rt.taskOwners?.has(id)) {
             entry.userInput = true
+            entry.taskContext = newTaskContext()
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
           }
@@ -1564,7 +1583,7 @@ export function install(rt) {
         const steerCut = cut !== undefined && event.data?.reason?.kind === 'aborted'
           && event.data.reason.reason?.kind === 'hook' && event.data.reason.reason.reason === STEER_CUT
         if (steerCut) {
-          entry.carry = { info: entry.info, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
+          entry.carry = { info: entry.info, taskContext: entry.taskContext, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
         }
         const info = entry.info
         const joined = entry.joined ?? []
@@ -1651,6 +1670,9 @@ export function install(rt) {
             ...(result.info.roomId ? { roomId: result.info.roomId } : {}),
             ...(result.info.taskId ? { taskId: result.info.taskId } : {}),
             ...(result.info.imOrigin ? { imOrigin: result.info.imOrigin } : {}),
+            ...(result.info.routing ? { routing: result.info.routing } : {}),
+            ...(result.info.resultFrom ? { resultFrom: result.info.resultFrom } : {}),
+            ...(result.info.taskContext ? { taskContext: result.info.taskContext } : {}),
             deferred: true,
           }).catch(error => rt.warn('ds-bot: handing back a result failed: %s', error))
         }
@@ -1996,6 +2018,8 @@ export function install(rt) {
             ...(request.info.role === 'room' ? { roomId: request.info.roomId, askedBy: request.info.askedBy, resultRef: request.info.resultRef, ...(request.info.batchKey ? { batchKey: request.info.batchKey } : {}), ...(request.info.resumedUpstream ? { resumedUpstream: true } : {}), note: 'you read this call during your last task; answer it now' } : {}),
             ...(request.info.senderRoomId ? { fromRoomId: request.info.senderRoomId } : {}),
             ...(request.info.senderPart ? { fromPart: request.info.senderPart } : {}),
+            ...(request.info.routing ? { routing: request.info.routing } : {}),
+            ...(request.info.taskContext ? { taskContext: request.info.taskContext } : {}),
             deferred: true,
           }).catch(error => rt.warn('ds-bot: deferred request delivery failed: %s', error))
         }
