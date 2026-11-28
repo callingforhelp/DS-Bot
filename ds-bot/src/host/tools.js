@@ -244,15 +244,20 @@ export function install(rt) {
     finding_id: { type: 'string', description: 'The stable ID assigned to the finding in the review.' },
   }
 
-  const responseRequest = (exec, sender, target, room, args, text) => ({
-    sender: sender.id, recipient: target, room, text, parent: rt.live.get(exec.agent?.id)?.taskContext,
-    ...reviewRequest(args, text),
-    event: typeof args.request_id === 'string' && args.request_id.trim() ? `request:${args.request_id.trim()}`
-      : exec.callId ? `tool:${exec.agent?.id}:${exec.callId}` : undefined,
-    idle: rt.isIdleRelayText?.(text, [sender, target], []) === true,
-    ...(room ? { roomMember: true, chain: rt.live.get(exec.agent?.id)?.taskContext?.trail ?? [] } : {}),
-    kind: 'message_bot',
-  })
+  const responseRequest = (exec, sender, target, room, args, text) => {
+    const taskContext = rt.live.get(exec.agent?.id)?.taskContext
+    const trail = Array.isArray(taskContext?.trail) ? taskContext.trail : []
+    return {
+      sender: sender.id, recipient: target, room, text, parent: taskContext,
+      result: room !== undefined && args.reply_to !== 'user' && args.when !== 'queue' && trail.length > 0 && trail[trail.length - 1] === target.id,
+      ...reviewRequest(args, text),
+      event: typeof args.request_id === 'string' && args.request_id.trim() ? `request:${args.request_id.trim()}`
+        : exec.callId ? `tool:${exec.agent?.id}:${exec.callId}` : undefined,
+      idle: rt.isIdleRelayText?.(text, [sender, target], []) === true,
+      ...(room ? { roomMember: true, chain: trail } : {}),
+      kind: 'message_bot',
+    }
+  }
 
   const reserveResponse = async options => {
     const decision = await rt.botResponse.reserve(options)

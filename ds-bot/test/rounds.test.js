@@ -1856,7 +1856,7 @@ test('a late reply remains in group history with no turn for a Bot switched off'
   assert.ok(rt.botResponse.log().some(entry => entry.to === tester.id && entry.allow === false))
 })
 
-test('a call back to the Bot that called ends a reviewer and coder style loop, under a chosen policy', async (t) => {
+test('a call back to the Bot that called returns the result under a chosen policy', async (t) => {
   const { call, emit, userMessage, relay, answer, stop, sent, rt } = start()
   t.after(stop)
   const room = await team(call, sent)
@@ -1867,11 +1867,15 @@ test('a call back to the Bot that called ends a reviewer and coder style loop, u
   const review = await turnFor(sent)
   await answer(review.sessionId, review.message.source.exchangeId, '@Writer check the draft', 1)
   const fix = await turnFor(sent, review)
-  // The fix names the reviewer again, asking for another review.
+  // Naming only the upstream caller hands the result back instead of opening a circular call.
   await answer(fix.sessionId, fix.message.source.exchangeId, '@Chief fixed, review it again please', 2)
+  const returned = await turnFor(sent, review, fix)
+  assert.ok(returned, 'the upstream caller is woken with the result')
+  assert.equal(returned.sessionId, review.sessionId)
+  await answer(returned.sessionId, returned.message.source.exchangeId, 'Looks good.', 3)
   await running
-  assert.equal(sent.filter(entry => entry.message.source.role === 'room').length, 2, 'the loop ends after one round trip')
-  assert.ok(rt.botResponse.log().some(entry => entry.reason === 'circular-chain'))
+  assert.equal(sent.filter(entry => entry.message.source.role === 'room').length, 3, 'the result reaches the upstream caller once')
+  assert.ok(!rt.botResponse.log().some(entry => entry.reason === 'circular-chain'))
 })
 
 test('response policies are saved, kept across a restart and cleaned when a Bot is deleted', async () => {
