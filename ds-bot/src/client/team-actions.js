@@ -137,7 +137,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           ? (state.rightPanel !== undefined && !hasWorkspace ? 'details' : 'workspace')
           : state.view === 'browser' && snap.byId[id] === undefined ? 'details'
             : state.view === 'side' && !(snap.sideChats?.[snap.byId[id]?.id] ?? []).some(chat => chat?.id === state.side) ? 'details'
-              : state.view === 'task' ? 'details'
+              : state.view === 'task' || state.view === 'swarm' ? 'details'
                 : state.view
         return { ...state, details: id, view, task: null, renaming: false, tab: null }
       })
@@ -158,8 +158,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings('plugins', focus),
     setPanelView: (view) => {
-      if (view !== 'details' && view !== 'browser' && view !== 'side' && view !== 'task' && view !== 'workspace') return
+      if (view !== 'details' && view !== 'browser' && view !== 'side' && view !== 'task' && view !== 'workspace' && view !== 'swarm') return
       ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
+    },
+    // The swarm board in the panel: `view: 'swarm'` names it by id, like a task reader.
+    openSwarm: (sessionId, swarmId) => {
+      if (!sessionId || !swarmId) return
+      ui.set(state => ({ ...state, details: sessionId, view: 'swarm', swarm: swarmId, renaming: false, tab: null, panelYield: yieldTo(state, 'details') }))
+    },
+    closeSwarmView: () => {
+      ui.set(state => (state.details && state.view === 'swarm' ? { ...state, view: 'details', swarm: null, tab: null } : { ...state, swarm: null }))
     },
     openTaskDeck: (targetId, taskId = null) => {
       if (!targetId) return
@@ -210,7 +218,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     closePanel: () => {
       ui.set(state => (state.details || state.rightPanel
-        ? { ...state, details: null, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), view: 'details', renaming: false, tab: null, side: null, task: null }
+        ? { ...state, details: null, ...(state.rightPanel !== undefined ? { rightPanel: null } : {}), view: 'details', renaming: false, tab: null, side: null, task: null, swarm: null }
         : state))
     },
     quote: (sessionId, text) => ui.set(state => ({ ...state, quote: { sessionId, text, token: Date.now() } })),
@@ -495,6 +503,20 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     memoryForget: (id, entry) => call('memory-forget', { ...memoryOf(id), scope: entry.scope, topic: entry.topic, text: entry.text }),
     memoryHistory: (id, before) => call('memory-history', { ...memoryOf(id), ...(before === undefined ? {} : { before }) }),
     memoryRestore: (id, rowId) => call('memory-restore', { ...memoryOf(id), id: rowId }),
+    memorySearch: (id, query, flags = {}) => call('memory-search', { ...memoryOf(id), query, ...flags }),
+    memoryProvenance: (id, ref) => call('memory-provenance', { ...memoryOf(id), ...ref }),
+    setMemoryMode: (sessionId, mode) => after(call('memory-mode', { sessionId, mode })),
+    memoryImport: (id, source) => after(call('memory-import', { ...memoryOf(id), ...source })),
+    memoryTakeover: (id, source) => after(call('memory-takeover', { ...memoryOf(id), ...source })),
+    artifactSave: (artifact) => after(call('artifact-save', artifact)),
+    artifactDelete: (id) => after(call('artifact-delete', { id })),
+    artifactList: (flags = {}) => call('artifact-list', flags),
+    swarmCreate: (payload) => after(call('swarm-create', payload)),
+    swarmRead: (swarmId, flags = {}) => call('swarm-read', { swarmId, ...flags }),
+    swarmPost: (swarmId, post) => after(call('swarm-post', { swarmId, ...post })),
+    swarmModels: swarmId => call('swarm-models', { swarmId }),
+    swarmSwitchModel: (swarmId, name, model) => after(call('swarm-switch-model', { swarmId, name, model })),
+    closeSwarm: swarmId => after(call('swarm-close', { swarmId })),
     diagnostics: payload => call('diagnostics', payload),
     diagnosticsLog: () => call('diagnostics-log'),
     diagnosticsClear: () => call('diagnostics-clear'),
@@ -504,6 +526,18 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     telemetryClearLog: () => call('telemetry-clear-log'),
     telemetryClientError: payload => call('telemetry-client-error', payload).catch(() => {}),
     repoStars: () => call('repo-stars'),
+    cloudStatus: () => after(call('cloud-status')),
+    cloudPreflight: sessionId => call('cloud-preflight', { sessionId }),
+    handoffToCloud: payload => after(call('cloud-handoff-to-cloud', payload)),
+    handoffToLocal: payload => after(call('cloud-handoff-to-local', payload)),
+    cloudSend: (sessionId, text) => after(call('cloud-send', { sessionId, text })),
+    dismissCloudHandoff: sessionId => after(call('cloud-dismiss-handoff', { sessionId })),
+    voiceStatus: sessionId => call('voice-status', { sessionId }).catch(() => ({ available: false })),
+    voiceSessionCreate: payload => call('voice-session-create', payload),
+    voiceSessionClose: liveSessionId => call('voice-session-close', { liveSessionId }).catch(() => ({ closed: false })),
+    voiceTranscriptAppend: (sessionId, role, text) => call('voice-transcript-append', { sessionId, role, text }).catch(() => ({ saved: false })),
+    voiceDiag: (sessionId, text, level = 'info') => call('voice-diag', { sessionId, text, level }).catch(() => ({ logged: false })),
+    voiceRefine: (sessionId, text) => call('voice-refine', { sessionId, text }),
     // A failed action away from any form (a menu, the palette) shows as a toast.
     reportError: (error, where = 'action') => {
       noteClientError(where, error)
