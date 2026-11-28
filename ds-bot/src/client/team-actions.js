@@ -158,8 +158,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings('plugins', focus),
     setPanelView: (view) => {
-      if (view !== 'details' && view !== 'browser' && view !== 'side' && view !== 'task' && view !== 'workspace') return
+      if (view !== 'details' && view !== 'browser' && view !== 'side' && view !== 'task' && view !== 'workspace' && view !== 'swarm') return
       ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
+    },
+    // The swarm board in the side panel: `view: 'swarm'` names it by id, like a task reader.
+    openSwarm: (sessionId, swarmId) => {
+      if (!sessionId || !swarmId) return
+      ui.set(state => ({ ...state, details: sessionId, view: 'swarm', swarm: swarmId, renaming: false, tab: null, panelYield: yieldTo(state, 'details') }))
+    },
+    closeSwarmView: () => {
+      ui.set(state => (state.details && state.view === 'swarm' ? { ...state, view: 'details', swarm: null, tab: null } : { ...state, swarm: null }))
     },
     openTaskDeck: (targetId, taskId = null) => {
       if (!targetId) return
@@ -438,6 +446,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     phonePair: () => after(call('phone-pair')),
     phonePairCancel: () => after(call('phone-pair-cancel')),
     phoneRemove: id => after(call('phone-remove', { id })),
+    mcpSet: settings => after(call('mcp-set', settings)),
+    mcpClientAdd: payload => after(call('mcp-client-add', payload)),
+    mcpClientUpdate: (id, patch) => after(call('mcp-client-update', { id, ...patch })),
+    mcpClientRemove: id => after(call('mcp-client-remove', { id })),
     apiSet: settings => after(call('api-set', settings)),
     apiTokenCreate: payload => after(call('api-token-create', payload)),
     apiTokenUpdate: (keyId, patch) => after(call('api-token-update', { keyId, ...patch })),
@@ -495,6 +507,19 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     memoryForget: (id, entry) => call('memory-forget', { ...memoryOf(id), scope: entry.scope, topic: entry.topic, text: entry.text }),
     memoryHistory: (id, before) => call('memory-history', { ...memoryOf(id), ...(before === undefined ? {} : { before }) }),
     memoryRestore: (id, rowId) => call('memory-restore', { ...memoryOf(id), id: rowId }),
+    memorySearch: (id, query, flags = {}) => call('memory-search', { ...memoryOf(id), query, ...flags }),
+    memoryProvenance: (id, ref) => call('memory-provenance', { ...memoryOf(id), ...ref }),
+    setMemoryMode: (sessionId, mode) => after(call('memory-mode', { sessionId, mode })),
+    memoryImport: (id, source) => after(call('memory-import', { ...memoryOf(id), ...source })),
+    memoryTakeover: (id, source) => after(call('memory-takeover', { ...memoryOf(id), ...source })),
+    artifactSave: artifact => after(call('artifact-save', artifact)),
+    artifactDelete: id => after(call('artifact-delete', { id })),
+    swarmCreate: payload => after(call('swarm-create', payload)),
+    swarmRead: (swarmId, flags = {}) => call('swarm-read', { swarmId, ...flags }),
+    swarmPost: (swarmId, post) => after(call('swarm-post', { swarmId, ...post })),
+    swarmModels: swarmId => call('swarm-models', { swarmId }),
+    swarmSwitchModel: (swarmId, name, model) => after(call('swarm-switch-model', { swarmId, name, model })),
+    closeSwarm: swarmId => after(call('swarm-close', { swarmId })),
     diagnostics: payload => call('diagnostics', payload),
     diagnosticsLog: () => call('diagnostics-log'),
     diagnosticsClear: () => call('diagnostics-clear'),

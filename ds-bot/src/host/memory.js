@@ -1006,8 +1006,65 @@ export function install(rt) {
   // header shows it once.
   /** @type {Map<string, {at:number, op:string, text:string}>} */
   const news = new Map()
+
+  // The SQLite hybrid index is derived state: memory Markdown and journals stay the
+  // source of truth, and an index failure never blocks a write.
+  const indexId = (scope, id) => `memory:${scopeKey(scope)}:${id}`
+  const modeAllows = (kind, ids = {}) => {
+    const fn = kind === 'write' ? rt.canWriteMemory : rt.canInjectMemory
+    return typeof fn !== 'function' || fn(ids)
+  }
+  function mirrorUpsert(scope, topic, text, id) {
+    if (typeof rt.memoryIndexUpsert !== 'function' || id === undefined) return
+    try {
+      rt.memoryIndexUpsert({
+        id: indexId(scope, id),
+        kind: 'memory',
+        scopeKey: scopeKey(scope),
+        botId: scope.kind === 'bot' ? scope.botId : null,
+        roomId: scope.kind === 'group' ? scope.roomId : null,
+        topic: topic ?? '',
+        title: topic ? `[[${topic}]]` : MAIN,
+        body: splitMeta(String(text ?? '').replace(/^\s*[-*]\s+/, '')).text,
+        isPrivate: scope.kind === 'bot' && rt.isPrivate?.(scope.botId) === true,
+      })
+    } catch (error) {
+      rt.warn?.('ds-bot: memory index not updated: %s', error?.message ?? error)
+    }
+  }
+  function mirrorDelete(scope, id) {
+    if (typeof rt.memoryIndexDelete !== 'function' || id === undefined) return
+    try { rt.memoryIndexDelete(indexId(scope, id)) } catch (error) { rt.warn?.('ds-bot: memory index not updated: %s', error?.message ?? error) }
+  }
+  // Every live Markdown entry, flattened for indexing, export and takeover. Private
+  // Bots are included only for a local reindex, never for a bundle that leaves them.
+  function memoryExportEntries({ includePrivate = false } = {}) {
+    const scopes = [TEAM, ...Object.keys(state.bots ?? {}).map(ownScope), ...Object.keys(state.rooms ?? {}).map(groupScope)]
+    const out = []
+    for (const scope of scopes) {
+      const isPrivate = scope.kind === 'bot' && rt.isPrivate?.(scope.botId) === true
+      if (isPrivate && !includePrivate) continue
+      let files
+      try { files = loadScope(scope) } catch { continue }
+      for (const entry of allEntries(files)) {
+        out.push({
+          id: indexId(scope, entryId(entry)),
+          scopeKey: scopeKey(scope),
+          botId: scope.kind === 'bot' ? scope.botId : null,
+          roomId: scope.kind === 'group' ? scope.roomId : null,
+          topic: entry.file.topic ?? '',
+          text: entry.text,
+          meta: entry.meta ?? {},
+          isPrivate,
+        })
+      }
+    }
+    return out
+  }
+
   const noteNews = (scope, actor, op, line) => {
     if (actor.id === 'user') return
+    if (!modeAllows('write', { botId: actor.id, sessionId: actor.session })) return
     const id = scope.kind === 'team' ? actor.id : scope.kind === 'group' ? scope.roomId : scope.botId
     if (rt.botOf(id) === undefined && rt.roomOf(id) === undefined) return
     news.set(id, { at: Date.now(), op, text: splitMeta(String(line ?? '').replace(/^- /, '')).text.slice(0, NEWS_TEXT_MAX) })
@@ -1072,6 +1129,7 @@ export function install(rt) {
     if (fresh) target = { topic: name, file: `${name}.md`, path: join(dirOf(scope), `${name}.md`), content: '', ...parseMemory(`# ${name}\n`) }
     const { written, room, steps } = insertWithRoom(files, scope, target, line)
     await publish({ op: 'add', scope: scopeKey(scope), steps, row: { op: 'add', scope: scopeKey(scope), file: target.file, ...actorOf(actor), after: line, ...movedRow(room) } })
+    mirrorUpsert(scope, target.topic, text, id)
     noteNews(scope, actor, 'add', line)
     const where = target === main ? MAIN : fresh ? `the new topic [[${name}]], linked from MEMORY.md` : `topic [[${name}]]`
     const after = target === main ? room.lines : written
@@ -1142,6 +1200,7 @@ export function install(rt) {
         steps: [writeStep(old.file.path, joinLines(room.lines)), ...room.steps],
         row: { op: 'replace', scope: scopeKey(scope), file: old.file.file, ...actorOf(actor), before, after: line, ...movedRow(room) },
       })
+      mirrorUpsert(scope, old.file.topic, text, entryId(old))
       noteNews(scope, actor, 'replace', line)
       return { changed: true, file: old.file, message: `Updated in ${label} (${fileName(old.file)}): "${old.text}" is now "${text}".${movedNote(room)}` }
     })
@@ -1179,6 +1238,7 @@ export function install(rt) {
       steps,
       row: { op: 'remove', scope: scopeKey(scope), file: old.file.file, ...actorOf(actor), before, ...(empty ? { removedTopic: true } : {}) },
     })
+    mirrorDelete(scope, entryId(old))
     noteNews(scope, actor, 'remove', before)
     return { changed: true, file: old.file, message: `Removed from ${label} (${fileName(old.file)}): "${old.text}", all of it, so save again with bot_remember any part that is still true. The change log keeps a copy.${empty ? ` The topic [[${old.file.topic}]] was empty, so it is gone too.` : ''}` }
   }
@@ -1584,6 +1644,7 @@ export function install(rt) {
     if (sessionId === undefined) return undefined
     const bot = rt.botOf(rt.selfOf(sessionId))
     if (bot === undefined) return undefined
+    if (!modeAllows('inject', { botId: bot.id, sessionId })) return undefined
     const pending = pendingChange()
     if (pending.pending === true || pending.failed === true) return undefined
     const path = snapshotPath(sessionId)
@@ -1739,6 +1800,7 @@ export function install(rt) {
   }
   function autoRecall(agent, bot, roomId, decision, front = [], historyOf) {
     if (state.prefs.memoryAutoRecall === false) return undefined
+    if (!modeAllows('inject', { botId: bot.id, roomId, sessionId: agent?.id ?? agent?.session?.id })) return undefined
     const said = decision.messages.findLast(isRecallTrigger)
     const query = said === undefined ? '' : recallQueryOf(said, { group: roomId !== undefined })
     if (query.trim() === '') return undefined
@@ -1887,6 +1949,7 @@ export function install(rt) {
   // the provider's prefix cache holds. A Session's own writes are not news to it.
   function memoryUpdate(agent, bot, roomId, { groupRefreshed = false, historyOf } = {}) {
     const sessionId = agent.id
+    if (!modeAllows('inject', { botId: bot.id, roomId, sessionId })) return undefined
     const own = ownScope(bot.id)
     const keys = new Set([scopeKey(own), scopeKey(TEAM), ...(roomId === undefined ? [] : [scopeKey(groupScope(roomId))])])
     const paths = botJournalPaths(bot.id)
@@ -2124,6 +2187,7 @@ export function install(rt) {
       await rt.load()
       const context = writeContext(args, exec)
       if (context.error) throw refused(context.error)
+      if (!modeAllows('write', { botId: context.caller?.bot?.id, roomId: context.caller?.roomId, sessionId: context.caller?.sessionId })) throw refused('Memory writing is disabled for this conversation')
       const text = cleanEntry(args.text)
       if (text === '') throw new MemoryWriteError(EMPTY_ENTRY, EMPTY)
       const problem = entryProblem(text)
@@ -2161,6 +2225,7 @@ export function install(rt) {
       await rt.load()
       const context = writeContext(args, exec)
       if (context.error) throw refused(context.error)
+      if (!modeAllows('write', { botId: context.caller?.bot?.id, roomId: context.caller?.roomId, sessionId: context.caller?.sessionId })) throw refused('Memory writing is disabled for this conversation')
       const { topic, error } = topicArg(args.topic)
       if (error) throw refused(error)
       try {
@@ -2271,10 +2336,51 @@ export function install(rt) {
         .slice(0, RECALL_MAX)
       const names = loaded.map(item => item.label)
       const labels = names.length > 2 ? `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}` : names.join(' and ')
-      if (hits.length === 0) return `Nothing in ${labels} mentions "${query}". read_own_chat searches what was said.`
+      // Markdown recall remains authoritative. The derived hybrid index supplements it
+      // with observations, artifacts and semantically close entries, filtered to exactly
+      // the scopes this caller may read; private Bots stay visible only to themselves.
+      const hybridLines = []
+      // Hybrid recall is a fallback, not a second opinion: lexical Markdown hits keep
+      // their exact upstream ranking and never gain loosely-related index rows.
+      if (hits.length === 0 && typeof rt.hybridSearch === 'function' && modeAllows('inject', { botId: self, roomId: caller.roomId, sessionId: caller.sessionId })) {
+        try {
+          const scopeOpts = scopes.length === 1 && scopes[0].kind === 'team'
+            ? { scopeKey: 'team' }
+            : scopes.length === 1 && scopes[0].kind === 'bot'
+              ? { botId: scopes[0].botId }
+              : scopes.length === 1 && scopes[0].kind === 'group'
+                ? { roomId: scopes[0].roomId }
+                : {}
+          const hybrid = await rt.hybridSearch(query, { limit: RECALL_MAX, allowPrivateBotId: self, ...scopeOpts })
+          const allowedKeys = new Set(scopes.map(scope => scopeKey(scope)))
+          const seen = new Set(hits.map(({ entry }) => squash(entry.text)))
+          for (const hit of hybrid?.hits ?? []) {
+            if (hybridLines.length >= RECALL_MAX) break
+            if (hit.botId && hit.botId !== self && rt.isPrivate?.(hit.botId)) continue
+            const inScope = allowedKeys.has(hit.scopeKey)
+              || (hit.botId && scopes.some(scope => scope.kind === 'bot' && scope.botId === hit.botId))
+              || (hit.roomId && scopes.some(scope => scope.kind === 'group' && scope.roomId === hit.roomId))
+              || ((!hit.scopeKey || hit.scopeKey === 'team') && scopes.some(scope => scope.kind === 'team'))
+            if (!inScope) continue
+            const rawText = String(hit.body ?? hit.snippet ?? hit.title ?? '').replace(/\s+/g, ' ').trim()
+            if (rawText === '') continue
+            const norm = squash(rawText)
+            if (seen.has(norm)) continue
+            seen.add(norm)
+            const kind = hit.kind === 'memory' ? 'hybrid' : String(hit.kind ?? 'hybrid')
+            const provenance = hit.meta?.commitSha ? ` · commit ${String(hit.meta.commitSha).slice(0, 8)}` : hit.meta?.prNumber ? ` · PR #${hit.meta.prNumber}` : ''
+            hybridLines.push(`[${kind} · ${hit.scopeKey ?? 'team'}${provenance}] ${rawText.slice(0, 220)}`)
+          }
+        } catch { /* the derived index never makes Markdown recall fail */ }
+      }
+      if (hits.length === 0 && hybridLines.length === 0) return `Nothing in ${labels} mentions "${query}". read_own_chat searches what was said.`
+      const header = hits.length === 0
+        ? `Hybrid matches for "${query}" in ${labels}:`
+        : every.length > 0 ? `Entries with "${query}" in ${labels}:` : `No entry has all of "${query}"; entries with the most of these words:`
       return [
-        every.length > 0 ? `Entries with "${query}" in ${labels}:` : `No entry has all of "${query}"; entries with the most of these words:`,
+        header,
         ...hits.map(({ entry, tag }) => formatRecallLine(tag, entry.file, entry)),
+        ...hybridLines,
       ].join('\n')
     },
   }))
@@ -3048,11 +3154,43 @@ export function install(rt) {
     if (endpoint === 'memory-move') return memoryMove(body)
     if (endpoint === 'memory-history') return memoryHistory(body)
     if (endpoint === 'memory-restore') return memoryRestore(body)
+    if (endpoint === 'memory-mode') {
+      const sessionId = String(body.sessionId ?? '').trim()
+      if (sessionId === '') throw new Error('sessionId is required')
+      if (body.mode !== undefined) {
+        const mode = String(body.mode)
+        if (!['on', 'silent', 'incognito', 'off'].includes(mode)) throw new Error(`Unknown memory mode ${mode}`)
+        rt.setSessionMemoryMode?.(sessionId, mode)
+      }
+      return { sessionId, mode: rt.resolveMemoryMode?.({ sessionId }) ?? 'on' }
+    }
+    if (endpoint === 'memory-search') {
+      const query = String(body.query ?? '').trim()
+      if (query === '') throw new Error('query is required')
+      const result = await rt.hybridSearch?.(query, {
+        limit: body.limit,
+        scopeKey: body.scopeKey,
+        botId: body.botId,
+        roomId: body.roomId,
+        kind: body.kind,
+        allowPrivateBotId: body.botId,
+      })
+      return { hits: result?.hits ?? [], query }
+    }
+    if (endpoint === 'memory-provenance') {
+      return { hits: await rt.codeSearch?.(body) ?? [] }
+    }
+    if (endpoint === 'memory-import') {
+      return rt.importTranscript?.({ path: body.path, text: body.content ?? body.text, botId: body.botId, roomId: body.roomId, sessionId: body.sessionId, repoKey: body.repoKey, branch: body.branch }) ?? { chunks: 0, observations: 0, memoryEntries: 0, provenanceLinks: 0 }
+    }
+    if (endpoint === 'memory-takeover') {
+      return await rt.exportTakeoverBundle?.({ botId: body.botId, repoKey: body.repoKey, limit: body.limit }) ?? { entries: [] }
+    }
     throw new Error(`Unknown endpoint ${endpoint}`)
   }
 
   Object.assign(rt, {
-    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryEdit, memoryAdd, memoryReviews,
+    memoryEnabled: true, renewMemory, freshMemoryView, archiveBotMemory, archiveGroupMemory, memoryEndpoint, memoryEdit, memoryAdd, memoryReviews, memoryExportEntries,
     memoryNews: () => Object.fromEntries(news), botShot, tidyMemoryNow: tidyNow, tidyMemoryTick: tidyTick, pruneMemorySnapshots: pruneSnapshots,
   })
 }

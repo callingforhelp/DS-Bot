@@ -1218,6 +1218,7 @@ export function install(rt) {
         // proved its Session can be reached; the first try may have come too early (#1937).
         if (rt.readOnly?.() === undefined) void rt.retryModel?.(rt.selfOf?.(id))
         setActivity(id, 'thinking')
+        rt.swarmHooks?.turnStart?.(id)
         entry.turn = event.data.turn
         recordTurn(id, event.data?.turn)
         entry.since = event.time ?? Date.now()
@@ -1708,6 +1709,7 @@ export function install(rt) {
           if (watched) rememberFailure(id, turn, failure, session)
           if (blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
+          rt.swarmHooks?.turnFailure?.(id, failure)
         } else if (reason?.kind === 'completed') {
           forgetFailure(id)
           unblockBot(rt.selfOf(id))
@@ -1719,6 +1721,7 @@ export function install(rt) {
           else if (groupOwner !== undefined && !explicitPassOnly) rt.unblockTasks?.(groupOwner.roomId, groupOwner.botId)
           // A turn the user opened, or the Retry that answers the user.
           if (owner !== undefined && !rt.taskOwners?.has(id) && (info === undefined || info.role === 'continue')) rt.userAnswered(owner)
+          rt.swarmHooks?.turnEnd?.(id)
         }
         if (owner !== undefined && info?.role === 'kickoff') rt.clearSentKickoff?.(owner)
         // A model that writes its tool call as text ends the turn as if it were done,

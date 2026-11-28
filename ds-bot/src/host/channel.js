@@ -202,6 +202,11 @@ export function install(rt) {
     readOnly: rt.readOnly() ?? null,
     // IM connections (settings → IM): one per chat-app bot the user added.
     im: rt.imView?.() ?? { connections: [], platforms: [] },
+    // Local MCP access: which agents may talk to the team, without token hashes.
+    mcp: rt.mcpView?.() ?? { on: false, port: 8797, status: 'off', error: null, url: '', clients: [] },
+    // Shared artifacts and swarms the side panel and settings read.
+    artifacts: rt.artifactsView?.() ?? {},
+    swarms: rt.swarmsView?.() ?? {},
     // The computer-use switch, the provider it mounts, and each Bot's level and app grants.
     computer: rt.computerView?.() ?? { enabled: false },
   })
@@ -227,6 +232,7 @@ export function install(rt) {
     api: rt.apiView?.() ?? null,
     imStatus: rt.imStatusView?.() ?? {},
     imVia: rt.imViaView?.() ?? {},
+    swarmsLive: rt.swarmsLive?.() ?? {},
     apiVia: rt.apiViaView?.() ?? {},
     // Why this host cannot write the team, or null. It changes without a save — the
     // other dsh can quit while this window stays open and this host takes the lock
@@ -284,7 +290,7 @@ export function install(rt) {
   }
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
-  const READS = new Set(['secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'presets', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'telemetry-status', 'telemetry-client-error', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'workspace-list', 'workspace-read', 'workspace-changes', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'engine-settings-list', 'engine-account-state', 'engine-plugins-list', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'engine-feedback-list', 'engine-web-providers', 'engine-model-catalog', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail'])
+  const READS = new Set(['secret-store', 'secret-unlock', 'secret-refresh-external', 'state', 'models', 'presets', 'efforts', 'providers', 'provider-models', 'earlier', 'chat', 'agent-chat', 'bot-task-read', 'run-stats', 'room-progress', 'group-rows', 'group-relay-replies', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'memory-history', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'telemetry-status', 'telemetry-client-error', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer', 'thinking', 'avatar-library', 'computer-system-status', 'computer-shot', 'local-agents', 'local-agent-models', 'browser-frame', 'hello', 'notices', 'avatar', 'room-chat', 'usage-summary', 'image', 'markdown-image', 'file-download', 'changes-check', 'deepseek-services', 'deepseek-synthesize', 'speech-catalog', 'api-audit', 'background-picture', 'session-page', 'job-list', 'job-read', 'session-controls', 'session-commands', 'session-skills', 'session-files', 'memory-search', 'memory-provenance', 'memory-takeover', 'artifact-get', 'artifact-list', 'swarm-read', 'swarm-status', 'workspace-list', 'workspace-read', 'workspace-changes', 'workspace-watch', 'workspace-unwatch', 'workspace-open', 'engine-settings-list', 'engine-account-state', 'engine-plugins-list', 'engine-presets-list', 'engine-presets-read', 'engine-archived-list', 'engine-classic-sessions', 'engine-feedback-list', 'engine-web-providers', 'engine-model-catalog', 'plugins-list', 'plugins-catalog-refresh', 'plugins-versions', 'plugins-detail'])
   READS.add('chatgpt')
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0 }
@@ -955,8 +961,37 @@ export function install(rt) {
         case 'memory-forget':
         case 'memory-history':
         case 'memory-restore':
+        case 'memory-mode':
+        case 'memory-search':
+        case 'memory-provenance':
+        case 'memory-import':
+        case 'memory-takeover':
           await rt.load()
           return ok(await rt.memoryEndpoint(endpoint, body))
+        case 'mcp-set':
+        case 'mcp-client-add':
+        case 'mcp-client-update':
+        case 'mcp-client-remove':
+          await rt.load()
+          return ok(await rt.mcpEndpoint(endpoint, body))
+        case 'artifact-save':
+        case 'artifact-delete':
+        case 'artifact-get':
+        case 'artifact-list':
+          await rt.load()
+          return ok(await rt.artifactEndpoint(endpoint, body))
+        case 'swarm-create':
+        case 'swarm-post':
+        case 'swarm-read':
+        case 'swarm-status':
+        case 'swarm-list':
+        case 'swarm-models':
+        case 'swarm-switch-model':
+        case 'swarm-close':
+        case 'swarm-add':
+        case 'swarm-kill':
+          await rt.load()
+          return ok(await rt.swarmEndpoint(endpoint, body))
         case 'learning-answer':
           await rt.load()
           return ok(await rt.learningEndpoint(endpoint, body))

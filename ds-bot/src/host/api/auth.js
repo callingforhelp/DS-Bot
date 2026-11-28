@@ -202,11 +202,28 @@ export function createApiAuth(rt) {
           maxConcurrentRuns: null,
           rateLimitPerMin: null,
           migratedFrom: 'mcp.json',
+          legacyClientId: String(client.id ?? ''),
         })
       }
       tokens = list
       writeJsonAtomic(tokensPath, tokens)
     }
+  }
+
+  // The legacy standalone MCP view keeps mcp.json as its bookkeeping file even after
+  // the unified gateway takes over its port, so migrated clients' last-use stamps land
+  // in both stores.
+  function syncLegacyLastUsed(entry, now) {
+    if (entry?.migratedFrom !== 'mcp.json' || !writes()) return
+    const legacy = readJson(legacyMcpPath, null)
+    if (!legacy || typeof legacy !== 'object' || !Array.isArray(legacy.clients)) return
+    const raw = String(entry.legacyClientId ?? '')
+    const derived = raw.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)
+    const client = legacy.clients.find(item => String(item?.id ?? '') === raw)
+      ?? legacy.clients.find(item => String(item?.id ?? '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) === derived)
+    if (client === undefined) return
+    client.lastUsedAt = now
+    try { writeJsonAtomic(legacyMcpPath, legacy) } catch { /* best-effort */ }
   }
 
   const reloadConfig = () => {
@@ -592,6 +609,7 @@ export function createApiAuth(rt) {
     if (!entry.lastUsedAt || now - entry.lastUsedAt >= LAST_USED_THROTTLE_MS) {
       entry.lastUsedAt = now
       try { if (writes()) saveTokens() } catch { /* best-effort */ }
+      syncLegacyLastUsed(entry, now)
     }
     return { ok: true, token: buildPrincipal(entry) }
   }
