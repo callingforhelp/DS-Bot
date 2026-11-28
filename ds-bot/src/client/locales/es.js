@@ -905,7 +905,7 @@ export const ES = {
   'Manage models': 'Gestionar modelos',
 
   // Shapes
-  Whale: 'Ballena', Star: 'Estrella', Moon: 'Luna', Cloud: 'Nube', Spark: 'Chispa', Bear: 'Oso', Puppy: 'Cachorro',
+  Whale: 'Ballena', Star: 'Estrella', Moon: 'Luna', Spark: 'Chispa', Bear: 'Oso', Puppy: 'Cachorro',
   Squircle: 'Cuadrículo', Blossom: 'Flor', Octopus: 'Pulpo',
   Gumdrop: 'Gominola', Peanut: 'Cacahuete', Saucer: 'Platillo', Sprout: 'Brote', Bunny: 'Conejo',
   Kitty: 'Gatito', Beacon: 'Faro', Plus: 'Más', Magnet: 'Imán', Acorn: 'Bellota', Pebbles: 'Guijarros',
@@ -1499,6 +1499,11 @@ export const ES = {
   'Resume listening': 'Reanudar escucha',
   Pause: 'Pausar',
   'End voice chat': 'Finalizar chat de voz',
+  'Expand voice chat': 'Expandir chat de voz',
+  'Minimize voice chat': 'Minimizar chat de voz',
+  "Standby": "En espera",
+  "Cloud": "Nube",
+  "Couldn't connect voice session": "No se pudo conectar la sesión de voz",
   'Recognizing…': 'Reconociendo…',
   'Voice input needs its speech model': 'La entrada de voz necesita su modelo de voz',
   'Set up voice input': 'Configurar entrada de voz',

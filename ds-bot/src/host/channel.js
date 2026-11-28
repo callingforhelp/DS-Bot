@@ -202,6 +202,8 @@ export function install(rt) {
     readOnly: rt.readOnly() ?? null,
     // IM connections (settings → IM): one per chat-app bot the user added.
     im: rt.imView?.() ?? { connections: [], platforms: [] },
+    // The cloud handoff runtime backing voice and delegated replies.
+    cloudRuntime: rt.cloudRuntimeView?.(),
     // The computer-use switch, the provider it mounts, and each Bot's level and app grants.
     computer: rt.computerView?.() ?? { enabled: false },
     artifacts: rt.artifactsView?.() ?? {},

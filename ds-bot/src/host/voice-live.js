@@ -21,6 +21,7 @@ const REQUEST_TIMEOUT_MS = 15_000
 const STATUS_TIMEOUT_MS = 2_000
 const MAX_VOICE_HISTORY = 20
 const MAX_CONTEXT_CHARS = 2_400
+const TEAM_CLOUD_KEY = '__team__'
 
 const invalid = (message, code = 'bot/invalid') => Object.assign(new Error(message), { code, status: 400 })
 const unavailable = (message, code = 'bot/unavailable') => Object.assign(new Error(message), { code })
@@ -148,7 +149,7 @@ export function buildVoiceInstructions(rt, sessionId, { recentSessionTurns = [] 
   const room = rt.roomOf?.(sessionId)
   const targetId = room?.id ?? rt.selfOf?.(sessionId) ?? rt.botOf?.(sessionId)?.id ?? sessionId
   const bot = rt.botOf?.(targetId)
-  const cloudEntry = targetId ? rt.own?.(rt.state?.cloudRuntimes, targetId) : undefined
+  const cloudEntry = targetId ? rt.own?.(rt.state?.cloudRuntimes, targetId) ?? rt.own?.(rt.state?.cloudRuntimes, TEAM_CLOUD_KEY) : undefined
 
   const lines = []
   if (bot) {
@@ -304,7 +305,7 @@ export function install(rt) {
 
   async function voiceStatus(body = {}) {
     const targetId = targetIdOf(body?.sessionId)
-    const cloudEntry = targetId ? rt.own?.(rt.state?.cloudRuntimes, targetId) : undefined
+    const cloudEntry = targetId ? rt.own?.(rt.state?.cloudRuntimes, targetId) ?? rt.own?.(rt.state?.cloudRuntimes, TEAM_CLOUD_KEY) : undefined
     const runtimeLocation = cloudEntry?.location === 'cloud' ? 'cloud' : 'local'
 
     let controllerConfig = null
@@ -360,7 +361,7 @@ export function install(rt) {
 
     const targetId = targetIdOf(body.sessionId)
     const bot = targetId ? rt.botOf?.(targetId) : undefined
-    const cloudEntry = targetId ? rt.own?.(rt.state?.cloudRuntimes, targetId) : undefined
+    const cloudEntry = targetId ? rt.own?.(rt.state?.cloudRuntimes, targetId) ?? rt.own?.(rt.state?.cloudRuntimes, TEAM_CLOUD_KEY) : undefined
     const runtimeLocation = cloudEntry?.location === 'cloud' ? 'cloud' : 'local'
     let recentSessionTurns = []
     try {
@@ -555,7 +556,7 @@ export function install(rt) {
       rt.state.voiceHistory = {}
     }
     const prev = Array.isArray(rt.state.voiceHistory[targetId]) ? rt.state.voiceHistory[targetId] : []
-    const cloudEntry = rt.own?.(rt.state?.cloudRuntimes, targetId)
+    const cloudEntry = rt.own?.(rt.state?.cloudRuntimes, targetId) ?? rt.own?.(rt.state?.cloudRuntimes, TEAM_CLOUD_KEY)
     const runtimeLocation = cloudEntry?.location === 'cloud' ? 'cloud' : 'local'
     const item = { role, text: text.slice(0, 2000), at: Date.now(), location: runtimeLocation }
     rt.state.voiceHistory[targetId] = [...prev, item].slice(-MAX_VOICE_HISTORY)

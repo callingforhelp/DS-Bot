@@ -905,7 +905,7 @@ export const KO = {
   'Manage models': '모델 관리',
 
   // Shapes
-  Whale: '고래', Star: '별', Moon: '달', Cloud: '구름', Spark: '불꽃', Bear: '곰', Puppy: '강아지',
+  Whale: '고래', Star: '별', Moon: '달', Spark: '불꽃', Bear: '곰', Puppy: '강아지',
   Squircle: '둥근 사각형', Blossom: '꽃', Octopus: '문어',
   Gumdrop: '젤리', Peanut: '땅콩', Saucer: '비행접시', Sprout: '새싹', Bunny: '토끼',
   Kitty: '고양이', Beacon: '등대', Plus: '플러스', Magnet: '자석', Acorn: '도토리', Pebbles: '조약돌',
@@ -1499,6 +1499,11 @@ export const KO = {
   'Resume listening': '다시 듣기',
   Pause: '일시 중지',
   'End voice chat': '음성 대화 종료',
+  'Expand voice chat': '음성 대화 펼치기',
+  'Minimize voice chat': '음성 대화 최소화',
+  "Standby": "대기 모드",
+  "Cloud": "클라우드",
+  "Couldn't connect voice session": "음성 세션에 연결하지 못했습니다",
   'Recognizing…': '인식 중…',
   'Voice input needs its speech model': '음성 입력을 사용하려면 음성 모델이 필요합니다',
   'Set up voice input': '음성 입력 설정',

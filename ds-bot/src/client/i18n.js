@@ -811,7 +811,7 @@ const ZH = {
   'Manage models': '管理模型',
 
   // Shapes
-  Whale: '鲸鱼', Star: '星星', Moon: '月亮', Cloud: '云朵', Spark: '火苗', Bear: '小熊', Puppy: '小狗',
+  Whale: '鲸鱼', Star: '星星', Moon: '月亮', Spark: '火苗', Bear: '小熊', Puppy: '小狗',
   Squircle: '圆角方', Blossom: '花朵', Octopus: '章鱼',
   Gumdrop: '软糖', Peanut: '花生', Saucer: '飞碟', Sprout: '嫩芽', Bunny: '兔子',
   Kitty: '小猫', Beacon: '灯塔', Plus: '加号', Magnet: '磁铁', Acorn: '橡果', Pebbles: '石子',
@@ -1580,6 +1580,11 @@ const ZH = {
   'Resume listening': '继续听',
   Pause: '暂停',
   'End voice chat': '结束语音对话',
+  'Expand voice chat': '展开语音对话',
+  'Minimize voice chat': '收起语音对话',
+  Standby: '待机省流',
+  Cloud: '云端',
+  "Couldn't connect voice session": '无法连接语音会话',
   'Recognizing…': '识别中…',
   'Voice input needs its speech model': '语音输入还没有语音模型',
   'Set up voice input': '设置语音输入',
