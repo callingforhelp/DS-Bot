@@ -932,6 +932,9 @@ var JA = {
   "What this Bot is responsible for…": "この Bot の担当・役割…",
   "Pick the model this Bot runs on.": "この Bot が使用するモデルを選択します。",
   "This model is not available now. Pick another one.": "このモデルは現在利用できません。別のモデルを選択してください。",
+  "Executor model": "実行モデル",
+  "Optional fast model for tool steps after planning (1+1 mode).": "計画後のツール実行ステップに使う高速モデル（1+1 モード・任意）。",
+  "Same as model": "メインモデルと同じ",
   "Every message of this Bot runs on it.": "この Bot のすべてのメッセージでこのモデルが使用されます。",
   "Applies from the next message.": "次のメッセージから適用されます。",
   "Profile": "プロフィール",
@@ -3072,7 +3075,10 @@ var JA = {
   "Switch model": "モデルを切り替え",
   "This swarm is gone.": "このスウォームは終了しました。",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "WIP ブランチをプッシュするか「要約のみ」を選ばない限り、未コミットの変更はそのまま残ります。",
-  "{working} working · {waiting} waiting · {quota} quota": "{working} 作業中 · {waiting} 待機中 · {quota} クォータ制限"
+  "{working} working · {waiting} waiting · {quota} quota": "{working} 作業中 · {waiting} 待機中 · {quota} クォータ制限",
+  "Incognito": "シークレット",
+  "On": "オン",
+  "Silent": "サイレント"
 };
 var HOST_ERRORS_JA = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "これらの外観設定はこのコンピューターでのみ変更できます: $1"],
@@ -4620,6 +4626,9 @@ var KO = {
   "What this Bot is responsible for…": "이 Bot이 담당하는 역할…",
   "Pick the model this Bot runs on.": "이 Bot이 사용할 모델을 선택하세요.",
   "This model is not available now. Pick another one.": "이 모델은 현재 사용할 수 없습니다. 다른 모델을 선택하세요.",
+  "Executor model": "실행 모델",
+  "Optional fast model for tool steps after planning (1+1 mode).": "계획 후 도구 실행 단계에 사용할 빠른 모델(1+1 모드, 선택 사항)입니다.",
+  "Same as model": "기본 모델과 동일",
   "Every message of this Bot runs on it.": "이 Bot의 모든 메시지에 이 모델이 사용됩니다.",
   "Applies from the next message.": "다음 메시지부터 적용됩니다.",
   Profile: "프로필",
@@ -6793,7 +6802,10 @@ var KO = {
   "Switch model": "모델 전환",
   "This swarm is gone.": "이 스웜은 종료되었습니다.",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "WIP 브랜치를 푸시하거나 요약만 선택하지 않으면 커밋되지 않은 로컬 변경 사항은 그대로 유지됩니다.",
-  "{working} working · {waiting} waiting · {quota} quota": "{working} 작업 중 · {waiting} 대기 중 · {quota} 할당량 제한"
+  "{working} working · {waiting} waiting · {quota} quota": "{working} 작업 중 · {waiting} 대기 중 · {quota} 할당량 제한",
+  "Incognito": "시크릿",
+  "On": "켜기",
+  "Silent": "무음"
 };
 var HOST_ERRORS_KO = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],
@@ -8342,6 +8354,9 @@ var ES = {
   "What this Bot is responsible for…": "De qué se encarga este Bot…",
   "Pick the model this Bot runs on.": "Elige el modelo con el que funciona este Bot.",
   "This model is not available now. Pick another one.": "Este modelo no está disponible ahora. Elige otro.",
+  "Executor model": "Modelo ejecutor",
+  "Optional fast model for tool steps after planning (1+1 mode).": "Modelo rápido opcional para los pasos de herramientas tras la planificación (modo 1+1).",
+  "Same as model": "Igual que el modelo principal",
   "Every message of this Bot runs on it.": "Cada mensaje de este Bot se ejecuta con él.",
   "Applies from the next message.": "Se aplica a partir del siguiente mensaje.",
   Profile: "Perfil",
@@ -10515,7 +10530,10 @@ var ES = {
   "Switch model": "Cambiar modelo",
   "This swarm is gone.": "Este enjambre ya no existe.",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "Los cambios locales sin confirmar no se tocarán salvo que envíes una rama WIP o elijas solo resumen.",
-  "{working} working · {waiting} waiting · {quota} quota": "{working} trabajando · {waiting} en espera · {quota} cuota"
+  "{working} working · {waiting} waiting · {quota} quota": "{working} trabajando · {waiting} en espera · {quota} cuota",
+  "Incognito": "Incógnito",
+  "On": "Activado",
+  "Silent": "Silencioso"
 };
 var HOST_ERRORS_ES = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Estos ajustes de apariencia solo se pueden cambiar en este ordenador: $1"],
@@ -12053,6 +12071,9 @@ var FR = {
   "What this Bot is responsible for…": "Ce dont ce Bot est responsable…",
   "Pick the model this Bot runs on.": "Choisissez le modèle utilisé par ce Bot.",
   "This model is not available now. Pick another one.": "Ce modèle n’est pas disponible actuellement. Choisissez-en un autre.",
+  "Executor model": "Modèle exécuteur",
+  "Optional fast model for tool steps after planning (1+1 mode).": "Modèle rapide facultatif pour les étapes d’outils après la planification (mode 1+1).",
+  "Same as model": "Identique au modèle principal",
   "Every message of this Bot runs on it.": "Chaque message de ce Bot utilise ce modèle.",
   "Applies from the next message.": "S’applique dès le prochain message.",
   "Profile": "Profil",
@@ -14193,7 +14214,10 @@ var FR = {
   "Switch model": "Changer de modèle",
   "This swarm is gone.": "Cet essaim a disparu.",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "Les modifications locales non validées resteront intactes sauf si vous poussez une branche WIP ou choisissez le résumé seul.",
-  "{working} working · {waiting} waiting · {quota} quota": "{working} actifs · {waiting} en attente · {quota} quota"
+  "{working} working · {waiting} waiting · {quota} quota": "{working} actifs · {waiting} en attente · {quota} quota",
+  "Incognito": "Navigation privée",
+  "On": "Activé",
+  "Silent": "Silencieux"
 };
 var HOST_ERRORS_FR = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Ces réglages d’apparence ne peuvent être modifiés que sur cet ordinateur : $1"],
@@ -15741,6 +15765,9 @@ var DE = {
   "What this Bot is responsible for…": "Wofür dieser Bot zuständig ist…",
   "Pick the model this Bot runs on.": "Wähle das Modell aus, mit dem dieser Bot läuft.",
   "This model is not available now. Pick another one.": "Dieses Modell ist derzeit nicht verfügbar. Bitte wähle ein anderes.",
+  "Executor model": "Ausführungsmodell",
+  "Optional fast model for tool steps after planning (1+1 mode).": "Optionales schnelles Modell für Werkzeugschritte nach der Planung (1+1-Modus).",
+  "Same as model": "Wie Hauptmodell",
   "Every message of this Bot runs on it.": "Jede Nachricht dieses Bots wird damit ausgeführt.",
   "Applies from the next message.": "Gilt ab der nächsten Nachricht.",
   Profile: "Profil",
@@ -17914,7 +17941,10 @@ var DE = {
   "Switch model": "Modell wechseln",
   "This swarm is gone.": "Dieser Schwarm existiert nicht mehr.",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "Nicht committete lokale Änderungen bleiben unberührt, sofern kein WIP-Branch gepusht oder nur die Zusammenfassung gewählt wird.",
-  "{working} working · {waiting} waiting · {quota} quota": "{working} aktiv · {waiting} wartend · {quota} Kontingent"
+  "{working} working · {waiting} waiting · {quota} quota": "{working} aktiv · {waiting} wartend · {quota} Kontingent",
+  "Incognito": "Inkognito",
+  "On": "Ein",
+  "Silent": "Still"
 };
 var HOST_ERRORS_DE = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Diese Darstellungseinstellungen können nur auf diesem Computer geändert werden: $1"],
@@ -19338,6 +19368,9 @@ var ZH = {
   "What this Bot is responsible for…": "这个 Bot 负责什么…",
   "Pick the model this Bot runs on.": "选择这个 Bot 使用的模型。",
   "This model is not available now. Pick another one.": "这个模型现在不可用，请换一个。",
+  "Executor model": "执行模型",
+  "Optional fast model for tool steps after planning (1+1 mode).": "可选的快速模型，用于规划后的工具执行步骤（1+1 模式）。",
+  "Same as model": "与主模型相同",
   "Every message of this Bot runs on it.": "这个 Bot 的每条消息都用它。",
   "Applies from the next message.": "从下一条消息开始生效。",
   // Agent preset: the harness preset a Bot's own sessions run on.
@@ -21748,7 +21781,10 @@ var HOST_ZH = {
   "Switch model": "切换模型",
   "This swarm is gone.": "该蜂群已结束。",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "未提交的本地更改将保持原样，除非推送 WIP 分支或选择仅带摘要交接。",
-  "{working} working · {waiting} waiting · {quota} quota": "{working} 工作中 · {waiting} 等待中 · {quota} 配额受限"
+  "{working} working · {waiting} waiting · {quota} quota": "{working} 工作中 · {waiting} 等待中 · {quota} 配额受限",
+  "Incognito": "无痕",
+  "On": "开启",
+  "Silent": "静默"
 };
 Object.assign(ZH, HOST_ZH);
 var ZH_TW = convertDict(ZH);
@@ -27377,7 +27413,7 @@ body[data-bt-voice-away="compact"] [class*="_scroll"]:has(> [class*="_column"]){
 @keyframes bt-fade-out{from{opacity:1}to{opacity:0}}
 [data-composer-card]{display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;align-items:center!important;gap:0!important;min-height:44px!important;border-radius:22px!important;padding:7.5px!important;box-sizing:border-box;background:var(--bt-glass-bg)!important;-webkit-backdrop-filter:blur(20px) saturate(180%)!important;backdrop-filter:blur(20px) saturate(180%)!important;border:.5px solid var(--bt-glass-rim)!important;box-shadow:var(--bt-glass-shadow),0 0 0 1px rgba(228,228,228,.04)!important;transition:border-color .15s ease,background-color .15s ease,${spring(SPRING_SHAPE, "border-radius")}!important}
 [data-composer-card]:hover,[data-composer-card]:focus-within{border-color:var(--bt-line-2)!important}
-[data-composer-card]:has(> [data-slot="conversation.input.attachments"] *),[data-composer-card]:has([data-composer-input] br + *),[data-composer-card]:has([data-composer-input] > :nth-child(2)){border-radius:18px!important}
+[data-composer-card]:has(> [data-slot="conversation.input.attachments"] *){border-radius:18px!important}
 [class*="_root"]:has(> [data-composer-card]){padding:0 11px 13px 16px!important}
 [class*="_root"]:has(> [data-composer-card])>[data-composer-card]{max-width:min(992px,100%)!important}
 /* Embedded phone browsers may report zero safe-area insets even when the screen
@@ -27388,7 +27424,7 @@ body[data-bt-voice-away="compact"] [class*="_scroll"]:has(> [class*="_column"]){
 }
 [data-composer-card]>[class*="_row"]{display:contents!important}
 [data-composer-card] [class*="_tools"]{order:1!important;flex:none!important;align-self:flex-end!important;margin:0!important}
-[data-composer-card]>[data-input-scroll]{order:2!important;flex:1 1 0!important;min-width:0!important;padding:0 8px!important;margin:0!important;box-sizing:border-box}
+[data-composer-card]>[data-input-scroll]{order:2!important;flex:1 1 0!important;min-width:0!important;padding:0 8px!important;margin:0!important;box-sizing:border-box;contain:layout style}
 [data-composer-card] [class*="_trailing"]{order:3!important;flex:none!important;align-self:flex-end!important;margin:0!important}
 /* The slot anchor is display:contents, so the rail inside it is the flex item. */
 [data-composer-card]>[data-slot="conversation.input.attachments"]>[class*="_rail"]{order:0!important;flex:0 0 100%!important;margin:0!important;padding:2px 8px 6px!important}
@@ -27427,7 +27463,7 @@ body[data-bt-voice-away="compact"] [class*="_scroll"]:has(> [class*="_column"]){
 [data-composer-card] button[class*="_primary"]:active:not(:disabled){scale:.9}
 @keyframes bt-icon-swap{from{opacity:0;transform:scale(.5) rotate(-30deg)}}
 [data-composer-card] button[class*="_primary"] svg{width:14px;height:14px}
-[data-composer-card] button[class*="_primary"]:disabled{display:none!important}
+[data-composer-card] button[class*="_primary"]:disabled:not([data-sending]){display:none!important}
 [data-composer-dock]{display:none!important}
 .bt-mic,.bt-voice{position:relative;flex:none;width:28px;height:28px;border-radius:50%;border:0;padding:0;display:inline-grid;place-items:center;cursor:pointer;transition:background-color .15s ease,color .15s ease,${spring(SPRING_TAP, "scale")}}
 .bt-mic{background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink-2)}
@@ -27444,6 +27480,7 @@ body[data-bt-voice-away="compact"] [class*="_scroll"]:has(> [class*="_column"]){
    toolbar sits below the message instead of over it; its secondary buttons are 36px,
    so the pill stays shorter than the primary touch controls. */
 @media (hover:none){
+  [data-composer-card]{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:var(--bt-card)!important}
   .bt-msg{position:relative}
   .bt-msg-line{position:static}
   .bt-tools{top:100%;bottom:auto;left:auto;right:4px;margin-left:0;margin-top:2px;border-radius:999px;padding:2px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2),0 4px 14px rgba(0,0,0,.14)}
@@ -27456,9 +27493,9 @@ body[data-bt-voice-away="compact"] [class*="_scroll"]:has(> [class*="_column"]){
   .bt-utools button{width:44px;height:44px}
   [data-chat-flow-kind=user] [class*="_actions"] button{width:44px;height:44px}
 }
-[data-composer-card]:has(button[class*="_primary"]:disabled) .bt-voice{display:inline-grid}
+[data-composer-card]:has(button[class*="_primary"]:disabled:not([data-sending])) .bt-voice{display:inline-grid}
 body[data-bt-room] .bt-voice{display:none!important}
-body[data-bt-room] [data-composer-card]:has(button[class*="_primary"]:disabled) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink,#fff)}
+body[data-bt-room] [data-composer-card]:has(button[class*="_primary"]:disabled:not([data-sending])) .bt-mic:not([aria-pressed=true]){background:var(--bt-accent);color:var(--bt-accent-ink,#fff)}
 .bt-mic-note{position:absolute;right:12px;bottom:calc(100% + 8px);padding:5px 10px;border-radius:8px;background:var(--bt-user);color:var(--bt-user-ink);font-size:12px;line-height:16px;white-space:nowrap;pointer-events:none;animation:bt-rise .16s ease-out}
 [data-chain-overlay-fallback="conversation.composer"]:has(~ .bt-q){display:block!important;order:2}
 .bt-q{order:1}
@@ -42617,6 +42654,11 @@ function SwitchRow({ label, hint, on, disabled, onChange }) {
     (0, import_react32.createElement)(Switch, { on, label, disabled, onChange })
   );
 }
+function executorLabel(entry) {
+  const provider = entry.providerName ?? entry.provider;
+  const name = entry.name ?? entry.id;
+  return provider && name ? `${provider} / ${name}` : entry.ref;
+}
 function modelHint(bot, roster) {
   const shown = modelOf(bot, roster);
   if (shown === void 0) return t("Pick the model this Bot runs on.");
@@ -42806,6 +42848,11 @@ function BotSettingsForm({ bot, roster, actions, run: run2 }) {
   (0, import_react32.useEffect)(() => {
     void actions.refreshModels?.();
   }, [bot.id]);
+  const executorModels = modelsFor(roster.models).filter((entry) => !entry.needsKey);
+  const savedExecutor = typeof bot.executorModel === "string" && bot.executorModel !== "" && bot.executorModel !== "auto" ? bot.executorModel : void 0;
+  const unavailableExecutor = savedExecutor !== void 0 && !executorModels.some((entry) => entry.ref === savedExecutor);
+  const unavailableExecutorEntry = unavailableExecutor ? (roster.models ?? []).find((entry) => entry.ref === savedExecutor) : void 0;
+  const executorHint = unavailableExecutor && (roster.models ?? []).length > 0 ? t("This model is not available now. Pick another one.") : t("Optional fast model for tool steps after planning (1+1 mode).");
   return (0, import_react32.createElement)(
     "div",
     { className: "bt-bs" },
@@ -42844,7 +42891,24 @@ function BotSettingsForm({ bot, roster, actions, run: run2 }) {
         { className: "bt-set-row bt-bs-row" },
         (0, import_react32.createElement)("span", { className: "bt-set-copy" }, (0, import_react32.createElement)("span", { className: "bt-bs-label" }, t("Model")), modelNote ? (0, import_react32.createElement)("span", { className: "bt-set-hint" }, modelNote) : null),
         (0, import_react32.createElement)(ModelMenu, { bot, roster, actions, run: run2 })
-      )
+      ),
+      !bot.engine ? (0, import_react32.createElement)(
+        Row,
+        { label: t("Executor model"), hint: executorHint },
+        (0, import_react32.createElement)(
+          "select",
+          {
+            className: "bt-bs-input",
+            "aria-label": t("Executor model"),
+            value: bot.executorModel === void 0 ? "auto" : bot.executorModel ?? "",
+            onChange: (event) => save({ executorModel: event.target.value || null })
+          },
+          (0, import_react32.createElement)("option", { value: "auto" }, t("Default")),
+          (0, import_react32.createElement)("option", { value: "" }, t("Same as model")),
+          unavailableExecutor ? (0, import_react32.createElement)("option", { value: savedExecutor, disabled: true }, t("{model} (not available)", { model: unavailableExecutorEntry ? executorLabel(unavailableExecutorEntry) : savedExecutor })) : null,
+          executorModels.map((entry) => (0, import_react32.createElement)("option", { key: entry.ref, value: entry.ref }, executorLabel(entry)))
+        )
+      ) : null
     ),
     !bot.engine ? (0, import_react32.createElement)(
       Card2,
@@ -66744,6 +66808,142 @@ var SETTINGS_SHELL_CSS = `
 .bt-release-line.bt-release-done{border-top-style:solid;color:var(--bt-green);opacity:1}
 `;
 
+// src/client/composer-guards.js
+var PROMPT_TIMEOUT_MS = 2e4;
+var DRAFT_DEBOUNCE_MS = 300;
+var PROMPT_PATH = /(?:^|\/)api\/session\/prompt(?:\?|$)/;
+var DRAFT_PREFIX = "dsh.conversation";
+function isComposerSeatMutation(records) {
+  if (!Array.isArray(records) || records.length === 0) return false;
+  return records.every((record) => {
+    const node = record?.target;
+    const el = typeof node?.closest === "function" ? node : node?.parentElement;
+    return el !== null && el !== void 0 && typeof el.closest === "function" && el.closest("[data-composer-seat]") !== null;
+  });
+}
+function readComposerHeight(scroller, fallback = 152, computeStyle = globalThis.getComputedStyle) {
+  const inline = scroller?.style?.getPropertyValue?.("--dsh-composer-height") ?? "";
+  const raw = inline || (typeof computeStyle === "function" && scroller ? computeStyle(scroller)?.getPropertyValue?.("--dsh-composer-height") ?? "" : "");
+  return parseFloat(raw) || fallback;
+}
+function staleComposerDraftText(box, currentDraft) {
+  if (!box || box.isContentEditable !== true) return null;
+  if (typeof box.hasAttribute === "function" && box.hasAttribute("data-composer-composing")) return null;
+  if (typeof box.querySelector === "function" && box.querySelector("[data-lexical-decorator]") !== null) return null;
+  const domText = String(box.innerText ?? box.textContent ?? "").replace(/\u00a0/g, " ").replace(/\r\n?/g, "\n");
+  if (domText.trim() !== "" && String(currentDraft ?? "").trim() === "") {
+    return domText.replace(/\n+$/, "");
+  }
+  return null;
+}
+function installPromptTimeout({ scope = globalThis, timeoutMs = PROMPT_TIMEOUT_MS } = {}) {
+  if (typeof scope?.fetch !== "function" || scope.__dsBotPromptTimeoutPatched) return () => {
+  };
+  const origFetch = scope.fetch;
+  const rawFetch = origFetch.bind(scope);
+  const wrappedFetch = function wrappedPromptFetch(input, init) {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url ?? "";
+    const method = (init?.method ?? (typeof input === "object" && input !== null && "method" in input ? input.method : "GET") ?? "GET").toUpperCase();
+    if (method !== "POST" || !PROMPT_PATH.test(url)) return rawFetch(input, init);
+    const controller = new AbortController();
+    const outer = init?.signal ?? (typeof input === "object" && input !== null && "signal" in input ? input.signal : void 0);
+    const onOuterAbort = () => controller.abort(outer?.reason);
+    if (outer) {
+      if (outer.aborted) controller.abort(outer.reason);
+      else outer.addEventListener("abort", onOuterAbort, { once: true });
+    }
+    const timer2 = setTimeout(() => {
+      const error = typeof DOMException === "function" ? new DOMException("Send timed out after 20s — please retry", "TimeoutError") : Object.assign(new Error("Send timed out after 20s — please retry"), { name: "TimeoutError" });
+      controller.abort(error);
+    }, timeoutMs);
+    return rawFetch(input, { ...init, signal: controller.signal }).finally(() => {
+      clearTimeout(timer2);
+      outer?.removeEventListener("abort", onOuterAbort);
+    });
+  };
+  scope.__dsBotPromptTimeoutPatched = true;
+  scope.fetch = wrappedFetch;
+  return () => {
+    if (scope.fetch === wrappedFetch) scope.fetch = origFetch;
+    scope.__dsBotPromptTimeoutPatched = false;
+  };
+}
+function installDraftDebounce({
+  scope = globalThis,
+  storage = typeof localStorage !== "undefined" ? localStorage : void 0,
+  storageProto = typeof Storage !== "undefined" ? Storage.prototype : void 0,
+  doc = typeof document !== "undefined" ? document : void 0,
+  win = typeof window !== "undefined" ? window : void 0,
+  delayMs = DRAFT_DEBOUNCE_MS
+} = {}) {
+  if (!storage || !storageProto || scope.__dsBotDraftDebouncePatched) return () => {
+  };
+  const rawSet = storageProto.setItem;
+  const rawGet = storageProto.getItem;
+  const rawRemove = storageProto.removeItem;
+  const pending = /* @__PURE__ */ new Map();
+  let flushTimer = 0;
+  const isDraftKey = (key) => typeof key === "string" && key.startsWith(DRAFT_PREFIX);
+  const flushAll = () => {
+    clearTimeout(flushTimer);
+    flushTimer = 0;
+    if (pending.size === 0) return;
+    for (const [key, value] of pending) {
+      try {
+        rawSet.call(storage, key, value);
+      } catch {
+      }
+    }
+    pending.clear();
+  };
+  const wrappedSet = function wrappedSetItem(key, value) {
+    if (this !== storage || !isDraftKey(key)) return rawSet.call(this, key, value);
+    const str = String(value);
+    if (str.includes('"draft":""')) {
+      pending.delete(key);
+      return rawSet.call(this, key, str);
+    }
+    pending.set(key, str);
+    clearTimeout(flushTimer);
+    flushTimer = setTimeout(flushAll, delayMs);
+  };
+  const wrappedGet = function wrappedGetItem(key) {
+    if (this === storage && pending.has(key)) return pending.get(key);
+    return rawGet.call(this, key);
+  };
+  const wrappedRemove = function wrappedRemoveItem(key) {
+    if (this === storage) pending.delete(key);
+    return rawRemove.call(this, key);
+  };
+  const onVis = () => {
+    if (doc?.visibilityState === "hidden") flushAll();
+  };
+  scope.__dsBotDraftDebouncePatched = true;
+  storageProto.setItem = wrappedSet;
+  storageProto.getItem = wrappedGet;
+  storageProto.removeItem = wrappedRemove;
+  win?.addEventListener?.("pagehide", flushAll);
+  doc?.addEventListener?.("visibilitychange", onVis);
+  return () => {
+    flushAll();
+    if (storageProto.setItem === wrappedSet) storageProto.setItem = rawSet;
+    if (storageProto.getItem === wrappedGet) storageProto.getItem = rawGet;
+    if (storageProto.removeItem === wrappedRemove) storageProto.removeItem = rawRemove;
+    win?.removeEventListener?.("pagehide", flushAll);
+    doc?.removeEventListener?.("visibilitychange", onVis);
+    scope.__dsBotDraftDebouncePatched = false;
+  };
+}
+function installComposerGuards(options = {}) {
+  const cleanups = [
+    installPromptTimeout(options),
+    installDraftDebounce(options)
+  ];
+  return () => {
+    for (const off of cleanups) off();
+  };
+}
+
 // src/client/header.js
 var import_react82 = require("react");
 var import_react_dom13 = require("react-dom");
@@ -66950,6 +67150,7 @@ function useTranscriptView() {
   (0, import_react82.useEffect)(() => {
     let frame3 = 0;
     let watched = null;
+    let watchedSeat = null;
     let headerEl = null;
     const unpinned = pinWatch();
     const inComposer = (record) => {
@@ -66958,9 +67159,10 @@ function useTranscriptView() {
       return typeof el?.closest === "function" && el.closest("[data-composer-card]") !== null;
     };
     const observer2 = new MutationObserver((records) => {
-      if (records.length > 0 && records.every(inComposer)) return;
+      if (isComposerSeatMutation(records) || records.length > 0 && records.every(inComposer)) return;
       schedule();
     });
+    const seatResize = typeof ResizeObserver === "function" ? new ResizeObserver(() => schedule()) : null;
     const measure = () => {
       frame3 = 0;
       const scroller = watched?.isConnected ? watched : document.querySelector("[data-conversation-scroll]");
@@ -66968,6 +67170,12 @@ function useTranscriptView() {
         observer2.disconnect();
         watched = scroller;
         if (scroller) observer2.observe(scroller, { childList: true, subtree: true });
+      }
+      const seat = scroller?.querySelector("[data-composer-seat]") ?? null;
+      if (seat !== watchedSeat) {
+        seatResize?.disconnect();
+        watchedSeat = seat;
+        if (seat) seatResize?.observe(seat);
       }
       if (!scroller) {
         setView(null);
@@ -66982,7 +67190,7 @@ function useTranscriptView() {
         const at2 = sep.getBoundingClientRect();
         divider = at2.bottom <= headerBottom ? "above" : at2.top >= box.bottom ? "below" : "in-view";
       }
-      const composer = parseFloat(getComputedStyle(scroller).getPropertyValue("--dsh-composer-height")) || 152;
+      const composer = readComposerHeight(scroller);
       const next = {
         unpinned: unpinned(scroller),
         divider,
@@ -67007,6 +67215,7 @@ function useTranscriptView() {
     return () => {
       cancelAnimationFrame(frame3);
       observer2.disconnect();
+      seatResize?.disconnect();
       document.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", schedule);
       window.visualViewport?.removeEventListener("resize", schedule);
@@ -67386,8 +67595,13 @@ function useDictation(onText) {
   const stop = () => recognition.current?.stop();
   return { listening: listening2, note, start, stop };
 }
-function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
+function ComposerVoice({ sessionId, inputActions, useInput, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster((state) => sendsOnEnter(state.prefs));
+  const draftRef = (0, import_react83.useRef)("");
+  useInput?.((state) => {
+    draftRef.current = state.draft ?? "";
+    return null;
+  });
   const composerRoot = (0, import_react83.useRef)(null);
   (0, import_react83.useEffect)(() => {
     const root = composerRoot.current?.closest("[data-composer-card]");
@@ -67396,6 +67610,44 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
     root.addEventListener("keydown", onKey, true);
     return () => root.removeEventListener("keydown", onKey, true);
   }, [enterToSend, inputActions]);
+  (0, import_react83.useEffect)(() => {
+    const root = composerRoot.current?.closest("[data-composer-card]");
+    if (!root || typeof inputActions?.setDraft !== "function") return void 0;
+    let composing = false;
+    let syncTimer = 0;
+    const syncStaleDraft = () => {
+      syncTimer = 0;
+      if (composing) return;
+      const box = root.querySelector("[data-composer-input]");
+      const text = staleComposerDraftText(box, draftRef.current);
+      if (text !== null) inputActions.setDraft(text);
+    };
+    const scheduleSync = (delay) => {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(syncStaleDraft, delay);
+    };
+    const onCompStart = () => {
+      composing = true;
+      clearTimeout(syncTimer);
+    };
+    const onCompEnd = () => {
+      composing = false;
+      scheduleSync(45);
+    };
+    const onInput2 = (event) => {
+      if (event.isComposing || composing) return;
+      scheduleSync(160);
+    };
+    root.addEventListener("compositionstart", onCompStart, true);
+    root.addEventListener("compositionend", onCompEnd, true);
+    root.addEventListener("input", onInput2, true);
+    return () => {
+      clearTimeout(syncTimer);
+      root.removeEventListener("compositionstart", onCompStart, true);
+      root.removeEventListener("compositionend", onCompEnd, true);
+      root.removeEventListener("input", onInput2, true);
+    };
+  }, [sessionId, inputActions]);
   const dictation = useDictation((text, final) => {
     if (final && inputActions) inputActions.insertText(text, inputActions.captureInsertion());
   });
@@ -67747,7 +67999,7 @@ var NO_IDS = [];
 var NO_QUEUE = [];
 var NO_SUBMISSIONS = [];
 var FROZEN_PHASES = /* @__PURE__ */ new Set(["adjudicating", "submitting", "sending"]);
-var DRAFT_DEBOUNCE_MS = 300;
+var DRAFT_DEBOUNCE_MS2 = 300;
 var appendRescuedPreservingChips = (inputActions, base, rescued) => {
   const merged = mergeRescuedDraft(base, rescued);
   if (merged === base) return { applied: true, changed: false, nextText: base };
@@ -67922,7 +68174,7 @@ function DraftKeeper({
       if (hasLivePartDraft({ chatId, part: sessionId })) {
         if (files.length > 0) keepDraftFiles({ chatId, part: sessionId, files });
       } else {
-        keepDraft({ chatId, part: sessionId, text: draft, files }, void 0, { deferMs: DRAFT_DEBOUNCE_MS });
+        keepDraft({ chatId, part: sessionId, text: draft, files }, void 0, { deferMs: DRAFT_DEBOUNCE_MS2 });
       }
     }
     if (!ok && back.files.length > 0) actions.notice?.(t("The files attached to this draft could not be put back."));
@@ -67998,10 +68250,521 @@ function DraftKeeper({
       }
       skippedLiveDraft.current = null;
     }
-    keepDraft({ chatId, part: sessionId, text: draft, files: actions.draftFiles(ids) }, void 0, { deferMs: DRAFT_DEBOUNCE_MS });
+    keepDraft({ chatId, part: sessionId, text: draft, files: actions.draftFiles(ids) }, void 0, { deferMs: DRAFT_DEBOUNCE_MS2 });
   }, [current2, sending, frozen, key, chatId, sessionId, draft, ids]);
   return null;
 }
+
+// src/client/runtime-pill.js
+var import_react84 = require("react");
+var import_react_dom15 = require("react-dom");
+var keepFocus = (event) => event.preventDefault();
+var TARGET_LABEL = {
+  local: () => t("Local · Mac"),
+  cloud: () => t("Cloud · AWS"),
+  sleeping: () => t("Cloud · Sleeping"),
+  offline: () => t("Cloud · Cached"),
+  toCloud: () => t("Handing off…"),
+  toLocal: () => t("Pulling to Local…"),
+  error: () => t("Cloud error")
+};
+function runtimeOf(roster, sessionId) {
+  const cloud = roster?.cloudRuntime;
+  const bot = sessionId ? roster?.byId?.[sessionId] : void 0;
+  const room2 = sessionId ? roster?.roomsById?.[sessionId] : void 0;
+  const targetId = bot?.id ?? room2?.id ?? sessionId;
+  const entry = cloud?.team ?? (targetId && cloud?.sessions?.[targetId]) ?? cloud?.sessions?.__team__ ?? null;
+  const location2 = entry?.location === "cloud" ? "cloud" : "local";
+  const phase = entry?.phase ?? "idle";
+  const queuedCount = Array.isArray(entry?.queuedMessages) ? entry.queuedMessages.length : 0;
+  let dotTone = "local";
+  let label = TARGET_LABEL.local();
+  let shortLabel = t("Local");
+  if (phase === "handing-off-to-cloud") {
+    dotTone = "cloud";
+    label = TARGET_LABEL.toCloud();
+    shortLabel = label;
+  } else if (phase === "pulling-to-local") {
+    dotTone = "local";
+    label = TARGET_LABEL.toLocal();
+    shortLabel = label;
+  } else if (phase === "error") {
+    dotTone = "error";
+    label = TARGET_LABEL.error();
+    shortLabel = label;
+  } else if (location2 === "cloud") {
+    if (phase === "cached-offline" || cloud?.controllerOnline === false) {
+      dotTone = "offline";
+      label = TARGET_LABEL.offline();
+      shortLabel = label;
+    } else if (phase === "sleeping") {
+      dotTone = "sleeping";
+      label = TARGET_LABEL.sleeping();
+      shortLabel = label;
+    } else {
+      dotTone = "cloud";
+      label = TARGET_LABEL.cloud();
+      shortLabel = label;
+    }
+  }
+  return {
+    targetId,
+    location: location2,
+    phase,
+    dotTone,
+    label,
+    shortLabel,
+    machineId: entry?.machineId ?? null,
+    machineName: entry?.machineName ?? null,
+    branch: entry?.branch ?? null,
+    scope: entry?.scope ?? "branch",
+    syncedAt: entry?.lastSyncedAt ?? cloud?.syncedAt ?? null,
+    queuedCount,
+    lastTransition: entry?.lastTransition ?? null,
+    dismissedTransitionId: entry?.dismissedTransitionId ?? null,
+    controllerOnline: Boolean(cloud?.controllerOnline),
+    configured: Boolean(cloud?.configured),
+    machines: Array.isArray(cloud?.machines) ? cloud.machines : [],
+    error: entry?.error ?? null
+  };
+}
+function formatSyncTime(iso) {
+  if (!iso) return "—";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "—";
+  const diff = Math.max(0, Math.floor((Date.now() - ms) / 1e3));
+  if (diff < 10) return t("Just now");
+  if (diff < 60) return `${diff}s`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+function HandoffPopover({ sessionId, runtime, anchorRect, upward, actions, onClose }) {
+  const popRef = (0, import_react84.useRef)(null);
+  const [targetSide, setTargetSide] = (0, import_react84.useState)(runtime.location);
+  const [preflight, setPreflight] = (0, import_react84.useState)(null);
+  const [scope, setScope] = (0, import_react84.useState)("auto");
+  const [pushWip, setPushWip] = (0, import_react84.useState)(true);
+  const [keepOfflineFork, setKeepOfflineFork] = (0, import_react84.useState)(false);
+  const [note, setNote] = (0, import_react84.useState)("");
+  const [busy, setBusy] = (0, import_react84.useState)(false);
+  const [localError, setLocalError] = (0, import_react84.useState)(null);
+  (0, import_react84.useEffect)(() => {
+    setTargetSide(runtime.location);
+    setLocalError(null);
+  }, [sessionId, runtime.location]);
+  (0, import_react84.useEffect)(() => {
+    let active = true;
+    if (typeof actions?.cloudPreflight !== "function") return void 0;
+    void actions.cloudPreflight(sessionId).then((info) => {
+      if (active && info) setPreflight(info);
+    }).catch(() => {
+    });
+    return () => {
+      active = false;
+    };
+  }, [sessionId]);
+  (0, import_react84.useEffect)(() => {
+    if (typeof window === "undefined") return void 0;
+    const onDown = (event) => {
+      if (!popRef.current?.contains(event.target)) onClose();
+    };
+    const onKey = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [onClose]);
+  const controllerOnline = preflight?.controllerOnline ?? runtime.controllerOnline;
+  const switching = targetSide !== runtime.location;
+  const effectiveScope = scope === "auto" ? preflight?.defaultScope ?? "branch" : scope;
+  const hasDirty = preflight?.isGitRepo && (preflight?.dirtyCount ?? 0) > 0;
+  const needsWipDecision = targetSide === "cloud" && switching && effectiveScope === "branch" && hasDirty && !pushWip;
+  const needsOfflineConfirm = targetSide === "local" && switching && !controllerOnline && !keepOfflineFork;
+  const posStyle = (0, import_react84.useMemo)(() => {
+    if (!anchorRect || typeof window === "undefined") return {};
+    const left = Math.min(Math.max(12, anchorRect.left), Math.max(12, window.innerWidth - 332));
+    if (upward) return { left, bottom: Math.max(12, viewBottom() - anchorRect.top + 8) };
+    return { left, top: Math.round(anchorRect.bottom + 8) };
+  }, [anchorRect, upward]);
+  const refresh = async () => {
+    setBusy(true);
+    setLocalError(null);
+    try {
+      await actions?.cloudStatus?.();
+    } catch (e) {
+      setLocalError(e?.message ?? String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const confirmSwitch = async () => {
+    setBusy(true);
+    setLocalError(null);
+    try {
+      if (targetSide === "cloud") {
+        await actions?.handoffToCloud?.({ sessionId, scope: effectiveScope, pushWip, note });
+      } else {
+        await actions?.handoffToLocal?.({ sessionId, pullBranch: true, keepOfflineFork });
+      }
+      onClose();
+    } catch (error) {
+      setLocalError(error?.message ?? String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const stateText2 = controllerOnline ? t("Online") : t("Offline");
+  return (0, import_react84.createElement)(
+    "div",
+    {
+      ref: popRef,
+      className: upward ? "bt-rt-pop bt-rt-pop-up" : "bt-rt-pop",
+      role: "dialog",
+      "aria-label": t("Execution environment"),
+      style: posStyle
+    },
+    (0, import_react84.createElement)(
+      "div",
+      { className: "bt-rt-pop-head" },
+      (0, import_react84.createElement)("span", { className: "bt-rt-pop-title" }, t("Execution environment")),
+      (0, import_react84.createElement)("button", { type: "button", className: "bt-rt-refresh", disabled: busy, onClick: refresh }, t("Refresh"))
+    ),
+    (0, import_react84.createElement)(
+      "div",
+      { className: "bt-rt-seg", role: "radiogroup", "aria-label": t("Execution environment") },
+      (0, import_react84.createElement)("button", {
+        type: "button",
+        role: "radio",
+        "aria-checked": targetSide === "local",
+        className: "bt-rt-seg-btn",
+        "data-active": targetSide === "local" ? "" : void 0,
+        onClick: () => {
+          setTargetSide("local");
+          setLocalError(null);
+        }
+      }, (0, import_react84.createElement)(MonitorIcon), (0, import_react84.createElement)("span", null, t("Local (Mac)"))),
+      (0, import_react84.createElement)("button", {
+        type: "button",
+        role: "radio",
+        "aria-checked": targetSide === "cloud",
+        className: "bt-rt-seg-btn",
+        "data-active": targetSide === "cloud" ? "" : void 0,
+        onClick: () => {
+          setTargetSide("cloud");
+          setLocalError(null);
+        }
+      }, (0, import_react84.createElement)(CloudIcon), (0, import_react84.createElement)("span", null, t("Cloud (AWS)")))
+    ),
+    (0, import_react84.createElement)(
+      "dl",
+      { className: "bt-rt-meta" },
+      (0, import_react84.createElement)("div", { className: "bt-rt-meta-row" }, (0, import_react84.createElement)("dt", null, t("Machine")), (0, import_react84.createElement)("dd", null, runtime.machineName ?? (runtime.location === "local" ? t("Local (Mac)") : "ds-bot-dsh"))),
+      (0, import_react84.createElement)("div", { className: "bt-rt-meta-row" }, (0, import_react84.createElement)("dt", null, t("State")), (0, import_react84.createElement)("dd", null, `${runtime.label} · ${stateText2}`)),
+      (0, import_react84.createElement)("div", { className: "bt-rt-meta-row" }, (0, import_react84.createElement)("dt", null, t("Branch")), (0, import_react84.createElement)("dd", null, runtime.branch ?? preflight?.branch ?? "—")),
+      (0, import_react84.createElement)("div", { className: "bt-rt-meta-row" }, (0, import_react84.createElement)("dt", null, t("Last synced")), (0, import_react84.createElement)("dd", null, formatSyncTime(runtime.syncedAt)))
+    ),
+    switching && targetSide === "cloud" ? (0, import_react84.createElement)(
+      "div",
+      { className: "bt-rt-handoff" },
+      preflight?.isGitRepo ? (0, import_react84.createElement)(
+        "div",
+        { className: "bt-rt-scope" },
+        (0, import_react84.createElement)("button", {
+          type: "button",
+          className: "bt-rt-scope-btn",
+          "data-active": effectiveScope === "branch" ? "" : void 0,
+          onClick: () => setScope("branch")
+        }, t("Branch + summary")),
+        (0, import_react84.createElement)("button", {
+          type: "button",
+          className: "bt-rt-scope-btn",
+          "data-active": effectiveScope === "summary" ? "" : void 0,
+          onClick: () => setScope("summary")
+        }, t("Summary only"))
+      ) : null,
+      effectiveScope === "branch" && hasDirty ? (0, import_react84.createElement)(
+        "div",
+        { className: "bt-rt-warn" },
+        (0, import_react84.createElement)("p", null, t("Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.")),
+        (0, import_react84.createElement)(
+          "label",
+          { className: "bt-rt-check" },
+          (0, import_react84.createElement)("input", { type: "checkbox", checked: pushWip, onChange: (e) => setPushWip(e.target.checked) }),
+          (0, import_react84.createElement)("span", null, t("Push WIP branch & hand off"))
+        )
+      ) : null,
+      (0, import_react84.createElement)("input", {
+        type: "text",
+        className: "bt-rt-note",
+        value: note,
+        placeholder: t("Optional handoff note"),
+        onChange: (e) => setNote(e.target.value)
+      })
+    ) : null,
+    switching && targetSide === "local" && !controllerOnline ? (0, import_react84.createElement)(
+      "div",
+      { className: "bt-rt-warn" },
+      (0, import_react84.createElement)("p", null, t("Controller is offline. Pull from cache to continue locally as a fork.")),
+      (0, import_react84.createElement)(
+        "label",
+        { className: "bt-rt-check" },
+        (0, import_react84.createElement)("input", { type: "checkbox", checked: keepOfflineFork, onChange: (e) => setKeepOfflineFork(e.target.checked) }),
+        (0, import_react84.createElement)("span", null, t("Continue locally (offline fork)"))
+      )
+    ) : null,
+    localError || runtime.error ? (0, import_react84.createElement)("p", { className: "bt-rt-err", role: "alert" }, localError ?? runtime.error) : null,
+    switching ? (0, import_react84.createElement)(
+      "div",
+      { className: "bt-rt-foot" },
+      (0, import_react84.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onClose }, t("Cancel")),
+      (0, import_react84.createElement)(
+        "button",
+        {
+          type: "button",
+          className: "bt-mini bt-rt-go",
+          disabled: busy || needsWipDecision || needsOfflineConfirm || targetSide === "cloud" && !controllerOnline,
+          onClick: confirmSwitch
+        },
+        targetSide === "cloud" ? (0, import_react84.createElement)(ArrowUpRightIcon) : (0, import_react84.createElement)(ArrowDownLeftIcon),
+        (0, import_react84.createElement)("span", null, targetSide === "cloud" ? t("Hand off to Cloud") : t("Pull to Local"))
+      )
+    ) : null
+  );
+}
+function RuntimeStatusPill({ sessionId, useRoster, actions }) {
+  const roster = useRoster((value) => value);
+  const [open, setOpen] = (0, import_react84.useState)(false);
+  const btnRef = (0, import_react84.useRef)(null);
+  const tick = useViewport();
+  const runtime = runtimeOf(roster, sessionId);
+  const rect = (0, import_react84.useMemo)(() => open && btnRef.current ? btnRef.current.getBoundingClientRect() : null, [open, tick]);
+  if (sessionId === void 0) return null;
+  return (0, import_react84.createElement)(
+    "div",
+    { className: "bt-rt-wrap" },
+    (0, import_react84.createElement)(
+      "button",
+      {
+        ref: btnRef,
+        type: "button",
+        className: "bt-pill bt-rt-pill",
+        "data-tone": runtime.dotTone,
+        "aria-expanded": open,
+        "aria-haspopup": "dialog",
+        "aria-label": runtime.label,
+        onClick: () => setOpen((v) => !v)
+      },
+      (0, import_react84.createElement)("span", { className: "bt-rt-dot", "data-tone": runtime.dotTone, "aria-hidden": true }),
+      (0, import_react84.createElement)("span", { className: "bt-rt-label" }, runtime.label),
+      (0, import_react84.createElement)("span", { className: "bt-rt-chev", "aria-hidden": true }, (0, import_react84.createElement)(ChevronDownIcon))
+    ),
+    open && typeof import_react_dom15.createPortal === "function" && typeof document !== "undefined" ? (0, import_react_dom15.createPortal)(
+      (0, import_react84.createElement)(HandoffPopover, { sessionId, runtime, anchorRect: rect, upward: false, actions, onClose: () => setOpen(false) }),
+      document.body
+    ) : null
+  );
+}
+function SidebarRuntimeSwitch({ sessionId = "__team__", useRoster, actions }) {
+  const roster = useRoster((value) => value);
+  const [open, setOpen] = (0, import_react84.useState)(false);
+  const btnRef = (0, import_react84.useRef)(null);
+  const tick = useViewport();
+  const runtime = runtimeOf(roster, sessionId);
+  const rect = (0, import_react84.useMemo)(() => open && btnRef.current ? btnRef.current.getBoundingClientRect() : null, [open, tick]);
+  const portal = open && typeof import_react_dom15.createPortal === "function" && typeof document !== "undefined";
+  return (0, import_react84.createElement)(
+    "div",
+    { className: "bt-rt-side-wrap" },
+    (0, import_react84.createElement)(
+      "button",
+      {
+        ref: btnRef,
+        type: "button",
+        className: "bt-rt-side",
+        "data-tone": runtime.dotTone,
+        "aria-expanded": open,
+        "aria-haspopup": "dialog",
+        "aria-label": runtime.label,
+        onClick: () => setOpen((v) => !v)
+      },
+      (0, import_react84.createElement)("span", { className: "bt-rt-dot", "data-tone": runtime.dotTone, "aria-hidden": true }),
+      (0, import_react84.createElement)("span", { className: "bt-rt-side-label" }, runtime.label),
+      runtime.location === "cloud" && runtime.machineName ? (0, import_react84.createElement)("span", { className: "bt-rt-side-machine" }, runtime.machineName) : null,
+      (0, import_react84.createElement)("span", { className: "bt-rt-chev", "aria-hidden": true }, (0, import_react84.createElement)(ChevronDownIcon))
+    ),
+    portal ? (0, import_react_dom15.createPortal)(
+      (0, import_react84.createElement)(HandoffPopover, { sessionId, runtime, anchorRect: rect, upward: false, actions, onClose: () => setOpen(false) }),
+      document.body
+    ) : null
+  );
+}
+function ComposerRuntimeChip({ sessionId, useRoster, actions }) {
+  const roster = useRoster((value) => value);
+  const [open, setOpen] = (0, import_react84.useState)(false);
+  const btnRef = (0, import_react84.useRef)(null);
+  const tick = useViewport();
+  const runtime = runtimeOf(roster, sessionId);
+  const rect = (0, import_react84.useMemo)(() => open && btnRef.current ? btnRef.current.getBoundingClientRect() : null, [open, tick]);
+  if (sessionId === void 0 || roster?.byId?.[sessionId] === void 0 && roster?.roomsById?.[sessionId] === void 0) {
+    return null;
+  }
+  return (0, import_react84.createElement)(
+    import_react84.Fragment,
+    null,
+    (0, import_react84.createElement)(
+      "button",
+      {
+        ref: btnRef,
+        type: "button",
+        className: "bt-rt-chip",
+        "data-tone": runtime.dotTone,
+        "aria-expanded": open,
+        "aria-haspopup": "dialog",
+        title: runtime.label,
+        onMouseDown: keepFocus,
+        onClick: () => setOpen((v) => !v)
+      },
+      (0, import_react84.createElement)("span", { className: "bt-rt-dot", "data-tone": runtime.dotTone, "aria-hidden": true }),
+      (0, import_react84.createElement)("span", { className: "bt-rt-chip-label" }, runtime.shortLabel),
+      (0, import_react84.createElement)("span", { className: "bt-rt-chev", "aria-hidden": true }, (0, import_react84.createElement)(ChevronDownIcon))
+    ),
+    open && typeof import_react_dom15.createPortal === "function" && typeof document !== "undefined" ? (0, import_react_dom15.createPortal)(
+      (0, import_react84.createElement)(HandoffPopover, { sessionId, runtime, anchorRect: rect, upward: true, actions, onClose: () => setOpen(false) }),
+      document.body
+    ) : null
+  );
+}
+function RuntimeBadge({ runtime }) {
+  if (!runtime) return null;
+  const active = runtime.location === "cloud" || runtime.phase === "handing-off-to-cloud" || runtime.phase === "pulling-to-local";
+  if (!active) return null;
+  return (0, import_react84.createElement)(
+    "span",
+    { className: "bt-rt-sbadge", "data-tone": runtime.dotTone, title: runtime.label, "aria-label": runtime.label },
+    (0, import_react84.createElement)(CloudIcon),
+    (0, import_react84.createElement)("span", { className: "bt-rt-dot", "data-tone": runtime.dotTone, "aria-hidden": true })
+  );
+}
+function CloudHandoffDock({ sessionId, useRoster, actions }) {
+  const roster = useRoster((value) => value);
+  const runtime = runtimeOf(roster, sessionId);
+  if (sessionId === void 0) return null;
+  const tr2 = runtime.lastTransition;
+  const showTransition = Boolean(tr2 && tr2.id !== runtime.dismissedTransitionId);
+  const showOffline = runtime.location === "cloud" && runtime.phase === "cached-offline";
+  if (!showTransition && !showOffline) return null;
+  return (0, import_react84.createElement)(
+    "div",
+    { className: "bt-rt-dock" },
+    showTransition ? (0, import_react84.createElement)(
+      "section",
+      { className: "bt-q bt-handoff bt-rt-card", role: "status" },
+      (0, import_react84.createElement)(
+        "div",
+        { className: "bt-rt-card-row" },
+        (0, import_react84.createElement)("span", { className: "bt-rt-card-ico", "aria-hidden": true }, tr2.direction === "to-cloud" ? (0, import_react84.createElement)(ArrowUpRightIcon) : (0, import_react84.createElement)(ArrowDownLeftIcon)),
+        (0, import_react84.createElement)(
+          "div",
+          { className: "bt-rt-card-body" },
+          (0, import_react84.createElement)("div", { className: "bt-rt-card-title" }, tr2.direction === "to-cloud" ? t("Handed off to Cloud") : t("Returned to Local")),
+          (0, import_react84.createElement)("div", { className: "bt-rt-card-sub" }, [tr2.machineName, tr2.branch, tr2.summary].filter(Boolean).join(" · "))
+        ),
+        (0, import_react84.createElement)("button", {
+          type: "button",
+          className: "bt-icon-btn bt-rt-close",
+          "aria-label": t("Dismiss"),
+          title: t("Dismiss"),
+          onClick: () => actions?.dismissCloudHandoff?.(sessionId)
+        }, (0, import_react84.createElement)(CloseIcon))
+      )
+    ) : null,
+    showOffline ? (0, import_react84.createElement)(
+      "div",
+      { className: "bt-rt-offline", role: "status" },
+      (0, import_react84.createElement)("span", { className: "bt-rt-dot", "data-tone": "offline", "aria-hidden": true }),
+      (0, import_react84.createElement)(
+        "span",
+        { className: "bt-rt-offline-text" },
+        `${t("Offline cache")} · ${t("Last synced")}: ${formatSyncTime(runtime.syncedAt)}${runtime.queuedCount > 0 ? ` · ${t("Queued messages")}: ${runtime.queuedCount}` : ""}`
+      ),
+      (0, import_react84.createElement)("button", {
+        type: "button",
+        className: "bt-soft bt-soft-sm",
+        onClick: () => actions?.handoffToLocal?.({ sessionId, keepOfflineFork: true })
+      }, t("Pull to Local"))
+    ) : null
+  );
+}
+var RUNTIME_CSS = `
+.bt-rt-wrap{pointer-events:auto;position:relative;display:inline-flex;align-items:center;margin-left:6px}
+.bt-rt-side-wrap{padding:2px 8px 6px}
+.bt-rt-side{width:100%;display:flex;align-items:center;gap:7px;height:30px;padding:0 10px;border-radius:10px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink);font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
+.bt-rt-side:hover{background:var(--bt-hover)}
+.bt-rt-side[data-tone=cloud]{border-color:color-mix(in srgb,var(--bt-accent) 36%,transparent);background:color-mix(in srgb,var(--bt-accent) 10%,transparent)}
+.bt-rt-side-label{white-space:nowrap;font-weight:500}
+.bt-rt-side-machine{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--bt-ink-2)}
+.bt-rt-pill{height:34px;padding:4px 10px;gap:6px;font-size:12.5px;line-height:18px;max-width:none;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
+.bt-rt-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--bt-green)}
+.bt-rt-dot[data-tone=cloud]{background:var(--bt-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--bt-accent) 20%,transparent)}
+.bt-rt-dot[data-tone=sleeping]{background:var(--bt-star)}
+.bt-rt-dot[data-tone=offline]{background:var(--bt-ink-3)}
+.bt-rt-dot[data-tone=error]{background:var(--bt-danger)}
+.bt-rt-label{white-space:nowrap;font-weight:500}
+.bt-rt-chev{display:inline-flex;color:var(--bt-ink-2);width:12px;height:12px;align-items:center;justify-content:center}
+.bt-rt-chev svg{width:12px;height:12px}
+.bt-rt-chip{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:999px;border:.5px solid var(--bt-line);background:var(--bt-tag-bg);color:var(--bt-ink-2);font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;margin-left:4px;transition:background-color .12s ease}
+.bt-rt-chip:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-rt-chip[data-tone=cloud]{border-color:color-mix(in srgb,var(--bt-accent) 36%,transparent);background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-ink)}
+.bt-rt-chip-label{white-space:nowrap}
+.bt-rt-sbadge{display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-accent);flex:none}
+.bt-rt-sbadge svg{width:11px;height:11px}
+.bt-rt-sbadge .bt-rt-dot{width:5px;height:5px;box-shadow:none}
+.bt-rt-sbadge[data-tone=offline]{background:var(--bt-tag-bg);color:var(--bt-ink-2)}
+.bt-rt-pop{position:fixed;z-index:60;width:320px;padding:12px;border-radius:16px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-dialog-shadow);color:var(--bt-ink);font-family:var(--bt-font);box-sizing:border-box}
+.bt-rt-pop-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.bt-rt-pop-title{font-size:12px;font-weight:600;color:var(--bt-ink-2)}
+.bt-rt-refresh{border:0;background:transparent;color:var(--bt-accent);font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;padding:2px 6px;border-radius:6px}
+.bt-rt-refresh:hover{background:var(--bt-accent-soft)}
+.bt-rt-seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:10px;background:var(--bt-tag-bg);border:.5px solid var(--bt-line);margin-bottom:10px}
+.bt-rt-seg-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font-family:inherit;font-size:12.5px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-rt-seg-btn svg{width:14px;height:14px}
+.bt-rt-seg-btn[data-active]{background:var(--bt-card);color:var(--bt-ink);box-shadow:var(--bt-card-shadow)}
+.bt-rt-meta{margin:0;display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:10px;background:var(--bt-card);border:.5px solid var(--bt-line)}
+.bt-rt-meta-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;line-height:17px}
+.bt-rt-meta-row dt{color:var(--bt-ink-2);margin:0}
+.bt-rt-meta-row dd{color:var(--bt-ink);margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;font-weight:500}
+.bt-rt-handoff{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.bt-rt-scope{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.bt-rt-scope-btn{height:28px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink-2);font-family:inherit;font-size:12px;cursor:pointer}
+.bt-rt-scope-btn[data-active]{border-color:var(--bt-accent);background:var(--bt-accent-soft);color:var(--bt-ink);font-weight:500}
+.bt-rt-warn{margin-top:4px;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--bt-star) 12%,transparent);border:.5px solid color-mix(in srgb,var(--bt-star) 35%,transparent);font-size:12px;line-height:17px;color:var(--bt-ink)}
+.bt-rt-warn p{margin:0 0 6px}
+.bt-rt-check{display:flex;align-items:center;gap:6px;font-weight:500;cursor:pointer}
+.bt-rt-note{width:100%;box-sizing:border-box;height:30px;padding:0 9px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-ink);font-family:inherit;font-size:12px}
+.bt-rt-err{margin:6px 0 0;padding:6px 8px;border-radius:8px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:16px}
+.bt-rt-foot{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:10px}
+.bt-rt-go{display:inline-flex;align-items:center;gap:4px}
+.bt-rt-go svg{width:13px;height:13px}
+.bt-rt-dock{display:flex;flex-direction:column;gap:6px;margin:0 0 6px}
+.bt-rt-card{padding:8px 10px;border-radius:12px;border:.5px solid var(--bt-line);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
+.bt-rt-card-row{display:flex;align-items:center;gap:8px}
+.bt-rt-card-ico{display:inline-flex;width:18px;height:18px;align-items:center;justify-content:center;border-radius:6px;background:var(--bt-accent-soft);color:var(--bt-accent);flex:none}
+.bt-rt-card-ico svg{width:13px;height:13px}
+.bt-rt-card-body{min-width:0;flex:1 1 auto}
+.bt-rt-card-title{font-size:12.5px;font-weight:600;line-height:17px;color:var(--bt-ink)}
+.bt-rt-card-sub{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-rt-offline{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:12px;border:.5px solid var(--bt-line);background:var(--bt-card);font-size:12px;line-height:17px;color:var(--bt-ink-2)}
+.bt-rt-offline-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){.bt-rt-pill,.bt-rt-chip,.bt-rt-seg-btn{transition:none!important}}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-rt-pop{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+`;
 
 // src/client/at-menu.js
 var BOTS_SOURCE = "ds-bot";
@@ -68224,9 +68987,9 @@ function drawerMenuKeys({ bot, room: room2, canBrowse, canTerminal, canFiles }) 
 }
 
 // src/client/side-chat.js
-var import_react84 = require("react");
+var import_react85 = require("react");
 function SideEntry({ chatId, entry, actions }) {
-  const [cancelling, setCancelling] = (0, import_react84.useState)(false);
+  const [cancelling, setCancelling] = (0, import_react85.useState)(false);
   const question = typeof entry.question === "string" ? entry.question : "";
   const answer = typeof entry.answer === "string" ? entry.answer : "";
   const cancel = () => {
@@ -68235,15 +68998,15 @@ function SideEntry({ chatId, entry, actions }) {
     Promise.resolve(actions.cancelSide(chatId, entry.id)).catch(() => {
     }).finally(() => setCancelling(false));
   };
-  return (0, import_react84.createElement)(
+  return (0, import_react85.createElement)(
     "div",
     { className: "bt-side-pair", "data-status": entry.status },
-    (0, import_react84.createElement)("div", { className: "bt-side-qrow" }, (0, import_react84.createElement)("div", { className: "bt-side-q" }, question)),
-    entry.status === "answering" ? (0, import_react84.createElement)(
+    (0, import_react85.createElement)("div", { className: "bt-side-qrow" }, (0, import_react85.createElement)("div", { className: "bt-side-q" }, question)),
+    entry.status === "answering" ? (0, import_react85.createElement)(
       "div",
       { className: "bt-side-a" },
-      (0, import_react84.createElement)("span", { className: "bt-shimmer" }, t("Answering…")),
-      (0, import_react84.createElement)("button", {
+      (0, import_react85.createElement)("span", { className: "bt-shimmer" }, t("Answering…")),
+      (0, import_react85.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
         disabled: cancelling,
@@ -68251,23 +69014,23 @@ function SideEntry({ chatId, entry, actions }) {
         "aria-label": t("Cancel this side question"),
         onClick: cancel
       }, t("Cancel"))
-    ) : (0, import_react84.createElement)(
+    ) : (0, import_react85.createElement)(
       "div",
       { className: "bt-side-a" },
-      entry.status === "cancelled" ? (0, import_react84.createElement)("p", { className: "bt-side-status" }, t("Cancelled")) : null,
-      entry.status === "failed" ? (0, import_react84.createElement)("p", { className: "bt-side-fail" }, failureText(entry)) : null,
-      answer !== "" ? (0, import_react84.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: answer, labels: mdLabels(), variant: "compact" }) : null
+      entry.status === "cancelled" ? (0, import_react85.createElement)("p", { className: "bt-side-status" }, t("Cancelled")) : null,
+      entry.status === "failed" ? (0, import_react85.createElement)("p", { className: "bt-side-fail" }, failureText(entry)) : null,
+      answer !== "" ? (0, import_react85.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: answer, labels: mdLabels(), variant: "compact" }) : null
     )
   );
 }
 function SideChatView({ subject, chat, roster, actions }) {
-  const scroll = (0, import_react84.useRef)(null);
-  const [draft, setDraft] = (0, import_react84.useState)("");
-  const [fail2, setFail] = (0, import_react84.useState)(null);
+  const scroll = (0, import_react85.useRef)(null);
+  const [draft, setDraft] = (0, import_react85.useState)("");
+  const [fail2, setFail] = (0, import_react85.useState)(null);
   const entries2 = Array.isArray(chat?.entries) ? chat.entries : [];
   const busy = entries2.some((entry) => entry?.status === "answering");
   const last = entries2.at(-1);
-  (0, import_react84.useEffect)(() => {
+  (0, import_react85.useEffect)(() => {
     const node = scroll.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [chat?.id, entries2.length, last?.status]);
@@ -68282,19 +69045,19 @@ function SideChatView({ subject, chat, roster, actions }) {
       setFail(hostText(error?.message ?? ""));
     });
   };
-  return (0, import_react84.createElement)(
+  return (0, import_react85.createElement)(
     "div",
     { className: "bt-sidechat" },
-    (0, import_react84.createElement)("p", { className: "bt-side-note" }, t("Answered from progress so far; nothing was run")),
-    (0, import_react84.createElement)(
+    (0, import_react85.createElement)("p", { className: "bt-side-note" }, t("Answered from progress so far; nothing was run")),
+    (0, import_react85.createElement)(
       "div",
       { className: "bt-side-scroll", ref: scroll },
-      entries2.map((entry) => (0, import_react84.createElement)(SideEntry, { key: entry.id, chatId: chat.id, entry, actions }))
+      entries2.map((entry) => (0, import_react85.createElement)(SideEntry, { key: entry.id, chatId: chat.id, entry, actions }))
     ),
-    (0, import_react84.createElement)(
+    (0, import_react85.createElement)(
       "div",
       { className: "bt-side-form" },
-      (0, import_react84.createElement)("textarea", {
+      (0, import_react85.createElement)("textarea", {
         className: "bt-side-input",
         rows: 1,
         value: draft,
@@ -68312,14 +69075,14 @@ function SideChatView({ subject, chat, roster, actions }) {
         }
       }),
       // With Enter sending off this is the only way to ask; on, it sends the same.
-      (0, import_react84.createElement)("button", {
+      (0, import_react85.createElement)("button", {
         type: "button",
         className: "bt-side-send",
         "aria-label": t("Send message"),
         disabled: busy || draft.trim() === "" || typeof actions?.askSide !== "function",
         onClick: ask
-      }, (0, import_react84.createElement)(ArrowUpIcon)),
-      fail2 !== null ? (0, import_react84.createElement)("p", { className: "bt-side-fail" }, fail2) : null
+      }, (0, import_react85.createElement)(ArrowUpIcon)),
+      fail2 !== null ? (0, import_react85.createElement)("p", { className: "bt-side-fail" }, fail2) : null
     )
   );
 }
@@ -68398,517 +69161,6 @@ var SIDE_CSS = `
 .bt-pmenu-item:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
 .bt-pmenu-item svg{flex:none;width:15px;height:15px;color:var(--bt-ink-3)}
 .bt-pmenu-sep{height:.5px;flex:none;margin:4px 8px;background:var(--bt-line-2)}
-`;
-
-// src/client/runtime-pill.js
-var import_react85 = require("react");
-var import_react_dom15 = require("react-dom");
-var keepFocus = (event) => event.preventDefault();
-var TARGET_LABEL = {
-  local: () => t("Local · Mac"),
-  cloud: () => t("Cloud · AWS"),
-  sleeping: () => t("Cloud · Sleeping"),
-  offline: () => t("Cloud · Cached"),
-  toCloud: () => t("Handing off…"),
-  toLocal: () => t("Pulling to Local…"),
-  error: () => t("Cloud error")
-};
-function runtimeOf(roster, sessionId) {
-  const cloud = roster?.cloudRuntime;
-  const bot = sessionId ? roster?.byId?.[sessionId] : void 0;
-  const room2 = sessionId ? roster?.roomsById?.[sessionId] : void 0;
-  const targetId = bot?.id ?? room2?.id ?? sessionId;
-  const entry = cloud?.team ?? (targetId && cloud?.sessions?.[targetId]) ?? cloud?.sessions?.__team__ ?? null;
-  const location2 = entry?.location === "cloud" ? "cloud" : "local";
-  const phase = entry?.phase ?? "idle";
-  const queuedCount = Array.isArray(entry?.queuedMessages) ? entry.queuedMessages.length : 0;
-  let dotTone = "local";
-  let label = TARGET_LABEL.local();
-  let shortLabel = t("Local");
-  if (phase === "handing-off-to-cloud") {
-    dotTone = "cloud";
-    label = TARGET_LABEL.toCloud();
-    shortLabel = label;
-  } else if (phase === "pulling-to-local") {
-    dotTone = "local";
-    label = TARGET_LABEL.toLocal();
-    shortLabel = label;
-  } else if (phase === "error") {
-    dotTone = "error";
-    label = TARGET_LABEL.error();
-    shortLabel = label;
-  } else if (location2 === "cloud") {
-    if (phase === "cached-offline" || cloud?.controllerOnline === false) {
-      dotTone = "offline";
-      label = TARGET_LABEL.offline();
-      shortLabel = label;
-    } else if (phase === "sleeping") {
-      dotTone = "sleeping";
-      label = TARGET_LABEL.sleeping();
-      shortLabel = label;
-    } else {
-      dotTone = "cloud";
-      label = TARGET_LABEL.cloud();
-      shortLabel = label;
-    }
-  }
-  return {
-    targetId,
-    location: location2,
-    phase,
-    dotTone,
-    label,
-    shortLabel,
-    machineId: entry?.machineId ?? null,
-    machineName: entry?.machineName ?? null,
-    branch: entry?.branch ?? null,
-    scope: entry?.scope ?? "branch",
-    syncedAt: entry?.lastSyncedAt ?? cloud?.syncedAt ?? null,
-    queuedCount,
-    lastTransition: entry?.lastTransition ?? null,
-    dismissedTransitionId: entry?.dismissedTransitionId ?? null,
-    controllerOnline: Boolean(cloud?.controllerOnline),
-    configured: Boolean(cloud?.configured),
-    machines: Array.isArray(cloud?.machines) ? cloud.machines : [],
-    error: entry?.error ?? null
-  };
-}
-function formatSyncTime(iso) {
-  if (!iso) return "—";
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return "—";
-  const diff = Math.max(0, Math.floor((Date.now() - ms) / 1e3));
-  if (diff < 10) return t("Just now");
-  if (diff < 60) return `${diff}s`;
-  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-function HandoffPopover({ sessionId, runtime, anchorRect, upward, actions, onClose }) {
-  const popRef = (0, import_react85.useRef)(null);
-  const [targetSide, setTargetSide] = (0, import_react85.useState)(runtime.location);
-  const [preflight, setPreflight] = (0, import_react85.useState)(null);
-  const [scope, setScope] = (0, import_react85.useState)("auto");
-  const [pushWip, setPushWip] = (0, import_react85.useState)(true);
-  const [keepOfflineFork, setKeepOfflineFork] = (0, import_react85.useState)(false);
-  const [note, setNote] = (0, import_react85.useState)("");
-  const [busy, setBusy] = (0, import_react85.useState)(false);
-  const [localError, setLocalError] = (0, import_react85.useState)(null);
-  (0, import_react85.useEffect)(() => {
-    setTargetSide(runtime.location);
-    setLocalError(null);
-  }, [sessionId, runtime.location]);
-  (0, import_react85.useEffect)(() => {
-    let active = true;
-    if (typeof actions?.cloudPreflight !== "function") return void 0;
-    void actions.cloudPreflight(sessionId).then((info) => {
-      if (active && info) setPreflight(info);
-    }).catch(() => {
-    });
-    return () => {
-      active = false;
-    };
-  }, [sessionId]);
-  (0, import_react85.useEffect)(() => {
-    if (typeof window === "undefined") return void 0;
-    const onDown = (event) => {
-      if (!popRef.current?.contains(event.target)) onClose();
-    };
-    const onKey = (event) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("mousedown", onDown, true);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("mousedown", onDown, true);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [onClose]);
-  const controllerOnline = preflight?.controllerOnline ?? runtime.controllerOnline;
-  const switching = targetSide !== runtime.location;
-  const effectiveScope = scope === "auto" ? preflight?.defaultScope ?? "branch" : scope;
-  const hasDirty = preflight?.isGitRepo && (preflight?.dirtyCount ?? 0) > 0;
-  const needsWipDecision = targetSide === "cloud" && switching && effectiveScope === "branch" && hasDirty && !pushWip;
-  const needsOfflineConfirm = targetSide === "local" && switching && !controllerOnline && !keepOfflineFork;
-  const posStyle = (0, import_react85.useMemo)(() => {
-    if (!anchorRect || typeof window === "undefined") return {};
-    const left = Math.min(Math.max(12, anchorRect.left), Math.max(12, window.innerWidth - 332));
-    if (upward) return { left, bottom: Math.max(12, viewBottom() - anchorRect.top + 8) };
-    return { left, top: Math.round(anchorRect.bottom + 8) };
-  }, [anchorRect, upward]);
-  const refresh = async () => {
-    setBusy(true);
-    setLocalError(null);
-    try {
-      await actions?.cloudStatus?.();
-    } catch (e) {
-      setLocalError(e?.message ?? String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const confirmSwitch = async () => {
-    setBusy(true);
-    setLocalError(null);
-    try {
-      if (targetSide === "cloud") {
-        await actions?.handoffToCloud?.({ sessionId, scope: effectiveScope, pushWip, note });
-      } else {
-        await actions?.handoffToLocal?.({ sessionId, pullBranch: true, keepOfflineFork });
-      }
-      onClose();
-    } catch (error) {
-      setLocalError(error?.message ?? String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const stateText2 = controllerOnline ? t("Online") : t("Offline");
-  return (0, import_react85.createElement)(
-    "div",
-    {
-      ref: popRef,
-      className: upward ? "bt-rt-pop bt-rt-pop-up" : "bt-rt-pop",
-      role: "dialog",
-      "aria-label": t("Execution environment"),
-      style: posStyle
-    },
-    (0, import_react85.createElement)(
-      "div",
-      { className: "bt-rt-pop-head" },
-      (0, import_react85.createElement)("span", { className: "bt-rt-pop-title" }, t("Execution environment")),
-      (0, import_react85.createElement)("button", { type: "button", className: "bt-rt-refresh", disabled: busy, onClick: refresh }, t("Refresh"))
-    ),
-    (0, import_react85.createElement)(
-      "div",
-      { className: "bt-rt-seg", role: "radiogroup", "aria-label": t("Execution environment") },
-      (0, import_react85.createElement)("button", {
-        type: "button",
-        role: "radio",
-        "aria-checked": targetSide === "local",
-        className: "bt-rt-seg-btn",
-        "data-active": targetSide === "local" ? "" : void 0,
-        onClick: () => {
-          setTargetSide("local");
-          setLocalError(null);
-        }
-      }, (0, import_react85.createElement)(MonitorIcon), (0, import_react85.createElement)("span", null, t("Local (Mac)"))),
-      (0, import_react85.createElement)("button", {
-        type: "button",
-        role: "radio",
-        "aria-checked": targetSide === "cloud",
-        className: "bt-rt-seg-btn",
-        "data-active": targetSide === "cloud" ? "" : void 0,
-        onClick: () => {
-          setTargetSide("cloud");
-          setLocalError(null);
-        }
-      }, (0, import_react85.createElement)(CloudIcon), (0, import_react85.createElement)("span", null, t("Cloud (AWS)")))
-    ),
-    (0, import_react85.createElement)(
-      "dl",
-      { className: "bt-rt-meta" },
-      (0, import_react85.createElement)("div", { className: "bt-rt-meta-row" }, (0, import_react85.createElement)("dt", null, t("Machine")), (0, import_react85.createElement)("dd", null, runtime.machineName ?? (runtime.location === "local" ? t("Local (Mac)") : "ds-bot-dsh"))),
-      (0, import_react85.createElement)("div", { className: "bt-rt-meta-row" }, (0, import_react85.createElement)("dt", null, t("State")), (0, import_react85.createElement)("dd", null, `${runtime.label} · ${stateText2}`)),
-      (0, import_react85.createElement)("div", { className: "bt-rt-meta-row" }, (0, import_react85.createElement)("dt", null, t("Branch")), (0, import_react85.createElement)("dd", null, runtime.branch ?? preflight?.branch ?? "—")),
-      (0, import_react85.createElement)("div", { className: "bt-rt-meta-row" }, (0, import_react85.createElement)("dt", null, t("Last synced")), (0, import_react85.createElement)("dd", null, formatSyncTime(runtime.syncedAt)))
-    ),
-    switching && targetSide === "cloud" ? (0, import_react85.createElement)(
-      "div",
-      { className: "bt-rt-handoff" },
-      preflight?.isGitRepo ? (0, import_react85.createElement)(
-        "div",
-        { className: "bt-rt-scope" },
-        (0, import_react85.createElement)("button", {
-          type: "button",
-          className: "bt-rt-scope-btn",
-          "data-active": effectiveScope === "branch" ? "" : void 0,
-          onClick: () => setScope("branch")
-        }, t("Branch + summary")),
-        (0, import_react85.createElement)("button", {
-          type: "button",
-          className: "bt-rt-scope-btn",
-          "data-active": effectiveScope === "summary" ? "" : void 0,
-          onClick: () => setScope("summary")
-        }, t("Summary only"))
-      ) : null,
-      effectiveScope === "branch" && hasDirty ? (0, import_react85.createElement)(
-        "div",
-        { className: "bt-rt-warn" },
-        (0, import_react85.createElement)("p", null, t("Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.")),
-        (0, import_react85.createElement)(
-          "label",
-          { className: "bt-rt-check" },
-          (0, import_react85.createElement)("input", { type: "checkbox", checked: pushWip, onChange: (e) => setPushWip(e.target.checked) }),
-          (0, import_react85.createElement)("span", null, t("Push WIP branch & hand off"))
-        )
-      ) : null,
-      (0, import_react85.createElement)("input", {
-        type: "text",
-        className: "bt-rt-note",
-        value: note,
-        placeholder: t("Optional handoff note"),
-        onChange: (e) => setNote(e.target.value)
-      })
-    ) : null,
-    switching && targetSide === "local" && !controllerOnline ? (0, import_react85.createElement)(
-      "div",
-      { className: "bt-rt-warn" },
-      (0, import_react85.createElement)("p", null, t("Controller is offline. Pull from cache to continue locally as a fork.")),
-      (0, import_react85.createElement)(
-        "label",
-        { className: "bt-rt-check" },
-        (0, import_react85.createElement)("input", { type: "checkbox", checked: keepOfflineFork, onChange: (e) => setKeepOfflineFork(e.target.checked) }),
-        (0, import_react85.createElement)("span", null, t("Continue locally (offline fork)"))
-      )
-    ) : null,
-    localError || runtime.error ? (0, import_react85.createElement)("p", { className: "bt-rt-err", role: "alert" }, localError ?? runtime.error) : null,
-    switching ? (0, import_react85.createElement)(
-      "div",
-      { className: "bt-rt-foot" },
-      (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onClose }, t("Cancel")),
-      (0, import_react85.createElement)(
-        "button",
-        {
-          type: "button",
-          className: "bt-mini bt-rt-go",
-          disabled: busy || needsWipDecision || needsOfflineConfirm || targetSide === "cloud" && !controllerOnline,
-          onClick: confirmSwitch
-        },
-        targetSide === "cloud" ? (0, import_react85.createElement)(ArrowUpRightIcon) : (0, import_react85.createElement)(ArrowDownLeftIcon),
-        (0, import_react85.createElement)("span", null, targetSide === "cloud" ? t("Hand off to Cloud") : t("Pull to Local"))
-      )
-    ) : null
-  );
-}
-function RuntimeStatusPill({ sessionId, useRoster, actions }) {
-  const roster = useRoster((value) => value);
-  const [open, setOpen] = (0, import_react85.useState)(false);
-  const btnRef = (0, import_react85.useRef)(null);
-  const tick = useViewport();
-  const runtime = runtimeOf(roster, sessionId);
-  const rect = (0, import_react85.useMemo)(() => open && btnRef.current ? btnRef.current.getBoundingClientRect() : null, [open, tick]);
-  if (sessionId === void 0) return null;
-  return (0, import_react85.createElement)(
-    "div",
-    { className: "bt-rt-wrap" },
-    (0, import_react85.createElement)(
-      "button",
-      {
-        ref: btnRef,
-        type: "button",
-        className: "bt-pill bt-rt-pill",
-        "data-tone": runtime.dotTone,
-        "aria-expanded": open,
-        "aria-haspopup": "dialog",
-        "aria-label": runtime.label,
-        onClick: () => setOpen((v) => !v)
-      },
-      (0, import_react85.createElement)("span", { className: "bt-rt-dot", "data-tone": runtime.dotTone, "aria-hidden": true }),
-      (0, import_react85.createElement)("span", { className: "bt-rt-label" }, runtime.label),
-      (0, import_react85.createElement)("span", { className: "bt-rt-chev", "aria-hidden": true }, (0, import_react85.createElement)(ChevronDownIcon))
-    ),
-    open && typeof import_react_dom15.createPortal === "function" && typeof document !== "undefined" ? (0, import_react_dom15.createPortal)(
-      (0, import_react85.createElement)(HandoffPopover, { sessionId, runtime, anchorRect: rect, upward: false, actions, onClose: () => setOpen(false) }),
-      document.body
-    ) : null
-  );
-}
-function SidebarRuntimeSwitch({ sessionId = "__team__", useRoster, actions }) {
-  const roster = useRoster((value) => value);
-  const [open, setOpen] = (0, import_react85.useState)(false);
-  const btnRef = (0, import_react85.useRef)(null);
-  const tick = useViewport();
-  const runtime = runtimeOf(roster, sessionId);
-  const rect = (0, import_react85.useMemo)(() => open && btnRef.current ? btnRef.current.getBoundingClientRect() : null, [open, tick]);
-  const portal = open && typeof import_react_dom15.createPortal === "function" && typeof document !== "undefined";
-  return (0, import_react85.createElement)(
-    "div",
-    { className: "bt-rt-side-wrap" },
-    (0, import_react85.createElement)(
-      "button",
-      {
-        ref: btnRef,
-        type: "button",
-        className: "bt-rt-side",
-        "data-tone": runtime.dotTone,
-        "aria-expanded": open,
-        "aria-haspopup": "dialog",
-        "aria-label": runtime.label,
-        onClick: () => setOpen((v) => !v)
-      },
-      (0, import_react85.createElement)("span", { className: "bt-rt-dot", "data-tone": runtime.dotTone, "aria-hidden": true }),
-      (0, import_react85.createElement)("span", { className: "bt-rt-side-label" }, runtime.label),
-      runtime.location === "cloud" && runtime.machineName ? (0, import_react85.createElement)("span", { className: "bt-rt-side-machine" }, runtime.machineName) : null,
-      (0, import_react85.createElement)("span", { className: "bt-rt-chev", "aria-hidden": true }, (0, import_react85.createElement)(ChevronDownIcon))
-    ),
-    portal ? (0, import_react_dom15.createPortal)(
-      (0, import_react85.createElement)(HandoffPopover, { sessionId, runtime, anchorRect: rect, upward: false, actions, onClose: () => setOpen(false) }),
-      document.body
-    ) : null
-  );
-}
-function ComposerRuntimeChip({ sessionId, useRoster, actions }) {
-  const roster = useRoster((value) => value);
-  const [open, setOpen] = (0, import_react85.useState)(false);
-  const btnRef = (0, import_react85.useRef)(null);
-  const tick = useViewport();
-  const runtime = runtimeOf(roster, sessionId);
-  const rect = (0, import_react85.useMemo)(() => open && btnRef.current ? btnRef.current.getBoundingClientRect() : null, [open, tick]);
-  if (sessionId === void 0 || roster?.byId?.[sessionId] === void 0 && roster?.roomsById?.[sessionId] === void 0) {
-    return null;
-  }
-  return (0, import_react85.createElement)(
-    import_react85.Fragment,
-    null,
-    (0, import_react85.createElement)(
-      "button",
-      {
-        ref: btnRef,
-        type: "button",
-        className: "bt-rt-chip",
-        "data-tone": runtime.dotTone,
-        "aria-expanded": open,
-        "aria-haspopup": "dialog",
-        title: runtime.label,
-        onMouseDown: keepFocus,
-        onClick: () => setOpen((v) => !v)
-      },
-      (0, import_react85.createElement)("span", { className: "bt-rt-dot", "data-tone": runtime.dotTone, "aria-hidden": true }),
-      (0, import_react85.createElement)("span", { className: "bt-rt-chip-label" }, runtime.shortLabel),
-      (0, import_react85.createElement)("span", { className: "bt-rt-chev", "aria-hidden": true }, (0, import_react85.createElement)(ChevronDownIcon))
-    ),
-    open && typeof import_react_dom15.createPortal === "function" && typeof document !== "undefined" ? (0, import_react_dom15.createPortal)(
-      (0, import_react85.createElement)(HandoffPopover, { sessionId, runtime, anchorRect: rect, upward: true, actions, onClose: () => setOpen(false) }),
-      document.body
-    ) : null
-  );
-}
-function RuntimeBadge({ runtime }) {
-  if (!runtime) return null;
-  const active = runtime.location === "cloud" || runtime.phase === "handing-off-to-cloud" || runtime.phase === "pulling-to-local";
-  if (!active) return null;
-  return (0, import_react85.createElement)(
-    "span",
-    { className: "bt-rt-sbadge", "data-tone": runtime.dotTone, title: runtime.label, "aria-label": runtime.label },
-    (0, import_react85.createElement)(CloudIcon),
-    (0, import_react85.createElement)("span", { className: "bt-rt-dot", "data-tone": runtime.dotTone, "aria-hidden": true })
-  );
-}
-function CloudHandoffDock({ sessionId, useRoster, actions }) {
-  const roster = useRoster((value) => value);
-  const runtime = runtimeOf(roster, sessionId);
-  if (sessionId === void 0) return null;
-  const tr2 = runtime.lastTransition;
-  const showTransition = Boolean(tr2 && tr2.id !== runtime.dismissedTransitionId);
-  const showOffline = runtime.location === "cloud" && runtime.phase === "cached-offline";
-  if (!showTransition && !showOffline) return null;
-  return (0, import_react85.createElement)(
-    "div",
-    { className: "bt-rt-dock" },
-    showTransition ? (0, import_react85.createElement)(
-      "section",
-      { className: "bt-q bt-handoff bt-rt-card", role: "status" },
-      (0, import_react85.createElement)(
-        "div",
-        { className: "bt-rt-card-row" },
-        (0, import_react85.createElement)("span", { className: "bt-rt-card-ico", "aria-hidden": true }, tr2.direction === "to-cloud" ? (0, import_react85.createElement)(ArrowUpRightIcon) : (0, import_react85.createElement)(ArrowDownLeftIcon)),
-        (0, import_react85.createElement)(
-          "div",
-          { className: "bt-rt-card-body" },
-          (0, import_react85.createElement)("div", { className: "bt-rt-card-title" }, tr2.direction === "to-cloud" ? t("Handed off to Cloud") : t("Returned to Local")),
-          (0, import_react85.createElement)("div", { className: "bt-rt-card-sub" }, [tr2.machineName, tr2.branch, tr2.summary].filter(Boolean).join(" · "))
-        ),
-        (0, import_react85.createElement)("button", {
-          type: "button",
-          className: "bt-icon-btn bt-rt-close",
-          "aria-label": t("Dismiss"),
-          title: t("Dismiss"),
-          onClick: () => actions?.dismissCloudHandoff?.(sessionId)
-        }, (0, import_react85.createElement)(CloseIcon))
-      )
-    ) : null,
-    showOffline ? (0, import_react85.createElement)(
-      "div",
-      { className: "bt-rt-offline", role: "status" },
-      (0, import_react85.createElement)("span", { className: "bt-rt-dot", "data-tone": "offline", "aria-hidden": true }),
-      (0, import_react85.createElement)(
-        "span",
-        { className: "bt-rt-offline-text" },
-        `${t("Offline cache")} · ${t("Last synced")}: ${formatSyncTime(runtime.syncedAt)}${runtime.queuedCount > 0 ? ` · ${t("Queued messages")}: ${runtime.queuedCount}` : ""}`
-      ),
-      (0, import_react85.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        onClick: () => actions?.handoffToLocal?.({ sessionId, keepOfflineFork: true })
-      }, t("Pull to Local"))
-    ) : null
-  );
-}
-var RUNTIME_CSS = `
-.bt-rt-wrap{pointer-events:auto;position:relative;display:inline-flex;align-items:center;margin-left:6px}
-.bt-rt-side-wrap{padding:2px 8px 6px}
-.bt-rt-side{width:100%;display:flex;align-items:center;gap:7px;height:30px;padding:0 10px;border-radius:10px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink);font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
-.bt-rt-side:hover{background:var(--bt-hover)}
-.bt-rt-side[data-tone=cloud]{border-color:color-mix(in srgb,var(--bt-accent) 36%,transparent);background:color-mix(in srgb,var(--bt-accent) 10%,transparent)}
-.bt-rt-side-label{white-space:nowrap;font-weight:500}
-.bt-rt-side-machine{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--bt-ink-2)}
-.bt-rt-pill{height:34px;padding:4px 10px;gap:6px;font-size:12.5px;line-height:18px;max-width:none;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
-.bt-rt-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--bt-green)}
-.bt-rt-dot[data-tone=cloud]{background:var(--bt-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--bt-accent) 20%,transparent)}
-.bt-rt-dot[data-tone=sleeping]{background:var(--bt-star)}
-.bt-rt-dot[data-tone=offline]{background:var(--bt-ink-3)}
-.bt-rt-dot[data-tone=error]{background:var(--bt-danger)}
-.bt-rt-label{white-space:nowrap;font-weight:500}
-.bt-rt-chev{display:inline-flex;color:var(--bt-ink-2);width:12px;height:12px;align-items:center;justify-content:center}
-.bt-rt-chev svg{width:12px;height:12px}
-.bt-rt-chip{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:999px;border:.5px solid var(--bt-line);background:var(--bt-tag-bg);color:var(--bt-ink-2);font-family:inherit;font-size:12px;line-height:16px;font-weight:500;cursor:pointer;margin-left:4px;transition:background-color .12s ease}
-.bt-rt-chip:hover{background:var(--bt-hover);color:var(--bt-ink)}
-.bt-rt-chip[data-tone=cloud]{border-color:color-mix(in srgb,var(--bt-accent) 36%,transparent);background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-ink)}
-.bt-rt-chip-label{white-space:nowrap}
-.bt-rt-sbadge{display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 12%,transparent);color:var(--bt-accent);flex:none}
-.bt-rt-sbadge svg{width:11px;height:11px}
-.bt-rt-sbadge .bt-rt-dot{width:5px;height:5px;box-shadow:none}
-.bt-rt-sbadge[data-tone=offline]{background:var(--bt-tag-bg);color:var(--bt-ink-2)}
-.bt-rt-pop{position:fixed;z-index:60;width:320px;padding:12px;border-radius:16px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-dialog-shadow);color:var(--bt-ink);font-family:var(--bt-font);box-sizing:border-box}
-.bt-rt-pop-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
-.bt-rt-pop-title{font-size:12px;font-weight:600;color:var(--bt-ink-2)}
-.bt-rt-refresh{border:0;background:transparent;color:var(--bt-accent);font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;padding:2px 6px;border-radius:6px}
-.bt-rt-refresh:hover{background:var(--bt-accent-soft)}
-.bt-rt-seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:10px;background:var(--bt-tag-bg);border:.5px solid var(--bt-line);margin-bottom:10px}
-.bt-rt-seg-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:var(--bt-ink-2);font-family:inherit;font-size:12.5px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease}
-.bt-rt-seg-btn svg{width:14px;height:14px}
-.bt-rt-seg-btn[data-active]{background:var(--bt-card);color:var(--bt-ink);box-shadow:var(--bt-card-shadow)}
-.bt-rt-meta{margin:0;display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:10px;background:var(--bt-card);border:.5px solid var(--bt-line)}
-.bt-rt-meta-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;line-height:17px}
-.bt-rt-meta-row dt{color:var(--bt-ink-2);margin:0}
-.bt-rt-meta-row dd{color:var(--bt-ink);margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;font-weight:500}
-.bt-rt-handoff{display:flex;flex-direction:column;gap:8px;margin-top:8px}
-.bt-rt-scope{display:grid;grid-template-columns:1fr 1fr;gap:4px}
-.bt-rt-scope-btn{height:28px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-card);color:var(--bt-ink-2);font-family:inherit;font-size:12px;cursor:pointer}
-.bt-rt-scope-btn[data-active]{border-color:var(--bt-accent);background:var(--bt-accent-soft);color:var(--bt-ink);font-weight:500}
-.bt-rt-warn{margin-top:4px;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--bt-star) 12%,transparent);border:.5px solid color-mix(in srgb,var(--bt-star) 35%,transparent);font-size:12px;line-height:17px;color:var(--bt-ink)}
-.bt-rt-warn p{margin:0 0 6px}
-.bt-rt-check{display:flex;align-items:center;gap:6px;font-weight:500;cursor:pointer}
-.bt-rt-note{width:100%;box-sizing:border-box;height:30px;padding:0 9px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-ink);font-family:inherit;font-size:12px}
-.bt-rt-err{margin:6px 0 0;padding:6px 8px;border-radius:8px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:16px}
-.bt-rt-foot{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:10px}
-.bt-rt-go{display:inline-flex;align-items:center;gap:4px}
-.bt-rt-go svg{width:13px;height:13px}
-.bt-rt-dock{display:flex;flex-direction:column;gap:6px;margin:0 0 6px}
-.bt-rt-card{padding:8px 10px;border-radius:12px;border:.5px solid var(--bt-line);background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
-.bt-rt-card-row{display:flex;align-items:center;gap:8px}
-.bt-rt-card-ico{display:inline-flex;width:18px;height:18px;align-items:center;justify-content:center;border-radius:6px;background:var(--bt-accent-soft);color:var(--bt-accent);flex:none}
-.bt-rt-card-ico svg{width:13px;height:13px}
-.bt-rt-card-body{min-width:0;flex:1 1 auto}
-.bt-rt-card-title{font-size:12.5px;font-weight:600;line-height:17px;color:var(--bt-ink)}
-.bt-rt-card-sub{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bt-rt-offline{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:12px;border:.5px solid var(--bt-line);background:var(--bt-card);font-size:12px;line-height:17px;color:var(--bt-ink-2)}
-.bt-rt-offline-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media (prefers-reduced-motion:reduce){.bt-rt-pill,.bt-rt-chip,.bt-rt-seg-btn{transition:none!important}}
-body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-rt-pop{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 `;
 
 // src/client/swarm-model.js
@@ -77638,6 +77890,7 @@ function apply(ctx) {
     if (value.releaseNotes !== void 0 && JSON.stringify(value.releaseNotes) !== JSON.stringify(current2.releaseNotes ?? null)) live2.releaseNotes = value.releaseNotes;
     if (value.cloudRuntime !== void 0 && JSON.stringify(value.cloudRuntime) !== JSON.stringify(current2.cloudRuntime ?? null)) live2.cloudRuntime = value.cloudRuntime;
     if (value.readOnly !== void 0 && (value.readOnly ?? null) !== (current2.readOnly ?? null)) live2.readOnly = value.readOnly;
+    if (value.cloudRuntime !== void 0 && JSON.stringify(value.cloudRuntime) !== JSON.stringify(current2.cloudRuntime ?? null)) live2.cloudRuntime = value.cloudRuntime;
     if (value.unchanged || !avatarIncomplete && value.revision === current2.revision && value.modelsKey === current2.modelsKey) {
       if (Object.keys(live2).length > 0 && current2.ready) roster.set({ ...current2, ...live2 });
       return value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
@@ -78591,6 +78844,7 @@ function apply(ctx) {
   }
   const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld } });
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === "function";
+  ctx.effect(() => installComposerGuards(), "ds-bot: composer stability guards");
   ctx.effect(() => installCommandActions(ctx, { roster, actions }), "ds-bot: bot command actions");
   ctx.inject(["shortcuts"], (scope) => {
     scope.effect(() => registerPluginShortcuts(scope.shortcuts, {

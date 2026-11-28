@@ -802,6 +802,9 @@ export const JA = {
   "What this Bot is responsible for…": "この Bot の担当・役割…",
   "Pick the model this Bot runs on.": "この Bot が使用するモデルを選択します。",
   "This model is not available now. Pick another one.": "このモデルは現在利用できません。別のモデルを選択してください。",
+  "Executor model": "実行モデル",
+  "Optional fast model for tool steps after planning (1+1 mode).": "計画後のツール実行ステップに使う高速モデル（1+1 モード・任意）。",
+  "Same as model": "メインモデルと同じ",
   "Every message of this Bot runs on it.": "この Bot のすべてのメッセージでこのモデルが使用されます。",
   "Applies from the next message.": "次のメッセージから適用されます。",
   "Profile": "プロフィール",
@@ -2944,7 +2947,9 @@ export const JA = {
   "This swarm is gone.": "このスウォームは終了しました。",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "WIP ブランチをプッシュするか「要約のみ」を選ばない限り、未コミットの変更はそのまま残ります。",
   "{working} working · {waiting} waiting · {quota} quota": "{working} 作業中 · {waiting} 待機中 · {quota} クォータ制限",
-}
+  "Incognito": "シークレット",
+  "On": "オン",
+  "Silent": "サイレント",}
 
 export const HOST_ERRORS_JA = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "これらの外観設定はこのコンピューターでのみ変更できます: $1"],

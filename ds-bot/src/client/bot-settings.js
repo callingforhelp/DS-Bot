@@ -5,6 +5,7 @@ import { isMainOf } from './sources.js'
 import { PencilIcon, ChevronRightIcon } from './icons.js'
 import { lookOf, BotMark } from './mark.js'
 import { ModelMenu, modelOf } from './model-menu.js'
+import { modelsFor } from './agent-routes.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { presetHint, presetUpdate } from './agent-preset.js'
 import { RunModeCard } from './agent-cards.js'
@@ -94,6 +95,12 @@ export function SwitchRow({ label, hint, on, disabled, onChange }) {
   return h('div', { className: 'bt-set-row bt-bs-row' },
     h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, label), hint ? h('span', { className: 'bt-set-hint' }, hint) : null),
     h(Switch, { on, label, disabled, onChange }))
+}
+
+function executorLabel(entry) {
+  const provider = entry.providerName ?? entry.provider
+  const name = entry.name ?? entry.id
+  return provider && name ? `${provider} / ${name}` : entry.ref
 }
 
 function modelHint(bot, roster) {
@@ -246,6 +253,17 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
   const modelNote = modelHint(bot, roster)
   // DSH settings can change the model list at any time; the hint should match it.
   useEffect(() => { void actions.refreshModels?.() }, [bot.id])
+  const executorModels = modelsFor(roster.models).filter(entry => !entry.needsKey)
+  const savedExecutor = typeof bot.executorModel === 'string' && bot.executorModel !== '' && bot.executorModel !== 'auto'
+    ? bot.executorModel
+    : undefined
+  const unavailableExecutor = savedExecutor !== undefined && !executorModels.some(entry => entry.ref === savedExecutor)
+  const unavailableExecutorEntry = unavailableExecutor
+    ? (roster.models ?? []).find(entry => entry.ref === savedExecutor)
+    : undefined
+  const executorHint = unavailableExecutor && (roster.models ?? []).length > 0
+    ? t('This model is not available now. Pick another one.')
+    : t('Optional fast model for tool steps after planning (1+1 mode).')
   return h('div', { className: 'bt-bs' },
     h('div', { className: 'bt-bs-hero' },
       h('div', { className: 'bt-avatar-anchor' },
@@ -262,7 +280,20 @@ export function BotSettingsForm({ bot, roster, actions, run }) {
     h(RunModeCard, { bot, roster, actions, run, Card },
       h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Model')), modelNote ? h('span', { className: 'bt-set-hint' }, modelNote) : null),
-        h(ModelMenu, { bot, roster, actions, run }))),
+        h(ModelMenu, { bot, roster, actions, run })),
+      !bot.engine ? h(Row, { label: t('Executor model'), hint: executorHint },
+        h('select', {
+          className: 'bt-bs-input',
+          'aria-label': t('Executor model'),
+          value: bot.executorModel === undefined ? 'auto' : (bot.executorModel ?? ''),
+          onChange: event => save({ executorModel: event.target.value || null }),
+        },
+        h('option', { value: 'auto' }, t('Default')),
+        h('option', { value: '' }, t('Same as model')),
+        unavailableExecutor
+          ? h('option', { value: savedExecutor, disabled: true }, t('{model} (not available)', { model: unavailableExecutorEntry ? executorLabel(unavailableExecutorEntry) : savedExecutor }))
+          : null,
+        executorModels.map(entry => h('option', { key: entry.ref, value: entry.ref }, executorLabel(entry))))) : null),
     !bot.engine ? h(Card, { title: t('Agent preset') },
       h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Agent preset')), h('span', { className: 'bt-set-hint' }, presetHint(bot, presets, presetError))),

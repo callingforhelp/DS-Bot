@@ -16,6 +16,7 @@ import { installFrameWatch } from './frame-watch.js'
 import { HeaderPill } from './header.js'
 import { watchAgentTerminals } from './agent-terminals.js'
 import { ComposerPlus, ComposerVoice, DraftKeeper, menuIcons } from './composer.js'
+import { ComposerRuntimeChip, CloudHandoffDock, RUNTIME_CSS } from './runtime-pill.js'
 import { CHATS_SOURCE, atSources } from './at-menu.js'
 import { BtwDock, BtwTurnTail } from './btw.js'
 import { SIDE_CSS, sideSource } from './side-chat.js'
@@ -25,7 +26,6 @@ import { QuestionCard, QuestionDock } from './questions.js'
 import { AnsweredReply, WidgetDock, WIDGET_CSS } from './widget-cell.js'
 import { CHANGES_CSS } from './changes-card.js'
 import { HandoffDock, HANDOFF_CSS } from './handoff-card.js'
-import { ComposerRuntimeChip, CloudHandoffDock, RUNTIME_CSS } from './runtime-pill.js'
 import { SWARM_CSS } from './swarm-panel.js'
 import { WorkPauseDock } from './work-pause-card.js'
 import { AppAccessDock, ComputerHandoffDock, ComputerIndicator, COMPUTER_CSS } from './computer.js'
@@ -62,6 +62,7 @@ import { installLocale, language, t } from './i18n.js'
 import { noteClientError, quietly } from './diagnostics.js'
 import { steerQueued } from './enter-steer.js'
 import { installCommandActions } from './command-actions.js'
+import { installComposerGuards } from './composer-guards.js'
 import { RIGHTBAR_ATTRIBUTES, columnOpened, createSwitchWindow, drawerOpened, rightColumnOpen } from './right-panel.js'
 import { ErrorToast, FEEDBACK_CSS } from './feedback.js'
 import { PRIVACY_CSS } from './privacy-page.js'
@@ -289,6 +290,7 @@ export function apply(ctx) {
     // The read-only notice goes once this host takes the team over from a dsh that
     // closed, without a reload: the window holds the answer's live fields until then.
     if (value.readOnly !== undefined && (value.readOnly ?? null) !== (current.readOnly ?? null)) live.readOnly = value.readOnly
+    if (value.cloudRuntime !== undefined && JSON.stringify(value.cloudRuntime) !== JSON.stringify(current.cloudRuntime ?? null)) live.cloudRuntime = value.cloudRuntime
     if (value.unchanged || (!avatarIncomplete && value.revision === current.revision && value.modelsKey === current.modelsKey)) {
       if (Object.keys(live).length > 0 && current.ready) roster.set({ ...current, ...live })
       return value.liveKey !== undefined && value.liveKey !== prevLiveKey
@@ -1239,6 +1241,7 @@ export function apply(ctx) {
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === 'function'
   // DS Bot's own rows in the `/` menu of a Bot chat and a group chat (the DSH rows stay;
   // the host module stops their execution there).
+  ctx.effect(() => installComposerGuards(), 'ds-bot: composer stability guards')
   ctx.effect(() => installCommandActions(ctx, { roster, actions }), 'ds-bot: bot command actions')
   // Register core DS Bot commands into DSH's shortcut catalog (plugin mode).
   ctx.inject(['shortcuts'], (scope) => {

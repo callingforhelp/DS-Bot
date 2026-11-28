@@ -1143,6 +1143,7 @@ export function install(rt) {
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
+    const reroutedRefusal = event.type === 'turn/end' ? rt.takeReroutedRefusal?.(id) : undefined
     const switchedEnd = event.type === 'turn/end' && live.get(id)?.switched === true && rt.pastOwners?.has(id)
     // A DSH Agent's plain Session is only watched for its running turn, for the phone's Stop.
     if (rt.agentOf?.(id) !== undefined && !rt.isBotSession(id)) {
@@ -1661,12 +1662,14 @@ export function install(rt) {
           ? { ...rawFailure, code: 'CONTEXT_WINDOW_EXCEEDED' }
           : rawFailure
         if (failure !== undefined) noteTurnFailure(id, failure)
-        // A route that is not a model endpoint refuses every generation; the failed
-        // Session's own request names it, so it is refused everywhere from now on.
+        // A route that is not a model endpoint refuses every generation. A rerouted
+        // step does not change the Session's selection, so it needs no re-selection.
         if (failure?.code === 'HOSTED_ENGINE_ROUTE') {
           const config = session.requestHeader?.()?.config
-          const ref = config?.provider && config?.model ? `${config.provider}/${config.model}` : undefined
-          if (ref !== undefined) void rt.routeRefused(ref, rt.botOf(rt.selfOf(id))).catch(error => rt.warn('ds-bot: %s still failing: %s', ref, error))
+          const headerRef = config?.provider && config?.model ? `${config.provider}/${config.model}` : undefined
+          const ref = reroutedRefusal ?? headerRef
+          const bot = reroutedRefusal === undefined ? rt.botOf(rt.selfOf(id)) : undefined
+          if (ref !== undefined) void rt.routeRefused(ref, bot).catch(error => rt.warn('ds-bot: %s still failing: %s', ref, error))
         }
         // A turn refused before its request left because the Session's selection names
         // a provider with no adapter, or a model DSH no longer serves, applies the Bot's

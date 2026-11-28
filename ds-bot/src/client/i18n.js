@@ -703,6 +703,9 @@ const ZH = {
   'What this Bot is responsible for…': '这个 Bot 负责什么…',
   'Pick the model this Bot runs on.': '选择这个 Bot 使用的模型。',
   'This model is not available now. Pick another one.': '这个模型现在不可用，请换一个。',
+  'Executor model': '执行模型',
+  'Optional fast model for tool steps after planning (1+1 mode).': '可选的快速模型，用于规划后的工具执行步骤（1+1 模式）。',
+  'Same as model': '与主模型相同',
   'Every message of this Bot runs on it.': '这个 Bot 的每条消息都用它。',
   'Applies from the next message.': '从下一条消息开始生效。',
   // Agent preset: the harness preset a Bot's own sessions run on.
@@ -3105,7 +3108,9 @@ const HOST_ZH = {
   "This swarm is gone.": "该蜂群已结束。",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "未提交的本地更改将保持原样，除非推送 WIP 分支或选择仅带摘要交接。",
   "{working} working · {waiting} waiting · {quota} quota": "{working} 工作中 · {waiting} 等待中 · {quota} 配额受限",
-}
+  "Incognito": "无痕",
+  "On": "开启",
+  "Silent": "静默",}
 Object.assign(ZH, HOST_ZH)
 
 const ZH_TW = convertDict(ZH)

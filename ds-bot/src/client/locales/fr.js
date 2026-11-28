@@ -802,6 +802,9 @@ export const FR = {
   "What this Bot is responsible for…": "Ce dont ce Bot est responsable…",
   "Pick the model this Bot runs on.": "Choisissez le modèle utilisé par ce Bot.",
   "This model is not available now. Pick another one.": "Ce modèle n’est pas disponible actuellement. Choisissez-en un autre.",
+  "Executor model": "Modèle exécuteur",
+  "Optional fast model for tool steps after planning (1+1 mode).": "Modèle rapide facultatif pour les étapes d’outils après la planification (mode 1+1).",
+  "Same as model": "Identique au modèle principal",
   "Every message of this Bot runs on it.": "Chaque message de ce Bot utilise ce modèle.",
   "Applies from the next message.": "S’applique dès le prochain message.",
   "Profile": "Profil",
@@ -2944,7 +2947,9 @@ export const FR = {
   "This swarm is gone.": "Cet essaim a disparu.",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "Les modifications locales non validées resteront intactes sauf si vous poussez une branche WIP ou choisissez le résumé seul.",
   "{working} working · {waiting} waiting · {quota} quota": "{working} actifs · {waiting} en attente · {quota} quota",
-}
+  "Incognito": "Navigation privée",
+  "On": "Activé",
+  "Silent": "Silencieux",}
 
 export const HOST_ERRORS_FR = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Ces réglages d’apparence ne peuvent être modifiés que sur cet ordinateur : $1"],

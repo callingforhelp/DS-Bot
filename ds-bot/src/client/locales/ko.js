@@ -819,6 +819,9 @@ export const KO = {
   'What this Bot is responsible for…': '이 Bot이 담당하는 역할…',
   'Pick the model this Bot runs on.': '이 Bot이 사용할 모델을 선택하세요.',
   'This model is not available now. Pick another one.': '이 모델은 현재 사용할 수 없습니다. 다른 모델을 선택하세요.',
+  'Executor model': '실행 모델',
+  'Optional fast model for tool steps after planning (1+1 mode).': '계획 후 도구 실행 단계에 사용할 빠른 모델(1+1 모드, 선택 사항)입니다.',
+  'Same as model': '기본 모델과 동일',
   'Every message of this Bot runs on it.': '이 Bot의 모든 메시지에 이 모델이 사용됩니다.',
   'Applies from the next message.': '다음 메시지부터 적용됩니다.',
   Profile: '프로필',
@@ -2979,7 +2982,9 @@ export const KO = {
   "This swarm is gone.": "이 스웜은 종료되었습니다.",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "WIP 브랜치를 푸시하거나 요약만 선택하지 않으면 커밋되지 않은 로컬 변경 사항은 그대로 유지됩니다.",
   "{working} working · {waiting} waiting · {quota} quota": "{working} 작업 중 · {waiting} 대기 중 · {quota} 할당량 제한",
-}
+  "Incognito": "시크릿",
+  "On": "켜기",
+  "Silent": "무음",}
 
 export const HOST_ERRORS_KO = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],

@@ -819,6 +819,9 @@ export const ES = {
   'What this Bot is responsible for…': 'De qué se encarga este Bot…',
   'Pick the model this Bot runs on.': 'Elige el modelo con el que funciona este Bot.',
   'This model is not available now. Pick another one.': 'Este modelo no está disponible ahora. Elige otro.',
+  'Executor model': 'Modelo ejecutor',
+  'Optional fast model for tool steps after planning (1+1 mode).': 'Modelo rápido opcional para los pasos de herramientas tras la planificación (modo 1+1).',
+  'Same as model': 'Igual que el modelo principal',
   'Every message of this Bot runs on it.': 'Cada mensaje de este Bot se ejecuta con él.',
   'Applies from the next message.': 'Se aplica a partir del siguiente mensaje.',
   Profile: 'Perfil',
@@ -2979,7 +2982,9 @@ export const ES = {
   "This swarm is gone.": "Este enjambre ya no existe.",
   "Uncommitted local changes will stay untouched unless you push a WIP branch or choose summary only.": "Los cambios locales sin confirmar no se tocarán salvo que envíes una rama WIP o elijas solo resumen.",
   "{working} working · {waiting} waiting · {quota} quota": "{working} trabajando · {waiting} en espera · {quota} cuota",
-}
+  "Incognito": "Incógnito",
+  "On": "Activado",
+  "Silent": "Silencioso",}
 
 export const HOST_ERRORS_ES = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Estos ajustes de apariencia solo se pueden cambiar en este ordenador: $1"],

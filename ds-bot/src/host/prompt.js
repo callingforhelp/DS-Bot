@@ -47,6 +47,13 @@ const MAIN_RULES = [
   '- When the user asks to build, install, or attach a plugin, MCP server, reusable skill, capability pack, or extension for DS Bot, load the ds-bot-plugin-dev skill before acting.',
 ].join('\n')
 
+const ORCHESTRATOR_BRIDGE_RULES = [
+  '## Antigravity Orchestrator Bridge Rule',
+  '- When running on an Antigravity Orchestrator model (gemini-pro-orchestrator-g1-pro or gemini-pro-orchestrator-neon) through Liftgate, native exit_plan_mode IS allowed.',
+  '- While Plan mode is on, do NOT debate <api_gateway_bridge_rules> vs exit_plan_mode: whenever client tools are needed, call your native exit_plan_mode tool immediately with a concise plan so the execution model (gemini-flash-worker-agy) emits the required <agy_tool_call_...> XML blocks.',
+].join('\n')
+const isOrchestratorModel = ref => typeof ref === 'string' && /(?:^|\/)(?:gemini-pro-orchestrator-|gemini-4-argon(?:-[^/]+)?$)/.test(ref)
+
 export function install(rt) {
   const { ctx } = rt
 
@@ -70,6 +77,7 @@ export function install(rt) {
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
+        ...(isOrchestratorModel(bot.appliedModel ?? bot.model) ? ['', ORCHESTRATOR_BRIDGE_RULES] : []),
         ...(main ? ['', MAIN_RULES] : []),
       ].join('\n')
     }

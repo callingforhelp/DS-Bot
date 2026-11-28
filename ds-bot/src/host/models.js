@@ -15,6 +15,97 @@ const ADAPTERS_SYNC_MS = 100
 const ACCOUNT_RECORD = 'deepseek-account-platform/default'
 const TRANSIENT_LLM_CODES = new Set(['TRANSPORT', 'TIMEOUT', 'MALFORMED_RESPONSE'])
 const MALFORMED_RETRIES = 2
+const ORCHESTRATOR_MODEL = /^([^/]+)\/gemini-pro-orchestrator-/
+const ARGON_MODEL = /^([^/]+)\/(?:gemini-pro-orchestrator-(?:g1-pro|argon)|gemini-4-argon(?:-[^/]+)?)$/
+const NEON_ORCHESTRATOR_ID = 'gemini-pro-orchestrator-neon'
+// Planner and Coder fail over between these two routes, from whatever model the Bot is on.
+const QUOTA_FAILOVER_ROUTES = ['studio-pool/gemini-4-neon', 'liftgate/gemini-pro-orchestrator-neon']
+const QUOTA_FAILOVER_BOTS = new Set(['planner', 'coder'])
+const QUOTA_CODES = new Set(['QUOTA', 'ACCOUNT_QUOTA', 'RATE_LIMIT', '429'])
+const NON_QUOTA_CODES = new Set(['AUTH', 'INVALID_CREDENTIAL', 'MISSING_CREDENTIAL', 'INVALID_REQUEST', 'CONTENT_POLICY', 'ABORTED', 'SERVER', 'TRANSPORT', 'TIMEOUT', 'MALFORMED_RESPONSE', 'EMPTY_RESPONSE'])
+const QUOTA_PHRASE = /insufficient_quota|usage limit|resource_exhausted|too many requests|rate.?limit|\b429\b/i
+const QUOTA_WORD = /\bquota\b/i
+const EXECUTION_TOOLS = new Set(['apply_patch', 'edit', 'write', 'bash', 'pwsh', 'terminal_open', 'terminal_send'])
+const CONTEXT_FORMS = new Set(['instructions', 'catalog', 'snapshot', 'notice'])
+const CLOCK_KINDS = new Set(['ds-bot-time-context', 'time-context', 'runtime-context'])
+
+function isExecutionCall(block) {
+  if (EXECUTION_TOOLS.has(block.name)) return true
+  if (block.name !== 'str_replace_editor') return false
+  try { return JSON.parse(block.arguments)?.command !== 'view' } catch { return true }
+}
+
+function taskStart(messages) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message?.role !== 'user') continue
+    if (!CONTEXT_FORMS.has(message.source?.form) && !CLOCK_KINDS.has(message.source?.kind)) return index
+    const before = messages.findLast((previous, at) => at < index && (previous?.role === 'assistant' || previous?.role === 'tool'))
+    if (before?.role !== 'tool') return index
+  }
+  return -1
+}
+
+function argonFallbackRef(ref, entries) {
+  const match = ARGON_MODEL.exec(ref ?? '')
+  if (!match) return undefined
+  const neonRef = `${match[1]}/${NEON_ORCHESTRATOR_ID}`
+  return entries.some(entry => entry.ref === neonRef) ? neonRef : undefined
+}
+
+// A failure that says the account's quota or rate limit is used up, not one that says
+// the request itself was wrong: only the first can be answered by another account's route.
+export function quotaExhausted(error) {
+  if (error === undefined || error === null) return false
+  const failure = error.failure ?? error
+  const code = String(failure.code ?? '').toUpperCase()
+  if (QUOTA_CODES.has(code)) return true
+  const status = Number(failure.status)
+  if (status === 429 || status === 402) return true
+  if (NON_QUOTA_CODES.has(code)) return false
+  const message = String(failure.message ?? error.message ?? error)
+  if (QUOTA_PHRASE.test(message)) return true
+  if (status >= 400 && status < 500) return false
+  return QUOTA_WORD.test(message)
+}
+
+// Pure per-step 1+1 decision from the turn's messages since the last user message.
+export function stepRouteDecision(messages = [], { reviewCadence = 12 } = {}) {
+  const tail = messages.slice(taskStart(messages) + 1)
+  const batches = []
+  const calls = new Map()
+  for (const message of tail) {
+    if (message?.role === 'assistant') {
+      for (const block of message.content ?? []) {
+        if (block.type === 'tool-call') calls.set(block.id, isExecutionCall(block))
+      }
+      if (batches.length > 0) batches.at(-1).open = false
+    }
+    if (message?.role !== 'tool') continue
+    if (!batches.at(-1)?.open) batches.push({ open: true, hasError: false, execution: false })
+    const batch = batches.at(-1)
+    batch.hasError ||= Boolean(message.isError)
+    batch.execution ||= calls.get(message.toolCallId) === true
+  }
+  if (batches.length === 0) return { role: 'planner', reason: 'initial-plan', step: 0, consecutiveErrors: 0 }
+  let sincePlan = 0
+  let consecutiveErrors = 0
+  for (let index = 0; index < batches.length; index += 1) {
+    const batch = batches[index]
+    if (batch.execution) sincePlan += 1
+    consecutiveErrors = batch.hasError ? consecutiveErrors + 1 : 0
+    const errorReview = consecutiveErrors >= 2
+    const cadenceReview = reviewCadence > 0 && sincePlan >= reviewCadence
+    if (index === batches.length - 1) {
+      if (errorReview || cadenceReview) return { role: 'planner', reason: errorReview ? 'error-review' : 'cadence-review', step: batches.length, consecutiveErrors }
+      return batch.execution
+        ? { role: 'executor', reason: 'continuation', step: batches.length, consecutiveErrors }
+        : { role: 'planner', reason: 'inspection', step: batches.length, consecutiveErrors }
+    }
+    if (!batch.execution || errorReview || cadenceReview) sincePlan = 0
+    if (errorReview || cadenceReview) consecutiveErrors = 0
+  }
+}
 // pi-ai's Google adapters end a Gemini stream that stops on a malformed tool call or response
 // with exactly one of these errors, which dsh-llm-pi-ai classifies as PI_AI_ERROR. It is the
 // same transient failure.
@@ -405,16 +496,36 @@ export function install(rt) {
     if (isLocal(bot.model)) return bot.model
     const entries = await catalog()
     if (entries.some(entry => entry.ref === bot.model)) return bot.model
+    const neon = argonFallbackRef(bot.model, usableOf(entries))
+    if (neon !== undefined) return neon
     return usableOf(entries).some(entry => entry.ref === bot.appliedModel) ? bot.appliedModel : pickDefault(entries)
   }
 
-  // The thinking level a Bot asked for, when the model it runs on serves it; else the
-  // model's own default applies. A level the model does not have is ignored, never
-  // sent: an explicit effort a provider does not know is a hard refusal there.
-  async function desiredEffort(bot, ref) {
-    if (bot.effort === undefined || ref === undefined) return undefined
+  async function desiredExecutorModel(bot) {
+    if (!bot || bot.executorModel === null) return undefined
+    const primary = bot.appliedModel ?? bot.model
+    if (!primary || isLocal(primary)) return undefined
+    const entries = usableOf(await catalog())
+    if (typeof bot.executorModel === 'string' && bot.executorModel !== '') {
+      return entries.some(entry => entry.ref === bot.executorModel) ? bot.executorModel : undefined
+    }
+    const match = ORCHESTRATOR_MODEL.exec(primary) ?? ARGON_MODEL.exec(primary)
+    if (!match) return undefined
+    const neonRef = `${match[1]}/${NEON_ORCHESTRATOR_ID}`
+    return neonRef !== primary && entries.some(entry => entry.ref === neonRef) ? neonRef : undefined
+  }
+
+  // The thinking level a Bot or request asked for, when the model it runs on serves it;
+  // else the model's own default applies. A level the model does not have is ignored,
+  // never sent: an explicit effort a provider does not know is a hard refusal there.
+  async function supportedEffort(wanted, ref) {
+    if (wanted === undefined || ref === undefined) return undefined
     const reasoning = await reasoningOf(ref)
-    return reasoning?.efforts?.some(effort => effort.id === bot.effort) ? bot.effort : undefined
+    return reasoning?.efforts?.some(effort => effort.id === wanted) ? wanted : undefined
+  }
+
+  function desiredEffort(bot, ref) {
+    return supportedEffort(bot?.effort, ref)
   }
 
   // A thinking level id, or a name only one level of the model has, like resolveModel.
@@ -989,9 +1100,10 @@ export function install(rt) {
       refused.set(ref, served)
       rt.warn('ds-bot: %s is not a model endpoint, so it is not chosen again', ref)
       const entries = await catalog()
+      const usable = usableOf(entries)
       const pinned = Object.values(state.bots).filter(other => other.model === ref || other.appliedModel === ref)
       for (const other of pinned) {
-        if (other.model === ref) other.model = pickDefault(entries)
+        if (other.model === ref) other.model = argonFallbackRef(ref, usable) ?? pickDefault(entries)
         if (other.appliedModel === ref) delete other.appliedModel
       }
       await rt.save()
@@ -1038,11 +1150,167 @@ export function install(rt) {
   }, 'ds-bot: auxiliary llm retry')
   const assembleLlm = options => assembleLlmStream(ctx, options, { signal: lifetime.signal, backoff: rt.config?.llmRetryBackoff })
 
+  const routedSteps = new WeakSet()
+  // The session header still names the original route after a stream rewrite.
+  const reroutedRefusals = new Map()
+  function takeReroutedRefusal(sessionId) {
+    const ref = reroutedRefusals.get(sessionId)
+    reroutedRefusals.delete(sessionId)
+    return ref
+  }
+  async function* streamReroutedStep(options, route, bot) {
+    const ref = `${route.provider}/${route.model}`
+    const reasoningEffort = bot === undefined
+      ? await supportedEffort(options.reasoningEffort, ref)
+      : await desiredEffort(bot, ref)
+    const rewritten = { ...options, provider: route.provider, model: route.model, reasoningEffort }
+    routedSteps.add(rewritten)
+    rt.carryUsageTag?.(options.messages, rewritten.messages)
+    const service = serviceOf(ctx, 'llm')
+    if (service?.stream === undefined) throw Object.assign(new Error('DS Bot is shutting down'), { code: 'ABORTED' })
+    for await (const chunk of service.stream(rewritten)) {
+      if (chunk?.type === 'finish' && chunk.reason?.kind === 'error' && chunk.reason.failure?.code === 'HOSTED_ENGINE_ROUTE') {
+        reroutedRefusals.set(options.sessionId, ref)
+      }
+      yield chunk
+    }
+  }
+
+  async function quotaFallbackRefs(bot, activeRef) {
+    if (bot === undefined || !QUOTA_FAILOVER_BOTS.has(normalize(bot.name))) return undefined
+    if (ARGON_MODEL.test(typeof activeRef === 'string' ? activeRef : '')) return undefined
+    const usable = new Set(usableOf(await catalog()).map(entry => entry.ref))
+    const at = typeof activeRef === 'string' ? QUOTA_FAILOVER_ROUTES.indexOf(activeRef) : -1
+    const refs = []
+    for (let hop = 1; hop <= QUOTA_FAILOVER_ROUTES.length; hop += 1) {
+      const ref = QUOTA_FAILOVER_ROUTES[((at < 0 ? -1 : at) + hop) % QUOTA_FAILOVER_ROUTES.length]
+      if (ref !== activeRef && usable.has(ref)) refs.push(ref)
+    }
+    return refs.length > 0 ? refs : undefined
+  }
+
+  async function adoptQuotaPeer(bot, peerRef, slot, ref, routedPrimary) {
+    if (bot === undefined) return
+    const live = rt.botOf?.(bot.id) ?? bot
+    if (live[slot] === peerRef) return
+    if (slot === 'model' ? live.model !== ref : live.model !== routedPrimary) return
+    if (slot === 'executorModel' && live.executorModel !== undefined && live.executorModel !== ref) return
+    live[slot] = peerRef
+    delete live.blocked
+    try { await rt.save?.() } catch (error) { rt.warn?.('ds-bot: the model switch of %s was not saved: %s', live.name, error) }
+    if (slot !== 'model') return
+    try { await applyModel(live, { force: true }) } catch (error) { rt.warn?.('ds-bot: the model switch of %s was not applied: %s', live.name, error) }
+  }
+
+  async function* quotaFailoverStep(stream, options, ref, refs, bot, slot, routedPrimary) {
+    let emitted = false
+    let attempt = stream
+    let attemptRef = ref
+    for (let hop = 0; ; hop += 1) {
+      let ended = null
+      let thrown = null
+      try {
+        for await (const chunk of attempt()) {
+          if (chunk?.type === 'finish') {
+            if (chunk.reason?.kind === 'error' && !emitted && !options.signal?.aborted && quotaExhausted(chunk.reason.failure)) {
+              ended = chunk
+              break
+            }
+            if (chunk.reason?.kind === 'stop' || chunk.reason?.kind === 'tool-calls') await adoptQuotaPeer(bot, attemptRef, slot, ref, routedPrimary)
+            yield chunk
+            return
+          }
+          if (chunk?.type !== 'usage') emitted = true
+          yield chunk
+        }
+      } catch (error) {
+        if (emitted || options.signal?.aborted || !quotaExhausted(error)) throw error
+        thrown = error
+      }
+      const nextRef = ended === null && thrown === null ? undefined : refs[hop]
+      if (nextRef === undefined) {
+        if (ended !== null) yield ended
+        else if (thrown !== null) throw thrown
+        return
+      }
+      rt.warn?.('ds-bot: %s ran out of quota on %s, retrying the step on %s', bot?.name ?? 'a Bot', attemptRef, nextRef)
+      attemptRef = nextRef
+      attempt = () => streamReroutedStep(options, splitRef(nextRef), bot)
+    }
+  }
+
+  ctx.on?.('llm/stream', (options, next) => {
+    if (routedSteps.has(options) || options.sessionId === undefined || options.purpose !== undefined || rt.ownRequest?.(options)) return next()
+    return (async function* routeOrchestratorStep() {
+      reroutedRefusals.delete(options.sessionId)
+      await rt.load?.()
+      if (rt.roomOf?.(options.sessionId) !== undefined) {
+        yield* next()
+        return
+      }
+      const bot = rt.botOf?.(rt.selfOf?.(options.sessionId))
+      const routedPrimary = bot?.model
+      let slot = 'model'
+      let stepRef = options.provider && options.model ? `${options.provider}/${options.model}` : ''
+      let stepStream
+      const plannerRef = bot?.appliedModel ?? bot?.model
+      const execRef = bot === undefined ? undefined : await desiredExecutorModel(bot)
+      if (plannerRef && execRef && execRef !== plannerRef) {
+        const decision = stepRouteDecision(options.messages ?? [], { reviewCadence: rt.config?.orchestratorReviewCadence ?? 12 })
+        if (decision.role === 'executor') {
+          const execRoute = splitRef(execRef)
+          if (execRoute?.provider && execRoute?.model && (options.provider !== execRoute.provider || options.model !== execRoute.model)) {
+            slot = 'executorModel'
+            stepRef = execRef
+            stepStream = () => streamReroutedStep(options, execRoute, bot)
+          }
+        }
+      }
+      const quotaRefs = await quotaFallbackRefs(bot, stepRef)
+      if (quotaRefs !== undefined) {
+        yield* quotaFailoverStep(stepStream ?? (() => next()), options, stepRef, quotaRefs, bot, slot, routedPrimary)
+        return
+      }
+      if (stepStream !== undefined) {
+        yield* stepStream()
+        return
+      }
+      const neonRef = ARGON_MODEL.test(stepRef) ? argonFallbackRef(stepRef, usableOf(await catalog())) : undefined
+      if (neonRef === undefined) {
+        yield* next()
+        return
+      }
+      const neonRoute = splitRef(neonRef)
+      let emitted = false
+      let fallback = false
+      try {
+        for await (const chunk of next()) {
+          if (chunk?.type === 'finish') {
+            if (chunk.reason?.kind === 'error' && !emitted && !options.signal?.aborted) {
+              fallback = true
+              break
+            }
+            yield chunk
+            return
+          }
+          if (chunk?.type !== 'usage') emitted = true
+          yield chunk
+        }
+      } catch (error) {
+        if (emitted || options.signal?.aborted) throw error
+        fallback = true
+      }
+      if (!fallback) return
+      rt.warn?.('ds-bot: %s unavailable at runtime, falling back to %s', stepRef, neonRef)
+      yield* streamReroutedStep(options, neonRoute, bot)
+    })()
+  })
+
   Object.assign(rt, {
     // Work that starts while the host runs can ask whether the host is still there.
     hostClosing: () => llm() === undefined,
     catalog, cachedCatalog: () => answerable(catalogCache.value), cachedDefault: () => pickDefault(catalogCache.value),
-    defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
-    selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel,
+    defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, desiredExecutorModel, reasoningOf, resolveEffort, desiredEffort,
+    selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, takeReroutedRefusal, dropCatalog, assembleLlm, forgetSessionModel,
   })
 }
