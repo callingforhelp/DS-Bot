@@ -61,6 +61,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on settings/document-updated',
     'on agent/disposed',
     'effect ds-bot: auxiliary llm retry',
+    'on llm/stream',
     'on tools/pre-execute (prepend)',
     'on subagent/start',
     'on subagent/end',
@@ -117,6 +118,9 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/inbox/discarded',
     'on session/event',
     'effect ds-bot: resume interrupted turns',
+    'effect ds-bot: memory index',
+    'on session/event',
+    'effect ds-bot: provenance',
     'effect ds-bot: memory recovery',
     'effect ds-bot: memory section',
     'prompt bot-memory 10320',
@@ -145,6 +149,8 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/inbox/discarded',
     'on session/event',
     'on agent/disposed',
+    'effect ds-bot: swarm prompt section',
+    'prompt bot-swarm 647',
     // changes.js: the announced workspace/changes turn, remembered for the group row.
     'on session/event',
     'on llm/stream',
@@ -210,6 +216,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route GET /api/bot/session',
     'effect ds-bot: session follows',
     'effect ds-bot: background jobs',
+    'effect ds-bot: mcp access',
     'on session/event',
     'effect ds-bot: im',
     'effect ds-bot: external API gateway',
@@ -218,6 +225,10 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'route POST /api/bot',
     'effect ds-bot: load state',
     'effect ds-bot: local agents',
+    'effect ds-bot: cloud runtime prompt',
+    'prompt bot-cloud-runtime 645',
+    'effect ds-bot: cloud prompt router',
+    'effect ds-bot: cloud runtime poll',
   ])
 })
 
