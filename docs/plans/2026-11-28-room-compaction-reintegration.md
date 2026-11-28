@@ -128,6 +128,15 @@ Adopt RV's `drainSwitchInput` loop (review worktree parts.js:1277-1295): re-snap
 4. Room notes, watermarks, startSwitch injection, drain hardening.
 5. Trace/metadata + reconciliation fixes.
 
+## Coordination protocol with the parallel agent
+
+Validated 2026-11-28 by their compatibility run at `4bcb75ff` (scratch copy, neither worktree touched): exact-result acceptance and `commitRoomPart` preserve each other in both write orders because both serialize on the same `writing` queue; stale operations are rejected. Consequences:
+
+- No semantic merge of the two store transactions is needed; the shared-primitive refactor stays a later cleanup.
+- The acceptance work must not restructure `save` until the startSwitch injection lands, or both agents edit the same moving target.
+- Merge gate (their step 3-5): a real room rotation with input injected before commit, after commit, and during forwarding, while a result is unread and approvals are pending — messages exactly once, unread state survives, approvals stay task-bound, notes stay private.
+- Failure accounting invariant: nothing outside the 27 room-contract tests plus the 11 known pre-existing regressions; loopback-blocked failures are environmental and tracked separately.
+
 ## Open questions
 
 1. Whether room notes should ingest into memory (`ingestObservation`) — default no; needs the room-membership privacy design first.
