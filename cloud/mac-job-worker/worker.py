@@ -1890,6 +1890,7 @@ def run_dsbot_via_local_mcp(
     mcp_token: str,
     *,
     empty_done_grace_sec: float = 45.0,
+    idle_grace_sec: float = 45.0,
     poll_sleep_sec: float = 1.0,
     dsbot_home: Optional[str] = None,
 ) -> dict[str, Optional[str]]:
@@ -1981,6 +1982,8 @@ def run_dsbot_via_local_mcp(
     collected: list[dict[str, Any]] = []
     waiting_for_target: list[dict[str, Any]] = []
     empty_grace_deadline = min(deadline, time.monotonic() + max(0.0, empty_done_grace_sec))
+    # When the idle grace started. New text or an open card clears it.
+    idle_since: Optional[float] = None
 
     def _matching_waiting() -> list[dict[str, Any]]:
         items = collect_local_waiting_items(
@@ -1994,7 +1997,12 @@ def run_dsbot_via_local_mcp(
         ]
 
     while time.monotonic() < deadline:
-        wait_sec = min(25, max(1, int(deadline - time.monotonic())))
+        remaining = deadline - time.monotonic()
+        wait_sec = min(25, max(1, int(remaining)))
+        if idle_since is not None and idle_grace_sec > 0:
+            grace_left = idle_grace_sec - (time.monotonic() - idle_since)
+            if grace_left > 0:
+                wait_sec = min(wait_sec, max(1, int(grace_left)))
         wait_res = _mcp_call_tool(
             mcp_url,
             mcp_token,
@@ -2010,38 +2018,48 @@ def run_dsbot_via_local_mcp(
         if msgs:
             collected.extend(msgs)
             cur_after = max(cur_after, int(wait_res.get("after") or cur_after))
-        if wait_res.get("done") is True:
-            if not collected:
-                chat_res = _mcp_call_tool(
-                    mcp_url, mcp_token, "read_chat", wait_args, timeout=15.0
-                )
-                collected.extend(
-                    m
-                    for m in (chat_res.get("messages") or [])
-                    if m.get("kind") != "user" and int(m.get("time") or 0) >= after
-                )
-            if collected:
-                break
-            try:
-                matched = _matching_waiting()
-            except Exception:
-                matched = []
-            if matched:
-                waiting_for_target = matched
-                break
-            if time.monotonic() < empty_grace_deadline:
-                time.sleep(
-                    min(poll_sleep_sec, max(0.0, empty_grace_deadline - time.monotonic()))
-                )
-                continue
-            break
+            idle_since = None
+        if wait_res.get("done") is True and not collected:
+            chat_res = _mcp_call_tool(
+                mcp_url, mcp_token, "read_chat", wait_args, timeout=15.0
+            )
+            backfill = [
+                m
+                for m in (chat_res.get("messages") or [])
+                if m.get("kind") != "user" and int(m.get("time") or 0) >= after
+            ]
+            if backfill:
+                collected.extend(backfill)
+                cur_after = max(cur_after, max(int(m.get("time") or 0) for m in backfill))
+                idle_since = None
         try:
             matched = _matching_waiting()
         except Exception:
             matched = []
+        # An open approval or question pauses the job. The person may answer it
+        # and the Bot may continue in a later turn. The card is the result only
+        # when it is still open at the job timeout.
         if matched:
             waiting_for_target = matched
-            break
+            idle_since = None
+            time.sleep(min(poll_sleep_sec, max(0.0, deadline - time.monotonic())))
+            continue
+        waiting_for_target = []
+        if wait_res.get("done") is True:
+            if not collected:
+                if time.monotonic() < empty_grace_deadline:
+                    time.sleep(
+                        min(poll_sleep_sec, max(0.0, empty_grace_deadline - time.monotonic()))
+                    )
+                    continue
+                break
+            if idle_grace_sec <= 0:
+                break
+            if idle_since is None:
+                idle_since = time.monotonic()
+            if time.monotonic() - idle_since >= idle_grace_sec:
+                break
+            continue
 
     if not waiting_for_target:
         try:
@@ -2081,6 +2099,8 @@ def default_dsbot_runner(
     mcp_url: Optional[str] = None,
     mcp_token: Optional[str] = None,
     dsbot_home: Optional[str] = None,
+    idle_grace_sec: float = 45.0,
+    poll_sleep_sec: float = 1.0,
 ) -> dict[str, Optional[str]]:
     resolved_url = (
         mcp_url
@@ -2101,7 +2121,12 @@ def default_dsbot_runner(
     if engine != "headless-cli" and resolved_url and resolved_token:
         try:
             return run_dsbot_via_local_mcp(
-                job, resolved_url, resolved_token, dsbot_home=dsbot_home
+                job,
+                resolved_url,
+                resolved_token,
+                dsbot_home=dsbot_home,
+                idle_grace_sec=idle_grace_sec,
+                poll_sleep_sec=poll_sleep_sec,
             )
         except _McpBeforeSendError as exc:
             if engine == "local-mcp":

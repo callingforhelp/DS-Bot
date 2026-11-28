@@ -1248,19 +1248,22 @@ export function install(rt) {
 
   // Input for an earlier part goes on in the current one: a browser may still show the
   // old part, and a turn stopped for a switch hands on what it claimed.
-  async function forward(owner, messages, target = currentOf(owner)) {
+  const forwardedInput = new WeakSet()
+  async function forward(owner, messages, target = currentOf(owner), track = true) {
     if (target === undefined || messages.length === 0) return
     await rt.ensureCapabilities(target)
     const agent = await rt.resolveAgent(target)
     // A retry after a forward that stopped halfway must not deliver the same input twice.
     const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+    const forwardedIds = owner !== null && typeof owner === 'object' ? (owner.forwardedIds ??= new Set()) : undefined
     for (const message of messages) {
       const kind = message.source?.kind
       // DSH's notice of a folder change is about the Session it was queued in; the part
       // that goes on has its own folder, which its handoff names.
       if (kind === 'working-directory') continue
       const exchangeId = message.source?.exchangeId
-      if (exchangeId !== undefined && pending.some(queued => queued.source?.exchangeId === exchangeId)) continue
+      if (exchangeId !== undefined && (pending.some(queued => queued.source?.exchangeId === exchangeId) || forwardedIds?.has(exchangeId))) continue
+      if (track && forwardedInput.has(message)) continue
       const routing = message.source?.routing
       if (routing !== undefined && !rt.botResponse.permitted(routing, rt.botOf(routing.recipient)).allow) {
         rt.dropWork?.(exchangeId)
@@ -1269,9 +1272,32 @@ export function install(rt) {
       const copy = createUserMessage({ content: message.content, ...(message.source ? { source: message.source } : {}) })
       if (kind === 'user' || kind === SOURCE_KIND || kind === REPLY_KIND) agent.followup(copy)
       else agent.inject(copy)
+      if (track) {
+        forwardedInput.add(message)
+        if (exchangeId !== undefined) forwardedIds?.add(exchangeId)
+      }
       pending.push(copy)
     }
     await ctx.sessions.flush(agent.session)
+  }
+
+  // Keep the old inbox until each batch is durable in its successor. Input can
+  // arrive while forwarding awaits, so take another snapshot before finishing.
+  async function drainSwitchInput(agent, job, target) {
+    for (;;) {
+      const carry = job.carry.splice(0)
+      const held = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+      if (carry.length === 0 && held.length === 0) return
+      try {
+        if (target === undefined) throw new Error('the successor part is unavailable')
+        await forward(job, [...carry, ...held], target)
+      } catch (error) {
+        job.kept = true
+        try { restore(agent, [...carry, ...job.carry.splice(0)]) } catch {}
+        throw error
+      }
+      for (const message of held) agent.inbox.remove(message.id)
+    }
   }
 
   // The plugin's own fiber is disposed (a reload, or DSH closing): every service
@@ -1394,7 +1420,7 @@ export function install(rt) {
           const admitted = await authorizePartResume(job.botId, source, `part-fallback:${agent.id}:${source.routing?.key ?? source.exchangeId}`)
           if (admitted !== undefined) back.unshift(createUserMessage({ content: [{ type: 'text', text: PAUSE_NOTE }], source: admitted }))
         }
-        await forward(job, back, threadTargetOf(agent.id, job)).then(() => {
+        await forward(job, back, threadTargetOf(agent.id, job), false).then(() => {
           delete state.switching[agent.id]
         }).catch((error) => {
           job.kept = true
@@ -1435,6 +1461,7 @@ export function install(rt) {
       await rt.closeLocalAgentSession?.(agent.id)?.catch(error => rt.warn('ds-bot: the local agent of earlier part %s did not stop: %s', agent.id, error))
       try {
         await rt.moveSchedules(agent.id, job.next ?? currentOf(job))
+        await drainSwitchInput(agent, job, threadTargetOf(agent.id, job))
       } catch (error) {
         // Keep the restart marker: stopping this part would delete unmoved tasks.
         job.kept = true
@@ -1442,6 +1469,7 @@ export function install(rt) {
       }
       await ctx.workspaceRegistry.archiveSession(agent.id, { stopActivity: true })
         .catch(error => rt.warn('ds-bot: earlier part %s not archived: %s', agent.id, error))
+      await drainSwitchInput(agent, job, threadTargetOf(agent.id, job))
     }
   }
 
@@ -1651,10 +1679,6 @@ export function install(rt) {
     if (job.failed !== undefined) rescued.set(freshId, job.bare ? 'bare' : 'carried')
     if (bot !== undefined) job.moved = true
     const resume = job.resume || job.overflow
-    // Then what the old part held: the stopped turn's input, then whatever waited. It
-    // moves first; only after that does the old inbox give it up, so a failure keeps it.
-    const held = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
-    const carry = []
     let folder
     try {
       await rt.ensureCapabilities(freshId)
@@ -1684,8 +1708,7 @@ export function install(rt) {
         if (job.resumeOrigin !== undefined) rt.peekImOrigin?.(freshId, job.resumeOrigin)
         rt.warn('ds-bot: room handoff for %s is stored in room parts, but was not added to a memory index: unavailable on this version', room.name)
       }
-      carry.push(...job.carry.splice(0))
-      await forward(job, [...carry, ...held], freshId)
+      await drainSwitchInput(agent, job, freshId)
     } catch (error) {
       if (bot === undefined && !job.moved) {
         freshParts.delete(freshId)
@@ -1694,17 +1717,8 @@ export function install(rt) {
           .catch(archiveError => rt.warn('ds-bot: unused fresh part of %s not archived: %s', name, archiveError))
       }
       job.kept = true
-      try { restore(agent, [...carry, ...job.carry.splice(0)]) } catch {}
+      try { restore(agent, job.carry.splice(0)) } catch {}
       throw error
-    }
-    for (const message of held) agent.inbox.remove(message.id)
-    // Input the old part claimed while the rest moved goes on after it.
-    for (let late = job.carry.splice(0); late.length > 0; late = job.carry.splice(0)) {
-      await forward(job, late, threadTargetOf(agent.id, job)).catch((error) => {
-        job.kept = true
-        try { restore(agent, late) } catch {}
-        throw error
-      })
     }
     ctx.logger.info('ds-bot: %s%s moved on to part %d at %d tokens (check line %d, hard line %d); %s; %d latest and %d earlier messages carried%s', name, bot !== undefined && room !== undefined ? ` in ${room.name}` : '', number + 1, tokens ?? -1, lines?.check ?? -1, lines?.hard ?? -1,
       written !== undefined ? `note written in ${written.attempts} attempt(s)` : `note put together by DS Bot (${noted.fallback}${noted.note ? `, carries part ${noted.noteFrom}'s` : ', nothing to carry'})`,
@@ -2122,6 +2136,20 @@ export function install(rt) {
     void ctx.workspaceRegistry.unarchiveSession(sessionId)
       .catch(error => rt.warn('ds-bot: current Session %s is archived in DSH and could not be taken out: %s', sessionId, error))
   }
+  // Input can still be inserted into a just-replaced part after its last drain:
+  // the part is archived, but its ownership already points at the successor. Move
+  // that input at once instead of leaving it in a part no turn will consume.
+  ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+    if (switches.has(agent.id) || rt.isBotSession(agent.id)) return
+    const past = rt.pastOwners.get(agent.id)
+    if (past === undefined) return
+    const target = threadTargetOf(agent.id, past)
+    if (target === undefined || target === agent.id) return
+    void forward(past, [message], target)
+      .then(() => agent.inbox.remove(message.id))
+      .catch(error => rt.warn('ds-bot: late input for earlier part %s was not handed on: %s', agent.id, error))
+  })
+
   ctx.on('workspace/session-stop', keepCurrent)
   ctx.on('workspace/session-activity', (request, next) => {
     keepCurrent(request)

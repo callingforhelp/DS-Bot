@@ -765,6 +765,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                     "/nonexistent/patch.yml",
                     mcp_url=mcp_url,
                     mcp_token="test-mcp-tok",
+                    idle_grace_sec=0,
                 )
                 sub_run.assert_not_called()
             self.assertEqual(res["status"], "succeeded")
@@ -777,11 +778,12 @@ class LocalMacWorkerTest(unittest.TestCase):
             mode["scenario"] = "group_waiting"
             with patch("worker.subprocess.run") as sub_run:
                 res_g = default_dsbot_runner(
-                    {"task": "@Coder deploy", "group": "Ops", "timeout_sec": 30},
+                    {"task": "@Coder deploy", "group": "Ops", "timeout_sec": 2},
                     "/nonexistent/dsh",
                     "/nonexistent/patch.yml",
                     mcp_url=mcp_url,
                     mcp_token="test-mcp-tok",
+                    poll_sleep_sec=0.05,
                 )
                 sub_run.assert_not_called()
             self.assertEqual(res_g["status"], "succeeded")
@@ -918,6 +920,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                 f"http://127.0.0.1:{srv.server_address[1]}/mcp",
                 "test-mcp-tok",
                 empty_done_grace_sec=5.0,
+                idle_grace_sec=0,
                 poll_sleep_sec=0.05,
             )
             self.assertEqual(res["status"], "succeeded")
@@ -926,6 +929,68 @@ class LocalMacWorkerTest(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_dsbot_runner_collects_the_reply_after_an_approval(self) -> None:
+        # The first idle reply is the pre-approval note. The pass arrives in a
+        # later turn, after the card has been open longer than the idle grace.
+        state = {"waits": 0}
+
+        def handle(name: str, args: dict) -> dict:
+            if name == "send_to_bot":
+                return {"sent": True, "after": 1000}
+            if name == "list_waiting":
+                if state["waits"] < 4:
+                    return {
+                        "waiting": [
+                            {"kind": "question", "bot": "Chief", "question": "Run it?"}
+                        ]
+                    }
+                return {"waiting": []}
+            if name == "wait_for_reply":
+                state["waits"] += 1
+                after = int(args.get("after") or 0)
+                if state["waits"] == 1:
+                    msgs = [
+                        {
+                            "kind": "bot",
+                            "from": "Chief",
+                            "text": "I'll inspect the launcher",
+                            "time": 1100,
+                        }
+                    ]
+                elif state["waits"] < 4:
+                    return {"done": True, "working": False, "after": after, "messages": []}
+                else:
+                    msgs = [
+                        {"kind": "bot", "from": "Chief", "text": "It passed", "time": 2000}
+                    ]
+                fresh = [m for m in msgs if int(m["time"]) > after]
+                return {
+                    "done": True,
+                    "working": False,
+                    "after": max([after, *[int(m["time"]) for m in fresh]], default=after),
+                    "messages": fresh,
+                }
+            if name == "read_chat":
+                return {"messages": [], "working": False}
+            return {}
+
+        srv, mcp_url = self._start_fake_mcp(handle)
+        try:
+            res = run_dsbot_via_local_mcp(
+                {"task": "run the gauge", "bot": "Chief", "timeout_sec": 5},
+                mcp_url,
+                "tok",
+                idle_grace_sec=0.2,
+                poll_sleep_sec=0.15,
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(res["status"], "succeeded")
+        self.assertIn("I'll inspect the launcher", res["result_summary"])
+        self.assertIn("It passed", res["result_summary"])
+        self.assertNotIn("LOCAL_DSBOT_WAITING", res["result_summary"])
 
     def test_worker_advertises_dsbot_git_sync_and_rejects_paradev(self) -> None:
         stub = _StubBroker()
@@ -1411,10 +1476,11 @@ class LocalMacWorkerTest(unittest.TestCase):
             srv, mcp_url = self._start_fake_mcp(handle_tool)
             try:
                 res = run_dsbot_via_local_mcp(
-                    {"task": "deploy", "bot": "Chief", "timeout_sec": 10},
+                    {"task": "deploy", "bot": "Chief", "timeout_sec": 2},
                     mcp_url,
                     "tok",
                     dsbot_home=dsbot_home,
+                    poll_sleep_sec=0.05,
                 )
             finally:
                 srv.shutdown()
@@ -1693,6 +1759,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                             mcp_url=mcp_url,
                             mcp_token="tok",
                             dsbot_home=dsbot_home,
+                            idle_grace_sec=0,
                         ),
                     )
                     done_payload = worker.poll_once()
@@ -1912,6 +1979,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                     mcp_url2,
                     "tok",
                     dsbot_home=dsbot_home,
+                    idle_grace_sec=0,
                 )
                 self.assertIn("send_to_bot", mcp_calls2)
                 self.assertEqual(res2["status"], "succeeded")

@@ -4,6 +4,10 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Changed
+
+- **Bot-to-Bot tasks**: a Bot reads `accepts` on a teammate's `list_bots` line and sets `task_category` from that list before sending work. A line with no `accepts` needs no category. A `message_bot` retry reuses the same `request_id` and the same message, and a review fix is not sent again with the same finding text.
+
 ### Fork `dev` Historical Changelog (`callingforhelp/DS-Bot`, `2026-11-16` to `2026-11-24`)
 
 All fork changes on `dev` from the upstream `Fei2411/DS-Bot` `v0.3.8` baseline (`5e9b7da8`):

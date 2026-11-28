@@ -185,7 +185,17 @@ async function roomTraceScenario(t, scenario = 'baseline') {
       runMaintenance: async fn => fn(new AbortController().signal),
       followups: [],
     }
-    agent.followup = message => agent.followups.push(message)
+    agent.followup = message => { agent.followups.push(message); agent.inbox.nextTurn.push(message) }
+    agent.inject = message => agent.inbox.nextStep.push(message)
+    agent.inbox.remove = id => {
+      for (const list of [agent.inbox.nextStep, agent.inbox.nextTurn]) {
+        const index = list.findIndex(message => message.id === id)
+        if (index !== -1) { list.splice(index, 1); return true }
+      }
+      return false
+    }
+    agent.inbox.prepend = (target, message) => (target === 'next-turn' ? agent.inbox.nextTurn : agent.inbox.nextStep).unshift(message)
+    agent.send = (message, target) => (target === 'next-turn' ? agent.inbox.nextTurn : agent.inbox.nextStep).push(message)
     return agent
   }
   const agentsMap = new Map([
@@ -291,6 +301,64 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   })
 
   const room = rt.roomOf('room_1p1')
+  const inboxRace = ['inbox-race', 'inbox-commit-failure', 'inbox-forward-race', 'inbox-schedule-race', 'inbox-archive-race', 'inbox-forward-failure', 'inbox-idless-failure', 'inbox-consumed-failure', 'inbox-final-drain'].includes(scenario)
+  let releaseCommit
+  let enteredCommit
+  const commitEntered = new Promise(resolve => { enteredCommit = resolve })
+  const commitGate = new Promise(resolve => { releaseCommit = resolve })
+  const oldAgent = agentsMap.get('room_1p1')
+  const consumed = []
+  const message = (id, kind) => ({ id, role: 'user', content: [{ type: 'text', text: id }], source: { kind, ...(scenario === 'inbox-idless-failure' ? {} : { exchangeId: id }) } })
+  if (inboxRace) {
+    oldAgent.inbox.nextStep.push(message('early-step', 'system'))
+    oldAgent.inbox.nextTurn.push(message('early-turn', 'user'))
+    if (['inbox-race', 'inbox-commit-failure'].includes(scenario)) {
+      const commit = rt.commitRoomPart
+      rt.commitRoomPart = async (...args) => {
+        enteredCommit()
+        await commitGate
+        if (scenario === 'inbox-commit-failure') throw new Error('injected commit failure')
+        return commit(...args)
+      }
+    } else if (scenario === 'inbox-final-drain') {
+      const save = rt.save
+      rt.save = async (...args) => {
+        if (room.sessionId !== oldAgent.id && rt.state.switching[oldAgent.id] === undefined) {
+          enteredCommit()
+          await commitGate
+        }
+        return save(...args)
+      }
+    } else if (scenario === 'inbox-schedule-race') {
+      const moveSchedules = rt.moveSchedules
+      rt.moveSchedules = async (id, ...args) => {
+        if (id === oldAgent.id) { enteredCommit(); await commitGate }
+        return moveSchedules(id, ...args)
+      }
+    } else if (scenario === 'inbox-archive-race') {
+      const archive = registry.archiveSession.bind(registry)
+      registry.archiveSession = async (id, ...args) => {
+        if (id === oldAgent.id) { enteredCommit(); await commitGate }
+        return archive(id, ...args)
+      }
+    } else {
+      const flush = sessionsSvc.flush
+      let intercepted = false
+      sessionsSvc.flush = async session => {
+        const target = agentsMap.get(session.id)
+        if (!intercepted && target?.inbox.nextTurn.some(item => item.content?.some(block => block.text === 'early-turn'))) {
+          intercepted = true
+          enteredCommit()
+          await commitGate
+          if (scenario === 'inbox-consumed-failure') {
+            consumed.push(...target.inbox.nextStep.splice(0), ...target.inbox.nextTurn.splice(0).filter(item => item.content?.[0]?.text === 'early-turn'))
+          }
+          if (['inbox-forward-failure', 'inbox-idless-failure', 'inbox-consumed-failure'].includes(scenario)) throw new Error('injected forward failure')
+        }
+        return flush(session)
+      }
+    }
+  }
   let concurrentSave
   if (['concurrent', 'commit-failure', 'commit-busy'].includes(scenario)) {
     const commit = rt.commitRoomPart
@@ -327,11 +395,51 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   assert.equal(rt.isRoomBusy(room), false)
   const idleSweep = await rt.sweepIdleParts({ minMessages: 2, minTokens: 0, idleMs: 1_000, now: 100_000 })
   assert.ok(idleSweep.length >= 1, 'idle room rotated')
+  if (inboxRace) {
+    t.after(() => releaseCommit())
+    await Promise.race([commitEntered, new Promise((_, reject) => setTimeout(() => reject(new Error('commit was not reached')), 3000))])
+    const lateStep = message('late-step', 'system')
+    const lateTurn = message('late-turn', 'user')
+    oldAgent.inbox.nextStep.push(lateStep)
+    oldAgent.inbox.nextTurn.push(lateTurn)
+    if (scenario === 'inbox-final-drain') {
+      for (const listener of ctx.listeners.get('agent/inbox/inserted') ?? []) {
+        listener({ agent: oldAgent, message: lateStep })
+        listener({ agent: oldAgent, message: lateTurn })
+      }
+    }
+    releaseCommit()
+  }
   for (let i = 0; i < 60 && [...rt.switchJobs()].length > 0; i += 1) {
     await new Promise(resolve => setTimeout(resolve, 15))
   }
   await new Promise(resolve => setTimeout(resolve, 50))
 
+  if (inboxRace) {
+    const expected = ['early-step', 'late-step', 'early-turn', 'late-turn']
+    const ids = agent => [...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(item => item.content?.[0]?.text).filter(id => expected.includes(id))
+    if (scenario === 'inbox-commit-failure') {
+      assert.equal(room.sessionId, 'room_1p1')
+      assert.deepEqual(ids(oldAgent), expected)
+      assert.ok(warnings.some(line => line.includes('injected commit failure')))
+    } else {
+      assert.notEqual(room.sessionId, 'room_1p1')
+      const fresh = await rt.resolveAgent(room.sessionId)
+      if (['inbox-forward-failure', 'inbox-idless-failure', 'inbox-consumed-failure'].includes(scenario)) {
+        assert.deepEqual(ids(oldAgent), expected)
+        assert.ok(rt.state.switching[oldAgent.id], 'failed forwarding retains its recovery marker')
+        await rt.heldBack()
+        assert.equal(rt.state.switching[oldAgent.id], undefined)
+      }
+      if (scenario === 'inbox-consumed-failure') {
+        assert.deepEqual([...ids(fresh), ...consumed.map(item => item.content?.[0]?.text)].sort(), [...expected].sort())
+      } else {
+        assert.deepEqual(ids(fresh), expected)
+      }
+      assert.deepEqual(ids(oldAgent), [])
+    }
+    return
+  }
   if (scenario === 'trace') {
     const dir = join(home, 'memory', 'groups', room.id, 'traces')
     const traces = readdirSync(dir).filter(name => name.endsWith('.json')).map(name => JSON.parse(readFileSync(join(dir, name), 'utf8')))
@@ -500,3 +608,12 @@ test('a concurrent room update survives a room switch', t => roomTraceScenario(t
 test('a rejected room commit leaves the previous owner intact', t => roomTraceScenario(t, 'commit-failure'))
 test('a room becoming busy during persistence keeps its previous owner', t => roomTraceScenario(t, 'commit-busy'))
 test('a failed handoff flush leaves the previous owner intact', t => roomTraceScenario(t, 'flush-failure'))
+test('input queued while the room commit waits moves exactly once', t => roomTraceScenario(t, 'inbox-race'))
+test('input queued while a room commit fails stays recoverable', t => roomTraceScenario(t, 'inbox-commit-failure'))
+test('input queued while forwarding waits moves exactly once', t => roomTraceScenario(t, 'inbox-forward-race'))
+test('input queued while schedules move is forwarded before archive', t => roomTraceScenario(t, 'inbox-schedule-race'))
+test('input queued while archive waits is forwarded', t => roomTraceScenario(t, 'inbox-archive-race'))
+test('a forwarding failure keeps input recoverable without duplication', t => roomTraceScenario(t, 'inbox-forward-failure'))
+test('a forwarding failure does not duplicate input without exchange IDs', t => roomTraceScenario(t, 'inbox-idless-failure'))
+test('consumed input is not redelivered after flush failure', t => roomTraceScenario(t, 'inbox-consumed-failure'))
+test('input queued after final drain is not stranded', t => roomTraceScenario(t, 'inbox-final-drain'))
