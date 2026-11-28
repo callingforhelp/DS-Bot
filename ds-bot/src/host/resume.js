@@ -708,7 +708,7 @@ export function install(rt) {
       // recorded passively instead of waking anyone.
       let authorizedResend
       try {
-        authorizedResend = await rt.authorizeDelivery(effectiveArgs)
+        authorizedResend = await rt.authorizeDelivery(effectiveArgs, { queuedReplay: args })
       } catch (error) {
         if (error instanceof BotResponseRefusal) {
           for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
@@ -762,6 +762,11 @@ export function install(rt) {
           if (snap.error !== undefined) task.error = snap.error
           if (snap.summary !== undefined) task.summary = snap.summary
           if (snap.reportFile !== undefined) task.reportFile = snap.reportFile
+          if (task.status === 'completed' && typeof snap.resultNotice === 'string') {
+            for (const key of ['resultNotice', 'resultUnread', 'resultTurn', 'resultSeq', 'resultNoReply', 'needsFollowUp']) {
+              if (snap[key] !== undefined) task[key] = snap[key]
+            }
+          }
           if (snap.workId !== undefined) {
             rt.closeWork?.(snap.workId, `task "${snap.workTitle ?? task.title}"`, snap.workResult ?? snap.summary ?? '(completed)')
           }

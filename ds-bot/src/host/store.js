@@ -407,6 +407,15 @@ export function install(rt) {
       // `bot.computer` holds the computer-use level and Always-grant apps; corrupt values reset.
       if (bot.computer !== undefined && (bot.computer === null || typeof bot.computer !== 'object' || Array.isArray(bot.computer))) delete bot.computer
       else if (bot.computer !== undefined && (bot.computer.apps === null || typeof bot.computer.apps !== 'object' || Array.isArray(bot.computer.apps))) delete bot.computer.apps
+      else if (bot.computer?.apps !== undefined) {
+        for (const [key, entry] of Object.entries(bot.computer.apps)) {
+          if (key.trim() === '' || entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+            delete bot.computer.apps[key]
+            migrated = true
+          }
+        }
+        if (Object.keys(bot.computer.apps).length === 0) delete bot.computer.apps
+      }
       // LEGACY: Bots saved with a lab ran on that lab's default model; the model they
       // last ran on becomes their own, so dropping the lab changes nothing for them.
       if ('lab' in bot) {
@@ -784,6 +793,7 @@ export function install(rt) {
     }
     // Not awaited: renaming a session must not hold up the first roster read.
     for (const room of stale) void rt.retitleRoom(room)
+    rt.reconcileCreationBriefs?.()
   })()
 
   // An outside edit of state.json while this host held the lock, found at a
@@ -852,6 +862,7 @@ export function install(rt) {
         if ((foldedOpenParts || storageMigrated) && !(state.retiredParts?.length > 0) && stuck === undefined && !stopped) {
           void save().catch(error => warn('ds-bot: saving the migrated Bot team failed: %s', error))
         }
+        rt.reconcileCreationBriefs?.()
         return
       }
     } else if (!lockBroken && !lock.owns()) {
@@ -863,6 +874,7 @@ export function install(rt) {
       if (holder === undefined) {
         await reclaimHeld()
         notifyStoreSync()
+        rt.reconcileCreationBriefs?.()
         return
       }
       warn('ds-bot: %s', readOnly())
@@ -986,6 +998,121 @@ export function install(rt) {
       throw error
     })
     return job
+  }
+
+  const resultOwnerOf = (sessionId) => {
+    if (taskOwners.has(sessionId) || groupOwners.has(sessionId) || roomOwners.has(sessionId)) return undefined
+    const botId = chatOwners.get(sessionId)
+    return botId !== undefined && chatOf(botId) === sessionId ? botId : undefined
+  }
+
+  const acceptTaskResult = async (ownerSessionId, taskId, resultNotice, evidence) => {
+    await load()
+    const ownerId = resultOwnerOf(ownerSessionId)
+    if (ownerId === undefined) return 'no-match'
+    const cleanEvidence = typeof evidence === 'string' ? evidence.replace(/\s+/g, ' ').trim() : ''
+    if (cleanEvidence === '' || cleanEvidence.length > 500) return 'invalid-evidence'
+    if (typeof taskId !== 'string' || taskId === '' || typeof resultNotice !== 'string' || !/^[a-f0-9]{24}$/.test(resultNotice)) return 'no-match'
+    return writeTaskAcceptance({ ownerId, ownerSessionId, taskId, resultNotice, evidence: cleanEvidence })
+  }
+
+  const writeTaskAcceptance = acceptance => {
+    if (stopped || !writable()) return Promise.reject(new Error('The Bot team cannot be saved for task acceptance.'))
+    const run = writing.then(async () => {
+      const epoch = lockEpoch
+      const temp = `${statePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+      let task
+      let receipt
+      const matchingTask = () => {
+        const { ownerId, ownerSessionId, taskId, resultNotice } = acceptance
+        if (resultOwnerOf(ownerSessionId) !== ownerId) return undefined
+        const tasks = botOf(ownerId)?.tasks
+        return Array.isArray(tasks) ? tasks.find(item => item?.id === taskId && item.resultNotice === resultNotice &&
+          item.status === 'completed' && item.roomId === undefined && item.origin !== 'bot-handoff' && item.resultNoReply !== true) : undefined
+      }
+      try {
+
+        const ensureLock = () => {
+          if (stopped || lockBroken || stuck !== undefined || holder !== undefined) throw new Error('The team lock is unavailable.')
+          const owned = lock.owns()
+          // An outside edit under this host's lock goes through the adopt step
+          // instead of being written over; a removed file is just written again.
+          const changed = owned && stamp() !== '' && stamp() !== seen
+          if (changed) void adoptAfterReclaim().catch(() => {})
+          // A different epoch means an adopt replaced the state this snapshot was
+          // taken from — another host's writes, or an outside edit it adopted.
+          if (!owned || changed || lockEpoch !== epoch) {
+            const error = new Error(changed ? 'ds-bot: the Bot team file changed under this host\'s lock' : 'ds-bot lost the state lock to another dsh')
+            error.code = 'ELOCKLOST'
+            throw error
+          }
+        }
+        if (acceptance !== undefined) {
+          ensureLock()
+          task = matchingTask()
+          if (task === undefined) return 'no-match'
+          if (task.needsFollowUp !== true && task.ownerAcceptance?.resultNotice === acceptance.resultNotice) {
+            // A removed store file is otherwise writable and could leave only a memory receipt.
+            const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+            const savedTask = own(saved.bots, acceptance.ownerId)?.tasks?.find(item => item?.id === task.id)
+            if (saved.version !== 1 || savedTask?.resultNotice !== task.resultNotice || savedTask.needsFollowUp === true ||
+                savedTask.ownerAcceptance?.resultNotice !== task.resultNotice) throw new Error('The saved acceptance receipt could not be verified.')
+            return 'accepted'
+          }
+          if (task.needsFollowUp !== true || task.ownerAcceptance !== undefined) return 'no-match'
+          receipt = { resultNotice: acceptance.resultNotice, evidence: acceptance.evidence, acceptedAt: Date.now() }
+        }
+        const before = JSON.stringify(state)
+        const revision = state.revision + 1
+        // Only this queued write sees the receipt until replacement succeeds. Other
+        // saves and pruning must never see a speculatively cleared follow-up.
+        const snapshot = JSON.stringify({ ...state, revision }, (_key, value) => {
+          if (value !== task) return value
+          const accepted = { ...task, ownerAcceptance: receipt }
+          delete accepted.needsFollowUp
+          return accepted
+        })
+        const checkWrite = () => {
+          ensureLock()
+          if (matchingTask() !== task) throw new Error('The task result changed during acceptance.')
+        }
+        await mkdir(home, { recursive: true })
+        const checkSnapshot = () => {
+          checkWrite()
+          if (JSON.stringify(state) !== before) throw new Error('The Bot team changed during acceptance; retry the exact result.')
+        }
+        checkSnapshot()
+        await writeFile(temp, snapshot, { encoding: 'utf8', flush: true })
+        checkSnapshot()
+        await replaceFile(temp, statePath, checkSnapshot)
+        if (task !== undefined) {
+          const replaced = stamp()
+          // Do not record an outside replacement as our write or publish its receipt.
+          if (replaced === '' || readFileSync(statePath, 'utf8') !== snapshot || stamp() !== replaced) {
+            if (lock.owns() && stamp() !== '') void adoptAfterReclaim().catch(() => {})
+            throw new Error('The saved acceptance snapshot could not be verified.')
+          }
+          if (!lock.owns() || lockEpoch !== epoch) throw new Error('The team changed during acceptance; reload and retry the exact result.')
+          seen = replaced
+          if (matchingTask() !== task) throw new Error('The task result changed during acceptance.')
+          state.revision = revision
+          task.ownerAcceptance = receipt
+          delete task.needsFollowUp
+        } else {
+          seen = stamp()
+        }
+        rt.capabilitiesStateSaved?.()
+        for (const listener of savedListeners) {
+          try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+        }
+        if (task !== undefined) return 'accepted'
+      } catch (error) {
+        await unlink(temp).catch(() => {})
+        throw error
+      }
+    })
+    writing = run.catch(() => {})
+    return run
   }
 
   // Publish the room's successor only after its complete handoff is durable. Unlike a
@@ -1271,7 +1398,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    state, load, save, commitRoomPart, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
+    state, load, save, commitRoomPart, acceptTaskResult, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
     readSegmentNote, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,

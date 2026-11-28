@@ -11,7 +11,7 @@ export const TEAM_ENDPOINTS = new Set([
   'agent-chat', 'agent-rename', 'agent-session', 'answer-question',
   'approval-answer', 'avatar', 'avatar-delete', 'avatar-import',
   'avatar-library', 'background-add', 'background-picture', 'bot-capability',
-  'bot-move-to-background', 'bot-steer-queue', 'bot-stop-task', 'bot-task-read',
+  'bot-move-to-background', 'bot-steer-queue', 'bot-stop-task', 'bot-task-opened', 'bot-task-read',
   'bot-task-send', 'browser-frame', 'browser-give-back', 'browser-stop',
   'browser-takeover', 'btw-delete', 'cancel-work', 'capability-approve',
   'capability-delete', 'capability-save', 'changes-check', 'chat',

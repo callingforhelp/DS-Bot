@@ -702,7 +702,7 @@ test('a reply that fails to reach the asker reaches it as a failure notice carry
   await settle(() => (notes(home).queued.b ?? []).length === 0)
 })
 
-test('a failure notice that cannot reach the asker stays queued and wakes it after restart', async (t) => {
+const failureNoticeCrash = (afterClaim) => async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const state = seed()
   state.bots.c = { id: 'c', name: 'Reviewer', sessionId: 'c', createdAt: 3 }
@@ -715,6 +715,16 @@ test('a failure notice that cannot reach the asker stays queued and wakes it aft
   first.ctx.sessionController.resolveAgent = async sessionId => sessionId === 'b'
     ? { error: { code: 'session/not-found', message: 'Session sess-b is gone' } }
     : { agent: first.agentOf(sessionId) }
+  const claim = rt.botResponse.claim
+  let claims = 0
+  let pendingRouting
+  // Stop with the gate still suspended, before the queue can get the admission route.
+  rt.botResponse.claim = async routing => {
+    if (++claims !== 2) return claim(routing)
+    if (afterClaim) assert.equal(await claim(routing), true)
+    pendingRouting = routing
+    return new Promise(() => {})
+  }
   run(first, 'c', 1, { content: [{ type: 'text', text: '[Message from Writer]\nCheck the numbers' }], source: { kind: 'bot', form: 'relay', role: 'request', exchangeId: 'y1', senderName: 'Writer', senderSessionId: 'b' } })
   first.emit('c', 'assistant/message', { message: { content: [{ type: 'text', text: 'The numbers check out.' }] } })
   first.emit('c', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -722,21 +732,70 @@ test('a failure notice that cannot reach the asker stays queued and wakes it aft
     const queued = notes(home).queued.b ?? []
     return queued.length === 1 && /could not send its reply/.test(queued[0].args.text)
   })
-  await settleState(t, home, () => stateOf(home).works?.x1?.results[0]?.failed === true)
+  await settleState(t, home, () => pendingRouting !== undefined && stateOf(home).works?.x1?.results[0]?.failed === true)
+  const { key, task } = pendingRouting
+  const [saved] = notes(home).queued.b
+  const admission = stateOf(home).botRouting.events[key]
+  assert.equal(admission?.status ?? admission, afterClaim ? 'dispatched' : true)
+  assert.equal(saved.args.routing, undefined)
+  assert.deepEqual(stateOf(home).works.x1.open, ['y1'])
+  const budget = stateOf(home).botRouting.tasks[task]
   await first.stop()
 
   const second = await start(home)
+  const authorize = rt.authorizeDelivery
+  assert.equal((await authorize(saved.args)).passive, true, 'ordinary duplicate does not get the saved route')
+  for (const change of [{ transferId: 'another-send' }, { work: 'x2' }, { address: { taskId: 'unrelated' } }, { address: { roomId: 'r1' } }]) {
+    const other = { ...saved.args, ...change }
+    assert.equal((await authorize({ ...other, resent: true }, { queuedReplay: other })).passive, true)
+  }
+  const replay = Promise.withResolvers()
+  rt.authorizeDelivery = async (...params) => {
+    const result = await authorize(...params)
+    if (params[0].exchangeId === saved.args.exchangeId) replay.resolve(result)
+    return result
+  }
   t.mock.timers.tick(3000)
-  await settle(() => second.agentOf('b').calls.length === 1)
+  await settle(() => second.agentOf('b').calls.length > 0 || !rt.unreadOf('b').some(args => args.exchangeId === saved.args.exchangeId))
+  assert.equal(second.agentOf('b').calls.length, 1, 'the original asker must wake exactly once')
   const [notice] = second.agentOf('b').calls
+  assert.equal((await replay.promise).routing.key, key)
+  assert.equal(notice.source.routing.task, task)
+  assert.equal(stateOf(home).botRouting.tasks[task], budget, 'recovery does not reserve another turn')
   assert.deepEqual([notice.source.role, notice.source.replyTo, notice.source.work], ['reply', 'y1', 'x1'])
   assert.match(text(notice), /could not send its reply.*\nThe numbers check out\.$/)
+  assert.deepEqual(['a', 'c', 'gb'].map(id => second.agentOf(id).calls.length), [0, 0, 0])
+  assert.equal(await rt.botResponse.take(notice.source.routing), true)
   run(second, 'b', 2, notice)
   second.emit('b', 'assistant/message', { message: { content: [{ type: 'text', text: 'The plan is ready.' }] } })
   second.emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   await settle(() => second.agentOf('a').calls.length === 1)
-  assert.match(text(second.agentOf('a').calls[0]), /Reviewer could not send its reply to you; what it had answered:\nThe numbers check out\./)
-})
+  const [upstream] = second.agentOf('a').calls
+  assert.match(text(upstream), /what it had answered:\nThe numbers check out\./)
+  await rt.ledger.written('pair-a-b')
+  assert.equal(await rt.botResponse.take(upstream.source.routing), true)
+  run(second, 'a', 3, upstream)
+  second.emit('a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+  await settle(() => rt.unreadOf('a').length === 0)
+  // Stale copies from before routing was recorded cannot wake the asker after receipt.
+  rt.restoreDelivery('b', saved.args)
+  await second.stop()
+  const logs = new Map([['b', [{ type: 'user/message', data: { source: notice.source } }]]])
+  const third = await start(home, logs)
+  assert.equal((await rt.authorizeDelivery({ ...saved.args, resent: true }, { queuedReplay: saved.args })).passive, true, 'taken admission cannot be reclaimed')
+  t.mock.timers.tick(3000)
+  await settle(() => rt.unreadOf('b').length === 0)
+  assert.equal(third.agentOf('b').calls.length, 0)
+  await third.stop()
+  const fourth = await start(home, logs)
+  assert.equal(rt.unreadOf('b').length, 0)
+  t.mock.timers.tick(3000)
+  await fourth.stop()
+  assert.equal(fourth.agentOf('b').calls.length, 0)
+}
+
+test('a failure notice admitted before its queue gets routing wakes the original asker once after restart', failureNoticeCrash(false))
+test('a failure notice dispatched before its queue gets routing wakes the original asker once after restart', failureNoticeCrash(true))
 
 test('new deliveries before recovery do not overwrite the saved queue', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })

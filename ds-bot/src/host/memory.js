@@ -24,6 +24,7 @@
 // memory section the first time it renders, so its prompt stays byte-stable and the
 // provider's prefix cache holds; a fresh part, or a checkpoint (which breaks the cache
 // anyway), freezes it anew.
+import { CHATGPT_PROVIDER } from './chatgpt.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, rename, truncate, unlink, writeFile } from 'node:fs/promises'
@@ -2435,7 +2436,9 @@ export function install(rt) {
         maxTokens,
         signal: AbortSignal.timeout(modelTimeoutMs),
       }
-      const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+      const assemble = () => rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff })
+      const assembler = await (route.provider === CHATGPT_PROVIDER && tag?.cacheKey && rt.withMemoryCacheKey
+        ? rt.withMemoryCacheKey(tag.sessionId, tag.cacheKey, assemble) : assemble())
       const finish = assembler.finish
       // The only signal here is the time limit; the provider reports it as a bare
       // "Request was aborted", which tells nobody that the model was too slow (#2026).
@@ -2587,7 +2590,7 @@ export function install(rt) {
     }
     const bot = rt.botOf(String(body.botId ?? ''))
     if (bot === undefined) throw new Error('Unknown Bot')
-    return { id: bot.id, name: bot.name, group: false, keeper: bot, tag: { sessionId: rt.chatOf(bot.id), kind: 'memory' }, scopes: { own: ownScope(bot.id), team: TEAM } }
+    return { id: bot.id, name: bot.name, group: false, keeper: bot, tag: { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-panel:${bot.id}` }, scopes: { own: ownScope(bot.id), team: TEAM } }
   }
   const panelBody = panel => (panel.group ? { roomId: panel.id } : { botId: panel.id })
   const panelLabel = (panel, scope) => (scope.kind === 'team' ? 'the team memory' : panel.group ? 'the group memory' : `${panel.name}'s memory`)

@@ -24,7 +24,7 @@ Choose the narrowest layer whose scope, lifecycle, and approval model satisfy th
 | **4. Custom Local Agent CLIs** | `local-acp-<id>` (`local-agents/`) | Any Bot routed to that CLI | Immediate via `local-agent-add`; active next turn | User-configured executable; `cleanEnv` strips host env; `approve_agent_action` gates host actions | `state.localAgents.custom` in `state.json` | Delegating a Bot's turns to an external ACP CLI binary while keeping `rt.teamTools` |
 | **5. Core `ds-bot` Modules** | Checkout edits (`ds-bot/index.js`, `src/host/`, `src/client/`) | Entire DS Bot runtime & UI | Requires `npm run build` (client) & restart | `install.test.js`, `style-debt.test.js`, `lint`, smoke bench, `scan.mjs` | Git checkout (`ds-bot/`) | New `/api/bot` endpoints, SSE feed events, IM adapters, core team tools, or built-in UI |
 
-Hard rule: **never patch DeepSeek Harness (`@deepseek-ai/dsh*`)**. Build strictly on documented DSH plugin APIs, Cordis services, and `@deepseek-ai/dsh/profile-boot`.
+Hard rule: **do not patch DeepSeek Harness (`@deepseek-ai/dsh*`), except for the [one approved metered-fork adapter patch](plans/2026-11-28-metered-adapter-patch-exception.md)**. That build-time exception covers one pinned adapter version and no other patch. Otherwise use documented DSH plugin APIs, Cordis services, and `@deepseek-ai/dsh/profile-boot`; if a capability is missing, stop and say so.
 
 ---
 

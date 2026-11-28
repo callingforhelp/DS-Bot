@@ -40,7 +40,7 @@ const until = async (check, label, ms = 4000) => {
   }
 }
 
-async function bootBot(t, { provider, model, contextWindow, defaultMaxTokens, onTurn, stewardAction }) {
+async function bootBot(t, { provider, model, contextWindow, defaultMaxTokens, onTurn, stewardAction, config = {} }) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-1409-'))
   const root = new Context()
   await mountAgentLoopTestDependencies(root)
@@ -161,7 +161,7 @@ async function bootBot(t, { provider, model, contextWindow, defaultMaxTokens, on
   }))
 
   const warnings = []
-  const rt = createRuntime(root, { home })
+  const rt = createRuntime(root, { home, ...config })
   rt.warn = (...args) => warnings.push(args.join(' '))
   await rt.load()
   const { agent } = await agents.create({
@@ -205,14 +205,19 @@ test('a post-compaction TokenMeter overestimate calibrated down by real usage do
     model: 'deepseek-flash',
     contextWindow: 1_048_576,
     defaultMaxTokens: 256_000,
+    // This case exercises the ratio-based line, not the default 380K ceiling.
+    config: { checkTokens: 1_048_576 },
     stewardAction: n => (n === 1 ? 'compact' : 'switch'),
     onTurn: step => ({ usage: usages[step - 1] }),
   })
+
+  assert.equal((await rt.contextRuntime.linesForSession(agent.session)).check, 634_060)
 
   // Large CJK turns make CHARS_PER_TOKEN=4 undercount removed content so immediate post-compact totalTokens stays ~585K.
   await runTurn('你'.repeat(200_000))
   await runTurn('好'.repeat(20_000))
   await until(() => calls.some(c => c.kind === 'checkpoint'), 'initial checkpoint')
+  await until(() => rt.contextRuntime.partBaseOf('m1') > 500_000, 'checkpoint committed and part base set')
   assert.equal(rt.chatOf('m1'), 'm1')
   assert.ok(tokenMeter.measure(agent.session).totalTokens > 500_000)
 

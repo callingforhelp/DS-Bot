@@ -1955,6 +1955,11 @@ var JA = {
   "Get a key": "キーを取得",
   "Read-only": "読み取り専用",
   "Waiting for teammate": "仲間の返答待ち",
+  "Run ended": "実行終了",
+  "Unread result": "未読の結果",
+  "{count} unread task results": "未読のタスク結果 {count} 件",
+  "No reply text": "返信テキストなし",
+  "Needs follow-up": "要フォローアップ",
   "Interrupted": "中断されました",
   "Moved from chat": "メイン会話から移動",
   "Move to background": "バックグラウンドへ",
@@ -5695,6 +5700,11 @@ var KO = {
   "Get a key": "키 발급받기",
   "Read-only": "읽기 전용",
   "Waiting for teammate": "동료 응답 대기 중",
+  "Run ended": "실행 종료",
+  "Unread result": "읽지 않은 결과",
+  "{count} unread task results": "읽지 않은 작업 결과 {count}개",
+  "No reply text": "답변 텍스트 없음",
+  "Needs follow-up": "후속 조치 필요",
   "Interrupted": "중단됨",
   "Moved from chat": "메인 대화에서 이동",
   "Move to background": "백그라운드로",
@@ -9438,6 +9448,11 @@ var ES = {
   "Get a key": "Obtener una clave",
   "Read-only": "Solo lectura",
   "Waiting for teammate": "Esperando a un compañero",
+  "Run ended": "Ejecución finalizada",
+  "Unread result": "Resultado sin leer",
+  "{count} unread task results": "{count} resultados de tareas sin leer",
+  "No reply text": "Sin texto de respuesta",
+  "Needs follow-up": "Requiere seguimiento",
   "Interrupted": "Interrumpida",
   "Moved from chat": "Movida desde el chat",
   "Move to background": "Pasar a segundo plano",
@@ -13139,6 +13154,11 @@ var FR = {
   "Get a key": "Obtenir une clé",
   "Read-only": "Lecture seule",
   "Waiting for teammate": "En attente d'un coéquipier",
+  "Run ended": "Exécution terminée",
+  "Unread result": "Résultat non lu",
+  "{count} unread task results": "{count} résultats de tâches non lus",
+  "No reply text": "Aucun texte de réponse",
+  "Needs follow-up": "Suivi nécessaire",
   "Interrupted": "Interrompue",
   "Moved from chat": "Déplacée depuis le chat",
   "Move to background": "En arrière-plan",
@@ -16879,6 +16899,11 @@ var DE = {
   "Get a key": "Schlüssel abrufen",
   "Read-only": "Nur lesen",
   "Waiting for teammate": "Wartet auf Teammitglied",
+  "Run ended": "Lauf beendet",
+  "Unread result": "Ungelesenes Ergebnis",
+  "{count} unread task results": "{count} ungelesene Aufgabenergebnisse",
+  "No reply text": "Kein Antworttext",
+  "Needs follow-up": "Nachverfolgung nötig",
   "Interrupted": "Unterbrochen",
   "Moved from chat": "Aus dem Chat verschoben",
   "Move to background": "In den Hintergrund",
@@ -20700,6 +20725,11 @@ var ZH = {
   "Get a key": "获取密钥",
   "Read-only": "只读",
   "Waiting for teammate": "等待同伴",
+  "Run ended": "运行已结束",
+  "Unread result": "未读结果",
+  "{count} unread task results": "{count} 个未读任务结果",
+  "No reply text": "没有回复内容",
+  "Needs follow-up": "待跟进",
   "Interrupted": "已中断",
   "Moved from chat": "来自主对话",
   "Move to background": "转到后台",
@@ -23620,6 +23650,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
       operationId: typeof globalThis.crypto?.randomUUID === "function" ? globalThis.crypto.randomUUID() : `bg-${Date.now()}-${Math.random().toString(36).slice(2)}`
     })),
     steerQueueBatch: (sessionId, ids) => call2("bot-steer-queue", { sessionId, ids }),
+    openedTask: (botId, taskId, roomId, resultNotice) => after(call2("bot-task-opened", { botId, taskId, roomId: roomId ?? null, resultNotice })),
     // A side chat on the panel's own view, opened from the strip, the `···`
     // menus or `/side`. Closing the panel keeps the chats; only a tab's × deletes.
     openSideChat,
@@ -47350,12 +47381,14 @@ function taskCountsOf({ bot, room: room2, roster }) {
   const list = tasksForChat({ bot, room: room2, roster });
   let active = 0;
   let waitingApproval = 0;
+  let unread = 0;
   for (const task of list) {
+    if (task.status === "completed" && task.resultUnread === true) unread += 1;
     if (!isActiveTask(task)) continue;
     active += 1;
     if (task.status === "waiting_approval") waitingApproval += 1;
   }
-  return { active, waitingApproval, total: list.length };
+  return { active, waitingApproval, unread, total: list.length };
 }
 function taskDeckItems({ bot, room: room2, roster, approvals = [], focusTaskId = null }) {
   const tasks = tasksForChat({ bot, room: room2, roster });
@@ -47400,7 +47433,7 @@ function taskStatusLabel(status) {
     case "waiting_approval":
       return t("Waiting for approval");
     case "completed":
-      return t("Done");
+      return t("Run ended");
     case "failed":
       return t("Failed");
     case "interrupted":
@@ -47447,12 +47480,13 @@ function TaskIslandPod({ bot, room: room2, roster, tasks = [], approvals = [], o
     open ? (0, import_react40.createElement)(TaskIslandPanel, { bot, room: room2, roster, approvals, focusTaskId, targetId, actions }) : null
   );
 }
-function SidebarTaskPill({ active, waitingApproval, onClick }) {
-  if (!active || active <= 0) return null;
+function SidebarTaskPill({ active, waitingApproval, unread = 0, onClick, onUnread }) {
   const label = waitingApproval > 0 ? t("{count} background tasks · {waiting} needs approval", { count: active, waiting: waitingApproval }) : t("{count} background tasks running", { count: active });
+  const unreadLabel = t("{count} unread task results", { count: unread });
   return (0, import_react40.createElement)(
-    "span",
-    {
+    import_react40.Fragment,
+    null,
+    active > 0 ? (0, import_react40.createElement)("span", {
       className: "bt-task-pill",
       "data-approval": waitingApproval > 0 || void 0,
       title: label,
@@ -47461,9 +47495,17 @@ function SidebarTaskPill({ active, waitingApproval, onClick }) {
         event.stopPropagation();
         onClick();
       } : void 0
-    },
-    (0, import_react40.createElement)("span", { className: "bt-task-pill-dot", "aria-hidden": true }),
-    (0, import_react40.createElement)("span", { className: "bt-task-pill-n" }, active)
+    }, (0, import_react40.createElement)("span", { className: "bt-task-pill-dot", "aria-hidden": true }), (0, import_react40.createElement)("span", { className: "bt-task-pill-n" }, active)) : null,
+    unread > 0 ? (0, import_react40.createElement)("span", {
+      className: "bt-task-pill",
+      "data-unread": true,
+      title: unreadLabel,
+      "aria-label": unreadLabel,
+      onClick: onUnread ? (event) => {
+        event.stopPropagation();
+        onUnread();
+      } : void 0
+    }, (0, import_react40.createElement)("span", { className: "bt-task-pill-dot", "aria-hidden": true }), (0, import_react40.createElement)("span", { className: "bt-task-pill-n" }, unread)) : null
   );
 }
 function TaskIslandPanel({ bot, room: room2, roster, approvals = [], focusTaskId = null, targetId, actions }) {
@@ -47694,7 +47736,7 @@ function TaskIslandPanel({ bot, room: room2, roster, approvals = [], focusTaskId
     )
   );
 }
-function TaskReaderView({ bot, task, actions }) {
+function TaskReaderView({ bot, task, actions, visible = false, roomId }) {
   const [page, setPage] = (0, import_react40.useState)(null);
   const [older, setOlder] = (0, import_react40.useState)([]);
   const [olderCursor, setOlderCursor] = (0, import_react40.useState)({ active: false, cursor: null });
@@ -47704,6 +47746,8 @@ function TaskReaderView({ bot, task, actions }) {
   const [stopping, setStopping] = (0, import_react40.useState)(false);
   const [error, setError] = (0, import_react40.useState)("");
   const scrollRef = (0, import_react40.useRef)(null);
+  const resultRef = (0, import_react40.useRef)(null);
+  const latestRequestRef = (0, import_react40.useRef)(0);
   const actionsRef = (0, import_react40.useRef)(actions);
   actionsRef.current = actions;
   const reqGenRef = (0, import_react40.useRef)(0);
@@ -47727,6 +47771,7 @@ function TaskReaderView({ bot, task, actions }) {
       return;
     }
     inFlightRef.current = true;
+    const request = ++latestRequestRef.current;
     if (!quiet) setLoading(true);
     try {
       let keepGoing = true;
@@ -47735,11 +47780,11 @@ function TaskReaderView({ bot, task, actions }) {
         keepGoing = false;
         try {
           const next = await readTask(botId, taskId, void 0, showSteps);
-          if (!mountedRef.current || gen !== reqGenRef.current) return;
+          if (!mountedRef.current || gen !== reqGenRef.current || request !== latestRequestRef.current) return;
           setPage(next);
           setError("");
         } catch (err) {
-          if (!mountedRef.current || gen !== reqGenRef.current) return;
+          if (!mountedRef.current || gen !== reqGenRef.current || request !== latestRequestRef.current) return;
           setError(hostText(err?.message ?? String(err)));
         }
         if (mountedRef.current && !isQuiet && gen === reqGenRef.current) {
@@ -47752,7 +47797,7 @@ function TaskReaderView({ bot, task, actions }) {
         }
       }
     } finally {
-      if (gen === reqGenRef.current) {
+      if (gen === reqGenRef.current && request === latestRequestRef.current) {
         inFlightRef.current = false;
         if (mountedRef.current && !quiet) setLoading(false);
       }
@@ -47803,6 +47848,70 @@ function TaskReaderView({ bot, task, actions }) {
     return void 0;
   }, [active, loadLatest]);
   const nextCursor = olderCursor.active ? olderCursor.cursor : page?.cursor ?? null;
+  (0, import_react40.useEffect)(() => {
+    const node = resultRef.current;
+    const notice = page?.resultNotice;
+    if (!visible || !node || !botId || !taskId || !notice || task?.resultUnread !== true || task.resultNotice !== notice || typeof IntersectionObserver !== "function") return void 0;
+    let stopped = false;
+    let intersecting = false;
+    let intersection;
+    let pending = false;
+    let done = false;
+    let timer2;
+    let frame3;
+    const shown = () => {
+      if (!intersecting || !intersection || document.visibilityState !== "visible" || !document.hasFocus() || !node.isConnected) return false;
+      for (let el = node; el; el = el.parentElement) {
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0) return false;
+      }
+      const top = document.elementFromPoint(intersection.left + intersection.width / 2, intersection.top + intersection.height / 2);
+      return top === node || node.contains(top);
+    };
+    const attempt = () => {
+      if (stopped || pending || done || frame3 !== void 0) return;
+      clearTimeout(timer2);
+      timer2 = void 0;
+      if (!shown()) {
+        if (intersecting && document.visibilityState === "visible" && document.hasFocus()) timer2 = setTimeout(attempt, 500);
+        return;
+      }
+      frame3 = requestAnimationFrame(() => {
+        frame3 = requestAnimationFrame(() => {
+          frame3 = void 0;
+          if (stopped || pending || !shown()) {
+            attempt();
+            return;
+          }
+          pending = true;
+          Promise.resolve(actionsRef.current?.openedTask?.(botId, taskId, roomId, notice)).then(() => {
+            done = true;
+          }).catch(() => {
+            if (!stopped) timer2 = setTimeout(attempt, 3e3);
+          }).finally(() => {
+            pending = false;
+          });
+        });
+      });
+    };
+    const observer2 = new IntersectionObserver((entries2) => {
+      const entry = entries2.find((item) => item.target === node);
+      intersecting = Boolean(entry?.isIntersecting && entry.intersectionRatio > 0);
+      intersection = entry?.intersectionRect;
+      if (intersecting) attempt();
+    }, { root: scrollRef.current, threshold: 0 });
+    observer2.observe(node);
+    document.addEventListener("visibilitychange", attempt);
+    window.addEventListener("focus", attempt);
+    return () => {
+      stopped = true;
+      observer2.disconnect();
+      document.removeEventListener("visibilitychange", attempt);
+      window.removeEventListener("focus", attempt);
+      clearTimeout(timer2);
+      cancelAnimationFrame(frame3);
+    };
+  }, [page, botId, taskId, roomId, task?.resultNotice, task?.resultUnread, visible]);
   const loadEarlier = async () => {
     const readTask = actionsRef.current?.readTask;
     if (!nextCursor || loadingMore || !botId || !taskId || typeof readTask !== "function") return;
@@ -47838,6 +47947,9 @@ function TaskReaderView({ bot, task, actions }) {
     return key === null || !latestSeqs.has(key);
   });
   const items = [...uniqueOlder, ...latestItems];
+  const lastResultIndex = Number.isInteger(page?.resultIndex) ? page.resultIndex : -1;
+  const resultEntry = latestItems[lastResultIndex];
+  const resultIndex = page?.resultEmpty || resultEntry?.kind !== "bot" || !resultEntry.text ? -1 : uniqueOlder.length + lastResultIndex;
   const origin = taskOriginLabel(task.origin);
   const hasBotReply = items.some((entry) => entry.kind === "bot");
   return (0, import_react40.createElement)(
@@ -47919,7 +48031,7 @@ function TaskReaderView({ bot, task, actions }) {
         if (entry.kind === "bot") {
           return entry.text ? (0, import_react40.createElement)(
             "div",
-            { key, className: "bt-tread-row is-bot" },
+            { key, ref: idx === resultIndex ? resultRef : void 0, className: "bt-tread-row is-bot" },
             (0, import_react40.createElement)("div", { className: "bt-tread-bot" }, (0, import_react40.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: entry.text, labels: mdLabels(), variant: "compact" }))
           ) : null;
         }
@@ -47928,6 +48040,7 @@ function TaskReaderView({ bot, task, actions }) {
         }
         return null;
       }),
+      page?.resultNotice && (page.resultEmpty || page.resultNoReply && task.summary) ? (0, import_react40.createElement)("div", { ref: resultRef, className: "bt-tread-empty" }, page.resultNoReply ? task.summary : t("No reply text")) : null,
       active && !loading && !hasBotReply ? (0, import_react40.createElement)(
         "div",
         { className: "bt-tread-live" },
@@ -47946,7 +48059,9 @@ function DetailsTaskList({ tasks, sessionId, showBot = false, actions, run: run2
     void Promise.resolve(run2 ? run2(actions.stopTask(botId, taskId)) : actions.stopTask(botId, taskId)).finally(() => setStoppingId((curr) => curr === taskId ? null : curr));
   };
   const activeList = tasks.filter(isActiveTask);
-  const doneList = tasks.filter((task) => !isActiveTask(task));
+  const needsFollowUp = (task) => task.roomId === void 0 && task.status === "completed" && task.needsFollowUp === true;
+  const followUpList = tasks.filter(needsFollowUp);
+  const doneList = tasks.filter((task) => !isActiveTask(task) && !needsFollowUp(task));
   const renderGroup = (title, list) => {
     if (list.length === 0) return null;
     return (0, import_react40.createElement)(
@@ -47995,6 +48110,7 @@ function DetailsTaskList({ tasks, sessionId, showBot = false, actions, run: run2
                 "div",
                 { className: "bt-tlist-sub" },
                 (0, import_react40.createElement)("span", { className: "bt-btask-status", "data-status": task.status }, taskStatusLabel(task.status)),
+                task.status === "completed" && task.resultUnread === true ? (0, import_react40.createElement)(import_react40.Fragment, null, (0, import_react40.createElement)("span", { "aria-hidden": true }, "·"), (0, import_react40.createElement)("span", { className: "bt-tlist-unread" }, t("Unread result"))) : null,
                 origin ? (0, import_react40.createElement)(import_react40.Fragment, null, (0, import_react40.createElement)("span", { "aria-hidden": true }, "·"), (0, import_react40.createElement)("span", null, origin)) : null,
                 active && typeof task.startedAt === "number" ? (0, import_react40.createElement)(Elapsed, { at: task.startedAt, className: "bt-task-row-time" }) : task.endedAt ? (0, import_react40.createElement)(import_react40.Fragment, null, (0, import_react40.createElement)("span", { "aria-hidden": true }, "·"), (0, import_react40.createElement)("span", { className: "bt-task-row-time" }, relativeShort(task.endedAt))) : null
               )
@@ -48014,6 +48130,7 @@ function DetailsTaskList({ tasks, sessionId, showBot = false, actions, run: run2
     "div",
     { className: "bt-drawer-tasks" },
     renderGroup(t("Active"), activeList),
+    renderGroup(t("Needs follow-up"), followUpList),
     renderGroup(t("Completed"), doneList)
   );
 }
@@ -48023,6 +48140,9 @@ var TASKS_CSS = `
 .bt-task-pill:hover{background:color-mix(in srgb,var(--bt-accent) 20%,transparent)}
 .bt-task-pill[data-approval]{background:color-mix(in srgb,var(--bt-star) 14%,transparent);color:var(--bt-warn)}
 .bt-task-pill[data-approval]:hover{background:color-mix(in srgb,var(--bt-star) 22%,transparent)}
+.bt-task-pill[data-unread]{background:color-mix(in srgb,var(--bt-green) 12%,transparent);color:var(--bt-green)}
+.bt-dot-task-result{background:var(--bt-green)}
+.bt-tlist-unread{color:var(--bt-green);font-weight:600}
 .bt-task-pill-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
 .bt-task-pill-n{line-height:1}
 .bt-tile .bt-task-pill{margin-top:4px}
@@ -50165,7 +50285,11 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     actions.openSession(id);
     actions.openTaskDeck?.(id);
   };
-  const label = [bot.name, main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", taskCounts.active > 0 ? t("{count} background tasks running", { count: taskCounts.active }) : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
+  const openResults = () => {
+    actions.openSession(id);
+    actions.showDetails?.(id, "tasks");
+  };
+  const label = [bot.name, main ? t("Main Bot") : "", pinned ? t("Pinned") : "", running || away ? t("Working") : "", taskCounts.active > 0 ? t("{count} background tasks running", { count: taskCounts.active }) : "", taskCounts.unread > 0 ? t("{count} unread task results", { count: taskCounts.unread }) : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
   if (tile && wide) {
     return (0, import_react47.createElement)("div", { className: "bt-tile-wrap" }, (0, import_react47.createElement)(
       "button",
@@ -50183,7 +50307,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
       alert && !active && state !== "alert" ? (0, import_react47.createElement)("span", { className: "bt-dot bt-dot-wait", "aria-hidden": true }) : null,
       (0, import_react47.createElement)("span", { className: "bt-tile-name" }, bot.name),
       bot.role ? (0, import_react47.createElement)("span", { className: "bt-chip" }, bot.role) : null,
-      (0, import_react47.createElement)(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })
+      (0, import_react47.createElement)(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, unread: taskCounts.unread, onClick: openTasks, onUnread: openResults })
     ));
   }
   return (0, import_react47.createElement)(
@@ -50206,10 +50330,10 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
     wide ? (0, import_react47.createElement)(
       "span",
       { className: "bt-row-body" },
-      (0, import_react47.createElement)("span", { className: "bt-row-name" }, (0, import_react47.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react47.createElement)(AgentBadge, { engine: bot.engine }) : null, pinned ? (0, import_react47.createElement)(PinMark) : null, (0, import_react47.createElement)(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })),
+      (0, import_react47.createElement)("span", { className: "bt-row-name" }, (0, import_react47.createElement)("span", { className: "bt-row-title" }, bot.name), bot.engine ? (0, import_react47.createElement)(AgentBadge, { engine: bot.engine }) : null, pinned ? (0, import_react47.createElement)(PinMark) : null, (0, import_react47.createElement)(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, unread: taskCounts.unread, onClick: openTasks, onUnread: openResults })),
       waitLine ? (0, import_react47.createElement)("span", { className: "bt-row-preview bt-row-preview-wait" }, waitLine) : runningLine ? (0, import_react47.createElement)("span", { className: "bt-row-preview" }, runningLine) : awayLine ? (0, import_react47.createElement)("span", { className: "bt-row-preview" }, awayLine) : deferredWaitLine ? (0, import_react47.createElement)("span", { className: "bt-row-preview bt-row-preview-wait" }, deferredWaitLine) : waitsFor ? (0, import_react47.createElement)("span", { className: "bt-row-preview" }, waitsFor) : preview ? (0, import_react47.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
-    wide && alert && !active ? (0, import_react47.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react47.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react47.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
+    wide && alert && !active ? (0, import_react47.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react47.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && taskCounts.unread > 0 ? (0, import_react47.createElement)("span", { className: "bt-dot bt-dot-task-result", "aria-hidden": true }) : !wide && !active && (alert || unread) ? (0, import_react47.createElement)("span", { className: `bt-dot${alert ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
   );
 }, sameBotRow, "BotRow");
 var sameRoomRow = (a, b2) => a.room === b2.room && a.wide === b2.wide && a.marked === b2.marked && a.actions === b2.actions && a.onDragStart === b2.onDragStart && a.useSessions === b2.useSessions && a.useSessionStatus === b2.useSessionStatus && a.useSessionRetainInfo === b2.useSessionRetainInfo && a.useWork === b2.useWork && a.roster.byId === b2.roster.byId && a.roster.inbox === b2.roster.inbox;
@@ -50234,7 +50358,11 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
     actions.openSession(id);
     actions.openTaskDeck?.(id);
   };
-  const label = [room2.name, pinned ? t("Pinned") : "", members.length > 0 ? t("Working") : "", taskCounts.active > 0 ? t("{count} background tasks running", { count: taskCounts.active }) : "", waitLine ?? ""].filter(Boolean).join(", ");
+  const openResults = () => {
+    actions.openSession(id);
+    actions.showDetails?.(id, "tasks");
+  };
+  const label = [room2.name, pinned ? t("Pinned") : "", members.length > 0 ? t("Working") : "", taskCounts.active > 0 ? t("{count} background tasks running", { count: taskCounts.active }) : "", taskCounts.unread > 0 ? t("{count} unread task results", { count: taskCounts.unread }) : "", waitLine ?? ""].filter(Boolean).join(", ");
   return (0, import_react47.createElement)(
     "button",
     {
@@ -50258,10 +50386,10 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
     wide ? (0, import_react47.createElement)(
       "span",
       { className: "bt-row-body" },
-      (0, import_react47.createElement)("span", { className: "bt-row-name" }, (0, import_react47.createElement)("span", { className: "bt-row-title" }, room2.name), pinned ? (0, import_react47.createElement)(PinMark) : null, (0, import_react47.createElement)(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, onClick: openTasks })),
+      (0, import_react47.createElement)("span", { className: "bt-row-name" }, (0, import_react47.createElement)("span", { className: "bt-row-title" }, room2.name), pinned ? (0, import_react47.createElement)(PinMark) : null, (0, import_react47.createElement)(SidebarTaskPill, { active: taskCounts.active, waitingApproval: taskCounts.waitingApproval, unread: taskCounts.unread, onClick: openTasks, onUnread: openResults })),
       approval ? (0, import_react47.createElement)("span", { className: "bt-row-preview bt-row-preview-wait" }, waitLine) : workingLine ? (0, import_react47.createElement)("span", { className: "bt-row-preview" }, workingLine) : preview ? (0, import_react47.createElement)("span", { className: "bt-row-preview" }, preview) : null
     ) : null,
-    wide && approval && !active ? (0, import_react47.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react47.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && !active && (approval || unread) ? (0, import_react47.createElement)("span", { className: `bt-dot${approval ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
+    wide && approval && !active ? (0, import_react47.createElement)("span", { className: "bt-unread bt-unread-wait", "aria-hidden": true }) : wide && unread && !active ? (0, import_react47.createElement)("span", { className: "bt-unread", "aria-hidden": true }) : !wide && taskCounts.unread > 0 ? (0, import_react47.createElement)("span", { className: "bt-dot bt-dot-task-result", "aria-hidden": true }) : !wide && !active && (approval || unread) ? (0, import_react47.createElement)("span", { className: `bt-dot${approval ? " bt-dot-wait" : ""}`, "aria-hidden": true }) : null
   );
 }, sameRoomRow, "RoomRow");
 var agentSessionTitle = (session) => session.title === "" ? t("New session") : session.title;
@@ -75069,7 +75197,13 @@ function BotPanel({ pane, leaving, room: room2, overlay, roster, actions, useSes
       { key: "workspace", className: "bt-panel-view bt-panel-workspace", hidden: view !== "workspace" },
       workspace.render(workspace.active, view === "workspace")
     ) : null,
-    view === "workspace" ? !hasWs ? (0, import_react98.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react98.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : view === "side" && sideChat ? (0, import_react98.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react98.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : view === "task" && taskEntry && taskBot ? (0, import_react98.createElement)("div", { key: `task:${taskEntry.id}`, className: "bt-panel-view" }, (0, import_react98.createElement)(TaskReaderView, { bot: taskBot, task: taskEntry, actions: panelActions })) : view === "swarm" && swarmEntry ? (0, import_react98.createElement)("div", { key: `swarm:${swarmEntry.id}`, className: "bt-panel-view" }, (0, import_react98.createElement)(SwarmBoardPanel, { swarmId: swarmEntry.id, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react98.createElement)(
+    view === "workspace" ? !hasWs ? (0, import_react98.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react98.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : view === "side" && sideChat ? (0, import_react98.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react98.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : view === "task" && taskEntry && taskBot ? (0, import_react98.createElement)("div", { key: `task:${taskEntry.id}`, className: "bt-panel-view" }, (0, import_react98.createElement)(TaskReaderView, {
+      bot: taskBot,
+      task: taskEntry,
+      actions: panelActions,
+      roomId: roomSubject?.id,
+      visible: !leaving && !settling && (taskEntry.roomId === void 0 ? pane.id === taskBot.id : roomSubject?.id === taskEntry.roomId && roomSubject.members?.includes(taskBot.id))
+    })) : view === "swarm" && swarmEntry ? (0, import_react98.createElement)("div", { key: `swarm:${swarmEntry.id}`, className: "bt-panel-view" }, (0, import_react98.createElement)(SwarmBoardPanel, { swarmId: swarmEntry.id, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react98.createElement)(
       "div",
       { key: `details:${subjectId}:${pane.renaming ? "rename" : ""}:${pane.tab ?? ""}`, className: "bt-panel-view" },
       (0, import_react98.createElement)(DetailsDrawer, {

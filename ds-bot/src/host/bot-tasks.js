@@ -499,7 +499,8 @@ export function install(rt) {
       task.from === id || task.inheritedSegments?.some(segment => segment.sessionId === id)))
 
   const retiredTasks = () => Array.isArray(state.retiredTasks) ? state.retiredTasks : []
-  const hasExcessSettledTasks = bot => tasksOf(bot).filter(task => !isActiveTask(task)).length > MAX_SETTLED_TASKS
+  const mayPrune = task => !isActiveTask(task) && task.needsFollowUp !== true && task.ownerAcceptance === undefined && task.resultUnread !== true
+  const hasExcessSettledTasks = bot => tasksOf(bot).filter(mayPrune).length > MAX_SETTLED_TASKS
   const pendingHandoff = botId => Array.isArray(state.pendingHandoffInputs)
     && state.pendingHandoffInputs.some(item => item?.botId === botId)
   const reportPending = (taskId) => {
@@ -522,7 +523,7 @@ export function install(rt) {
   }
 
   function pruneSettledTasks(bot, keepSessions) {
-    const settled = tasksOf(bot).filter(task => !isActiveTask(task))
+    const settled = tasksOf(bot).filter(mayPrune)
     const excess = settled.length - MAX_SETTLED_TASKS
     if (excess <= 0) return []
     const dropped = new Set()
@@ -771,6 +772,14 @@ export function install(rt) {
     return replies.join('\n\n').trim()
   }
 
+  const lastReplySeqOf = (session) => {
+    const events = session?.snapshotEvents?.() ?? []
+    const start = events.findLastIndex(event => event.type === 'turn/start')
+    const last = events.slice(start < 0 ? 0 : start).findLast(event =>
+      event.type === 'assistant/message' && textOf(event.data?.message?.content ?? []).trim() !== '')
+    return Number.isInteger(last?.seq) ? last.seq : undefined
+  }
+
   const statusOf = (task) => {
     if (task === undefined) return undefined
     if (!isActiveTask(task)) return task.status
@@ -794,15 +803,24 @@ export function install(rt) {
     ...(task.workDir ? { workDir: task.workDir } : {}),
     ...(task.summary ? { summary: task.summary } : {}),
     ...(task.error ? { error: task.error } : {}),
+    ...(task.needsFollowUp === true ? { needsFollowUp: true } : {}),
+    ...(task.resultNotice ? { resultNotice: task.resultNotice, resultUnread: task.resultUnread === true } : {}),
     running: isActiveTask(task) && (rt.live.get(task.sessionId)?.turn !== undefined || (rt.runningJobs?.(task.sessionId)?.length ?? 0) > 0),
   }))
 
   rt.isTaskSettling = taskId => settling.has(taskId)
 
+  const ownReportTarget = (bot, task) => {
+    // A moved foreground task can be followed by another move; report to the current chat.
+    return task.origin === 'fg-handoff' || threadOfPart(bot, task.from)?.thread === 'task'
+      ? rt.chatOf(bot.id)
+      : (threadCurrentOfPart(bot, task.from) ?? rt.chatOf(bot.id))
+  }
+
   // Settles a task into a terminal state (`completed`, `failed`, `stopped`, `interrupted`),
   // closes any parent handoff sub-work, notifies the foreground chat via `rt.deliver`
   // (restoring IM origin if captured), and fires `onTaskEvent`.
-  async function settleTask(bot, task, outcome, { text = '', error, notifyForeground = true, settleWork = true } = {}) {
+  async function settleTask(bot, task, outcome, { text = '', error, notifyForeground = true, settleWork = true, outputCutOff = false, resultTurn } = {}) {
     if (settling.has(task.id) || !isActiveTask(task)) return
     settling.add(task.id)
     let settled = false
@@ -811,9 +829,23 @@ export function install(rt) {
       task.status = outcome
       task.updatedAt = now
       task.endedAt = now
+      if (outcome === 'completed') {
+        task.resultNotice = randomBytes(12).toString('hex')
+        task.resultUnread = true
+        if (Number.isInteger(resultTurn)) task.resultTurn = resultTurn
+        const resultSeq = lastReplySeqOf(ctx.get('agents')?.get(task.sessionId)?.session)
+        if (Number.isInteger(resultSeq)) task.resultSeq = resultSeq
+      }
       if (error !== undefined && error !== '') task.error = oneLine(error, 300)
 
+      if (outcome === 'completed' && (outputCutOff || task.reviewResult === true) && task.roomId === undefined && task.origin !== 'bot-handoff') {
+        const ownerChat = rt.chatOf(bot.id)
+        if (ownerChat !== undefined && ownReportTarget(bot, task) === ownerChat) task.needsFollowUp = true
+      }
       const fullText = String(text ?? '').trim()
+      if (outcome === 'completed' && (outputCutOff ? fullText === cutOffText('') : task.needsFollowUp === true && fullText === '')) {
+        task.resultNoReply = true
+      }
       if (fullText !== '') {
         task.summary = oneLine(fullText, SUMMARY_MAX)
         if (fullText.length > REPORT_MAX) {
@@ -861,10 +893,19 @@ export function install(rt) {
           let body
           let note
           if (outcome === 'completed') {
-            note = `"${task.title}" (${task.id}) finished`
+            const unverified = (outputCutOff || task.needsFollowUp === true) && task.roomId === undefined && ownReportTarget(bot, task) === rt.chatOf(bot.id)
+            note = `"${task.title}" (${task.id}) ${unverified ? '— Run ended — result unverified' : 'finished'}`
             body = fullText.length > REPORT_MAX
-              ? `${fullText.slice(0, REPORT_MAX)}…\n[Truncated at ${REPORT_MAX} characters. Call task_read(task: "${task.id}") for the full report.]`
+              ? `${fullText.slice(0, REPORT_MAX)}…\n[Truncated at ${REPORT_MAX} characters. Call task_read(task: "${task.id}") for the ${unverified ? 'recorded output' : 'full report'}.]`
               : (fullText || '(no reply text)')
+            if (unverified && fullText.length <= REPORT_MAX) body += `\n\n[Call task_read(task: "${task.id}") to review the recorded output.]`
+            if (unverified && task.needsFollowUp === true) {
+              const reason = outputCutOff ? '' : ' Owner review was requested at launch.'
+              const next = task.resultNoReply === true
+                ? 'No result was recorded to accept.'
+                : 'After checking this exact result against the requested deliverable, use task_accept with the result notice from task_list and your verification evidence.'
+              body += `\n\n[Needs follow-up.${reason} ${next}]`
+            }
           } else if (outcome === 'failed') {
             note = `"${task.title}" (${task.id}) failed`
             body = `This background task failed: ${task.error ?? 'unknown error'}.${fullText ? `\n\nLast output:\n${fullText.slice(0, REPORT_MAX)}` : ''}`
@@ -981,6 +1022,8 @@ export function install(rt) {
           ...(task.error !== undefined ? { error: task.error } : {}),
           ...(task.summary !== undefined ? { summary: task.summary } : {}),
           ...(task.reportFile !== undefined ? { reportFile: task.reportFile } : {}),
+          ...(task.resultNotice !== undefined ? { resultNotice: task.resultNotice, resultUnread: task.resultUnread,
+            resultTurn: task.resultTurn, resultSeq: task.resultSeq, resultNoReply: task.resultNoReply, needsFollowUp: task.needsFollowUp } : {}),
           ...(task.workId !== undefined ? { workId: task.workId, workTitle: task.title, workResult: workResultSummary } : {}),
           ...(handoffPlan?.snapshot ?? {}),
         },
@@ -1047,11 +1090,7 @@ export function install(rt) {
           return
         }
       } else {
-        // Keep moved-foreground reports targeting the latest foreground chat even if
-        // `task.from` was later moved into a second successive background task.
-        targetSession = task.origin === 'fg-handoff' || threadOfPart(bot, task.from)?.thread === 'task'
-          ? rt.chatOf(bot.id)
-          : (threadCurrentOfPart(bot, task.from) ?? rt.chatOf(bot.id))
+        targetSession = ownReportTarget(bot, task)
       }
 
       try {
@@ -1085,7 +1124,7 @@ export function install(rt) {
   }
 
   // Starts a background task for a Bot from either its foreground own chat or a group member Session.
-  async function startTask(fromSessionId, { title, brief, workdir }, exec, options = {}) {
+  async function startTask(fromSessionId, { title, brief, workdir, review_result }, exec, options = {}) {
     const api = options.api === true
     if (rt.taskOwners?.has(fromSessionId)) {
       throw Object.assign(new Error('Background tasks cannot start nested background tasks. Finish this task and report back to your chat instead.'), { code: 'bot/invalid' })
@@ -1172,6 +1211,7 @@ export function install(rt) {
       ...(api ? { origin: 'api' } : {}),
       ...(room !== undefined ? { roomId: room.id } : {}),
       ...(inherited.length > 0 ? { inheritedSegments: inherited } : {}),
+      ...(review_result === true && room === undefined && fromSessionId === rt.chatOf(bot.id) ? { reviewResult: true } : {}),
       ...(taskWorkId !== undefined ? { workId: taskWorkId, parentWorkId: parentWork } : {}),
       ...(imOrigin !== undefined ? { imOrigin } : {}),
       ...(dispatchApprovalOrigin !== undefined ? { dispatchApprovalOrigin } : {}),
@@ -1340,7 +1380,7 @@ export function install(rt) {
       // A child work can already be closed while its reply still waits for replay.
       if (hasWakingInboxInput(agent) || rt.unreadOf?.(sessionId)?.length > 0) return false
     }
-    await handleTurnEnd(bot, task, reason, failure, said)
+    await handleTurnEnd(bot, task, reason, failure, said, events[lastStart]?.data?.turn)
     return true
   }
 
@@ -2850,7 +2890,9 @@ export function install(rt) {
         }
       }
       const inherited = slimSegments(bot)
+      const root = rt.forkCacheRoot?.(oldSid) ?? oldSid
       const task = {
+        ...(root !== oldSid ? { cacheAffinity: { sessionId: oldSid, root } } : {}),
         id: newId(),
         title,
         brief: title,
@@ -2868,6 +2910,8 @@ export function install(rt) {
       }
       ;(bot.tasks ??= []).push(task)
       bot.sessionId = newSid
+      if (forked) bot.cacheAffinity = { sessionId: newSid, root }
+      else delete bot.cacheAffinity
       foregroundEpochs.set(bot.id, (foregroundEpochs.get(bot.id) ?? 0) + 1)
       rt.chatOwners.set(newSid, bot.id)
       rt.taskOwners.set(oldSid, { botId: bot.id, taskId: task.id })
@@ -3525,14 +3569,14 @@ export function install(rt) {
 
     const failure = reason?.kind === 'error' ? turnFailure(reason.error) : undefined
     const said = lastReplyOf(session, task.workDir)
-    queueMicrotask(() => void handleTurnEnd(bot, task, reason, failure, said)
+    queueMicrotask(() => void handleTurnEnd(bot, task, reason, failure, said, event.data?.turn)
       .catch(error => rt.warn('ds-bot: settling task %s failed: %s', task.id, error)))
   })
   ctx.on?.('agent/disposed', ({ agent }) => {
     if (agent?.id !== undefined) forgetTaskSession(agent.id)
   })
 
-  async function handleTurnEnd(bot, task, reason, failure, said) {
+  async function handleTurnEnd(bot, task, reason, failure, said, resultTurn) {
     if (!isActiveTask(task) || settling.has(task.id)) return
     // 3. Turn cancelled externally (not disposed, not already stopped).
     if (reason?.kind === 'aborted') {
@@ -3582,8 +3626,9 @@ export function install(rt) {
       }
       return
     }
-    const finalText = reason?.kind === 'max-tokens' ? cutOffText(said) : said
-    await settleTask(bot, task, 'completed', { text: finalText, notifyForeground: true })
+    const outputCutOff = reason?.kind === 'max-tokens'
+    const finalText = outputCutOff ? cutOffText(said) : said
+    await settleTask(bot, task, 'completed', { text: finalText, notifyForeground: true, outputCutOff, resultTurn })
   }
 
   const callerScopeOf = (exec) => {
@@ -3638,6 +3683,7 @@ export function install(rt) {
       title: { type: 'string', required: true, description: `Short name for the task, at most ${TITLE_MAX} characters, in the user's language` },
       brief: { type: 'string', required: true, description: 'Clear goal, scope, and what to report back' },
       workdir: { type: 'string', description: 'Optional separate working folder (e.g. a git worktree) for this task' },
+      review_result: { type: 'boolean', description: 'Set true only when owner review was explicitly requested for this assignment. In your current own chat, the run still ends normally, but the result needs follow-up until you check the deliverable and use task_accept. Ignored in groups.' },
     },
     output,
     async execute(args, exec) {
@@ -3707,7 +3753,36 @@ export function install(rt) {
       const scope = callerScopeOf(exec)
       const list = scope === undefined ? [] : scopedTasksOf(scope.bot, scope.roomId)
       if (list.length === 0) return 'No background tasks.'
-      return list.map(task => `${task.id} · ${task.title} · ${statusOf(task)} · started ${new Date(task.startedAt).toISOString()}`).join('\n')
+      return list.map(task => {
+        const followUp = task.needsFollowUp === true ? ' · Needs follow-up' : ''
+        const notice = followUp !== '' && task.resultNoReply !== true && task.resultNotice ? ` · result notice ${task.resultNotice}` : ''
+        return `${task.id} · ${task.title} · ${statusOf(task)}${followUp}${notice} · started ${new Date(task.startedAt).toISOString()}`
+      }).join('\n')
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
+    name: 'task_accept',
+    description: 'In your own chat, accept one of your background task results after checking that exact result against the requested deliverable. This clears a result follow-up only; it does not grant any approval.',
+    parameters: {
+      task: { type: 'string', required: true, description: 'Exact task id from task_list' },
+      resultNotice: { type: 'string', required: true, description: 'Exact result notice from task_list' },
+      evidence: { type: 'string', required: true, description: 'What you checked and what passed, in at most 500 characters' },
+    },
+    output,
+    async execute({ task, resultNotice, evidence }, exec) {
+      try {
+        await rt.load()
+        const blocked = rejectIfTask(exec)
+        if (blocked !== undefined) return blocked
+        const result = await rt.acceptTaskResult(exec.agent?.id, task, resultNotice, evidence)
+        if (result === 'accepted') return `Accepted the exact result of task ${task}; its result follow-up is closed.`
+        if (result === 'invalid-evidence') return 'Provide verification evidence in 1–500 characters.'
+        if (result === 'no-match') return 'No matching reviewable result in your own chat. Check the task id and result notice.'
+      } catch (error) {
+        rt.warn('ds-bot: task result acceptance not confirmed: %s', error)
+      }
+      return 'Acceptance could not be confirmed. Do not report the result as accepted; reload and retry the same task id and result notice.'
     },
   }))
 

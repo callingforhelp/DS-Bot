@@ -8,6 +8,8 @@ node_modules/
 /app/dist-next/
 /app/build/runtime/
 /app/build/runtime-cache/
+/app/build/metered-adapter/state.json
+/app/build/metered-adapter/types-replay.tmp/
 
 # A DeepSeek Harness checkout for the tests and the test bench.
 /deepseek-harness/

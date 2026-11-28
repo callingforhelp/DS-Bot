@@ -76,6 +76,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on session/event',
     'effect ds-bot: lost hand-offs',
     'on agent/pre-step',
+    'on agent/pre-step',
     'effect ds-bot: privacy cache',
     'on tools/execute',
     'on session-manager/session-deleted',
@@ -137,6 +138,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/request-error (prepend)',
     'on agent/request-error (prepend)',
     'effect ds-bot: hand on input kept in earlier parts',
+    'on agent/inbox/inserted',
     'on workspace/session-stop',
     'on workspace/session-activity',
     'on agent/status',
@@ -229,6 +231,9 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'prompt bot-cloud-runtime 645',
     'effect ds-bot: cloud prompt router',
     'effect ds-bot: cloud runtime poll',
+    'on llm/stream',
+    'on llm-pi-ai/cache-key',
+    'on llm-pi-ai/request-headers',
   ])
 })
 

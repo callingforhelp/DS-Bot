@@ -745,10 +745,14 @@ class BrokerTest(unittest.TestCase):
         self.assertTrue(rec["ok"])
         self.assertEqual(rec["count"], 2)
         resolved_ids = {d["decision_id"] for d in rec["resolved"]}
-        self.assertEqual(
-            resolved_ids,
-            {drop_d["decision"]["decision_id"], null_key_d["decision"]["decision_id"]},
-        )
+        self.assertEqual(resolved_ids, {null_key_d["decision"]["decision_id"]})
+        unknown, = rec["unknown"]
+        self.assertEqual(unknown["decision_id"], drop_d["decision"]["decision_id"])
+        self.assertEqual(unknown["status"], "unknown")
+        self.assertIsNone(unknown["choice"])
+        self.assertIsNone(unknown["resolved_by"])
+        self.assertIsNone(unknown["resolved_at"])
+        self.assertIsNone(unknown["resume_job_id"])
         for item in rec["resolved"]:
             self.assertEqual(item["status"], "resolved")
             self.assertEqual(item["choice"], "(answered in DS Bot.app)")

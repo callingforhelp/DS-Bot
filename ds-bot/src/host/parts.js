@@ -172,12 +172,41 @@ export function historyEntry(event, group) {
   return { answer: false, who: ours ? 'bot' : 'user', text: skipped ? '' : text, keepAnswers: !skipped || (ours && source.resume === true) }
 }
 
+// Iterates Markdown lines outside CommonMark fenced code blocks (` ``` ` / `~~~`).
+// Backtick openers reject info strings containing backticks so inline code spans like
+// ```foo``` are never misread as opening fences.
+function forEachOutsideFence(lines, fn) {
+  let fenceChar = ''
+  let fenceLen = 0
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (fenceChar === '') {
+      const open = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line)
+      if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+        fenceChar = open[1][0]
+        fenceLen = open[1].length
+        continue
+      }
+      fn(line, i)
+    } else {
+      const close = new RegExp(`^ {0,3}${fenceChar === '`' ? '`' : '~'}{${fenceLen},}[ \\t]*$`)
+      if (close.test(line)) {
+        fenceChar = ''
+        fenceLen = 0
+      }
+    }
+  }
+}
+
 // A note with every heading in order but some translated (e.g. "## 目标" for "## Goals")
 // gets the headings as written, so the note is not thrown away over its headings alone.
 // A known heading in another place (repeated or out of order) keeps the note as it is.
 export function canonicalHeadings(note, names) {
   const lines = note.split('\n')
-  const at = lines.flatMap((line, index) => /^##\s+\S/.test(line) ? [index] : [])
+  const at = []
+  forEachOutsideFence(lines, (line, index) => {
+    if (/^##\s+\S/.test(line)) at.push(index)
+  })
   const heading = index => lines[index].replace(/^##\s+/, '').trim()
   if (at.length !== names.length || at.every((index, n) => heading(index) === names[n])) return note
   if (at.some((index, n) => names.includes(heading(index)) && heading(index) !== names[n])) return note
@@ -248,21 +277,33 @@ export function install(rt) {
     if (!(check > 0)) return undefined
     return { check, hard: Math.ceil(check * 1.5) }
   }
-  async function roomMoveDecision(room, sessionId, agent) {
-    if (room === undefined || typeof rt.groupLinesAfter !== 'function' || isRoomBusy(room, { excludeSessionId: sessionId })) return undefined
+  function roomSizeReady(room, agent, idle) {
+    if (!room || rt.sessionOfRoom(room) !== agent.id || switches.has(agent.id) || readOnly()) return false
+    if (idle && !isAgentIdle(agent)) return false
+    return !isRoomBusy(room, { excludeSessionId: idle ? undefined : agent.id }) && !activeWorkSignals(agent).hasLiveActivity &&
+      state.questions?.[agent.id] === undefined && state.views?.[agent.id] === undefined
+  }
+  async function roomMoveDecision(room, sessionId, agent, { idle = false, idleBefore, dryRun = false } = {}) {
+    const ready = () => roomSizeReady(room, agent, idle)
+    if (!ready() || typeof rt.groupLinesAfter !== 'function') return undefined
     const lines = roomMoveLines()
     if (lines === undefined) return undefined
     const { rows, tokens, since } = await roomTranscript(room)
-    if (isRoomBusy(room, { excludeSessionId: sessionId })) return undefined
+    if (!ready() || (idleBefore !== undefined && rows.some(row => Number(row.time ?? row.at) > idleBefore))) return undefined
     if (tokens < lines.check) return undefined
     if (tokens >= lines.hard) return { action: 'switch', hard: true, tokens }
     let checked = roomStewardChecks.get(room.id)
-    if (checked !== undefined && checked.since !== since) {
+    if (checked !== undefined && (checked.since !== since || checked.sessionId !== sessionId)) {
       roomStewardChecks.delete(room.id)
       checked = undefined
     }
-    if (checked !== undefined && tokens < checked.tokens + ROOM_RECHECK_TOKENS) return undefined
-    roomStewardChecks.set(room.id, { since, tokens })
+    if (checked !== undefined && tokens < checked.tokens + ROOM_RECHECK_TOKENS) {
+      if (!checked.previewSwitch || tokens !== checked.tokens || rows.at(-1)?.seq !== checked.seq) return undefined
+      if (!dryRun) checked.previewSwitch = false
+      return { action: 'switch', hard: false, tokens }
+    }
+    checked = { since, sessionId, tokens, seq: rows.at(-1)?.seq }
+    roomStewardChecks.set(room.id, checked)
     const transcript = rows.slice(-STEWARD_LINES).reverse().map((row) => {
       const speaker = roomRowName(row)
       const user = row.kind === 'user' || speaker === 'User' || speaker === 'user'
@@ -270,10 +311,11 @@ export function install(rt) {
     })
     try {
       const action = await askSteward(agent, { midTurn: false, lines: transcript, group: true, roomDecision: true, checkpoints: room.parts?.length ?? 0 })
-      if (isRoomBusy(room, { excludeSessionId: sessionId })) {
-        roomStewardChecks.delete(room.id)
+      if (!ready()) {
+        if (roomStewardChecks.get(room.id) === checked) roomStewardChecks.delete(room.id)
         return undefined
       }
+      checked.previewSwitch = dryRun && action === 'switch'
       return action === 'switch' ? { action, hard: false, tokens } : undefined
     } catch (error) {
       rt.warn('ds-bot: the room size steward failed for %s; it is asked again as the transcript grows: %s', room.name, error)
@@ -921,8 +963,13 @@ export function install(rt) {
   const CHECKPOINT_RETRY_SHORTER = 'Your last checkpoint summary was cut off at the output limit. Write it again, much shorter (at most about 500 words): keep thinking minimal, skip prose, use terse bullets only, and keep exact identifiers, decisions, and remaining work.'
   const CHECKPOINT_PARTIAL_MIN = 200
   const noteRetryMissing = missing => `Your last note lacked these headings, so it was not used: ${missing.map(name => `"## ${name}"`).join(', ')}. Write the whole note again with every heading exactly as given, in English.`
-  const missingSections = note => NOTE_SECTIONS.map(([name]) => name)
-    .filter(name => !new RegExp(`^#{1,4}\\s*${escapeRegExp(name)}\\s*:?\\s*$`, 'mi').test(note))
+  const missingSections = (note) => {
+    const outside = []
+    forEachOutsideFence(String(note ?? '').split('\n'), line => outside.push(line))
+    const text = outside.join('\n')
+    return NOTE_SECTIONS.map(([name]) => name)
+      .filter(name => !new RegExp(`^#{1,4}\\s*${escapeRegExp(name)}\\s*:?\\s*$`, 'mi').test(text))
+  }
 
   // What a note may spend on reasoning and on output. Thinking counts against the same
   // output budget, so ask for the least the model offers — 'off' when it has one, else
@@ -3651,7 +3698,9 @@ export function install(rt) {
         // The room never receives the handoff as a message: the relay Session is only a
         // pipe, so the full package is stored in the segment itself.
         segment.handoff = text
-        await rt.commitRoomPart(room, agent.id, freshId, segment, () => !isRoomBusy(room, { excludeSessionId: agent.id }))
+        const sizeMove = job.reason === 'room-size' || job.reason === 'daily-sweep'
+        await rt.commitRoomPart(room, agent.id, freshId, segment, () => !isRoomBusy(room, { excludeSessionId: agent.id }) &&
+          (!sizeMove || (!activeWorkSignals(agent).hasLiveActivity && state.questions?.[agent.id] === undefined && state.views?.[agent.id] === undefined)))
         job.moved = true
         roomStewardChecks.delete(room.id)
         rt.warn('ds-bot: room handoff for %s is stored in room parts, but was not added to a memory index: unavailable on this version', room.name)
@@ -3778,8 +3827,17 @@ export function install(rt) {
     // The group's own Session moves for its folder and for the shared transcript's size:
     // its turns are synthesized relay calls, so the steward reads the group record instead.
     if (place.botId === undefined) {
-      const move = readOnly() ? undefined : await roomMoveDecision(rt.roomOf(place.roomId), agent.id, agent)
-      if (move?.action === 'switch') return switchBeforeStep(agent, payload, { hard: move.hard, reason: 'room-size' })
+      if (!checking.has(agent.id)) {
+        checking.add(agent.id)
+        try {
+          const move = await roomMoveDecision(rt.roomOf(place.roomId), agent.id, agent)
+          if (move?.action === 'switch') return await switchBeforeStep(agent, payload, { hard: move.hard, reason: 'room-size' })
+        } finally {
+          checking.delete(agent.id)
+        }
+      }
+      const running = switches.get(agent.id)
+      if (running !== undefined) return joinSwitch(agent, running, payload)
       return next()
     }
     if (!readOnly() && engineMoved(agent, place, payload.modelSelection)) return switchBeforeStep(agent, payload, { engine: true })
@@ -4197,6 +4255,23 @@ export function install(rt) {
     }
   }
 
+  async function checkIdleRoom(agent, room, { reason, dryRun = false, idleBefore } = {}) {
+    const eligible = () => roomSizeReady(room, agent, true)
+    if (checking.has(agent.id) || !eligible()) return
+    checking.add(agent.id)
+    try {
+      const move = await roomMoveDecision(room, agent.id, agent, { idle: true, idleBefore, dryRun })
+      if (!move || !eligible()) return
+      if (!dryRun) {
+        if (!await canMakeRoom(agent) || !eligible()) return
+        if (startSwitch(agent, { hard: move.hard, reason, idle: true }) === false) return
+      }
+      return { id: agent.id, action: 'switch', pSwitch: undefined, dryRun }
+    } finally {
+      checking.delete(agent.id)
+    }
+  }
+
   // Daily batch sweep: checks idle Bot/Room parts with the steward and rotates finished
   // work without touching active turns, waiting cards, or ongoing work.
   const DAILY_SWEEP_MS = 24 * 60 * 60 * 1000
@@ -4225,13 +4300,18 @@ export function install(rt) {
       if (placeKey !== undefined && rt.waitingView?.()[placeKey] !== undefined) continue
       if (state.questions?.[agent.id] !== undefined || state.views?.[agent.id] !== undefined) continue
       if (activeWorkSignals(agent).hasLiveActivity) continue
-      const tokens = tokensOf(agent.session)
-      if (tokens !== undefined && tokens < minTokens) continue
       const events = agent.session?.snapshotEvents?.() ?? []
       const lastEvent = events.at(-1)
       const lastTime = Number(lastEvent?.timestamp ?? lastEvent?.time ?? 0)
       if (Number.isFinite(lastTime) && lastTime > 0 && now - lastTime < idleMs) continue
 
+      if (place.botId === undefined) {
+        const result = await checkIdleRoom(agent, rt.roomOf(place.roomId), { reason: 'daily-sweep', dryRun, idleBefore: now - idleMs })
+        if (result) results.push(result)
+        continue
+      }
+      const tokens = tokensOf(agent.session)
+      if (tokens !== undefined && tokens < minTokens) continue
       const group = place.roomId !== undefined
       const lines = []
       for await (const line of partLines(agent.id, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES })) {
@@ -4244,11 +4324,11 @@ export function install(rt) {
       try {
         const local = localPart(agent.session)
         const checkpoints = local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(agent.session.deriveMessages())
-        const action = await askSteward(agent, { midTurn: false, lines, group, checkpoints, roomDecision: place.botId === undefined })
+        const action = await askSteward(agent, { midTurn: false, lines, group, checkpoints })
         if (action !== 'switch') continue
         const kevResult = lastKevDecisions.get(agent.id)
         if (!dryRun && !switches.has(agent.id) && await canMakeRoom(agent)) {
-          startSwitch(agent, { hard: place.botId === undefined, reason: 'daily-sweep', idle: true })
+          startSwitch(agent, { reason: 'daily-sweep', idle: true })
         }
         results.push({ id: agent.id, action: 'switch', pSwitch: kevResult?.pSwitch, dryRun })
       } finally {
@@ -4338,6 +4418,14 @@ export function install(rt) {
 
   ctx.on('agent/status', ({ agent, status }) => {
     if (status === 'idle') rt.retireSettledTasksAfterIdle?.(agent.id)
+    const roomId = status === 'idle' ? rt.roomOwners?.get(agent.id) : undefined
+    if (roomId !== undefined) {
+      const end = lastTurnEnd(agent)
+      if (end && end.data?.reason?.kind !== 'error') {
+        void checkIdleRoom(agent, rt.roomOf(roomId), { reason: 'room-size' })
+          .catch(error => rt.warn('ds-bot: relay context check for %s failed: %s', agent.id, error))
+      }
+    }
     if (status === 'idle' && rt.isBotSession(agent.id)) {
       releaseRescued(agent)
       const end = lastTurnEnd(agent)
@@ -4995,9 +5083,11 @@ export function install(rt) {
     let forked = false
     if (fork !== false && !isLocal && dir === defaultDir && typeof ctx.sessionController?.fork === 'function') {
       try {
+        const pin = rt.pinMeteredFork?.(fromSessionId)
         const res = await ctx.sessionController.fork({ sessionId: fromSessionId })
         if (typeof res?.sessionId === 'string' && res.sessionId !== '') {
           sessionId = res.sessionId
+          pin?.(sessionId)
           dshForked = true
           forked = true
         }
@@ -5074,6 +5164,7 @@ export function install(rt) {
       sessionId,
       segments: [],
       startSeq,
+      ...(dshForked ? { cacheAffinity: { sessionId, root: rt.forkCacheRoot?.(fromSessionId) ?? fromSessionId } } : {}),
       ...(workDir !== undefined ? { workDir } : {}),
     }
     ;(bot.tasks ??= []).push(stored)
@@ -5102,9 +5193,11 @@ export function install(rt) {
     // the new foreground opens a fresh Session + fresh CLI session seeded with handoff context.
     if (!isLocal && typeof ctx.sessionController?.fork === 'function') {
       try {
+        const pin = rt.pinMeteredFork?.(fromSessionId)
         const res = await ctx.sessionController.fork({ sessionId: fromSessionId })
         if (typeof res?.sessionId === 'string' && res.sessionId !== '') {
           sessionId = res.sessionId
+          pin?.(sessionId)
           forked = true
         }
       } catch {
@@ -5138,6 +5231,8 @@ export function install(rt) {
     const bot = rt.botOf(botId)
     const task = (bot?.tasks ?? []).find(item => item?.id === taskId)
     if (task === undefined) throw Object.assign(new Error('Unknown task'), { code: 'bot/not-found' })
+    const resultNotice = cursor === undefined && task.status === 'completed' ? task.resultNotice : undefined
+    const { sessionId: resultSession, resultTurn, resultSeq } = task
     const parts = [
       ...(task.segments ?? []).map(segment => ({ sessionId: segment.sessionId, startedAt: segment.startedAt, endedAt: segment.endedAt })),
       { sessionId: task.sessionId, startedAt: task.startedAt, endedAt: task.endedAt },
@@ -5165,9 +5260,16 @@ export function install(rt) {
         }
       }
     }
+    const page = await partPage(parts, index, cursor, steps, { taskView: true, ...(index === 0 && minSeq !== undefined && minSeq > 0 ? { minSeq } : {}) })
+    const summary = String(task.summary ?? '')
+    const resultIndex = page.items.findLastIndex(item => item.kind === 'bot' &&
+      Number.isInteger(resultTurn) && item.turn === resultTurn &&
+      Number.isInteger(resultSeq) && item.seq === resultSeq && String(item.text ?? '').trim() !== '')
     return {
       sessionId: parts.at(-1).sessionId,
-      ...(await partPage(parts, index, cursor, steps, { taskView: true, ...(index === 0 && minSeq !== undefined && minSeq > 0 ? { minSeq } : {}) })),
+      ...page,
+      ...(resultNotice && rt.botOf(botId)?.tasks?.find(item => item?.id === taskId) === task && task.sessionId === resultSession &&
+        task.resultNotice === resultNotice && task.resultTurn === resultTurn && task.resultSeq === resultSeq && task.status === 'completed' ? { resultNotice, resultEmpty: !summary, resultNoReply: task.resultNoReply === true, resultIndex } : {}),
     }
   }
 

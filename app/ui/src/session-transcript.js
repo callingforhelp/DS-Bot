@@ -223,10 +223,15 @@ function toResultBlock(prev, { seq, time, turn, step, content, isError, meta, er
  */
 export function extractTurnFacts(events, { roster, sessionId } = {}) {
   const turns = new Map()
+  const userMessages = []
   const hidden = turn => (roster?.exchangeTurns && sessionId ? isHiddenTurn(roster, sessionId, turn) : false)
   let openTurn
   for (const event of Array.isArray(events) ? events : []) {
     if (!event || typeof event !== 'object') continue
+    if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
+      const { text } = contentParts(Array.isArray(event.data.content) ? event.data.content : [])
+      userMessages.push({ seq: event.seq, time: event.time, text })
+    }
     const turn = event.data?.turn
     if (!Number.isInteger(turn) || hidden(turn)) continue
     const mark = Number.isFinite(event.time) ? { seq: event.seq, time: event.time } : { seq: event.seq }
@@ -250,7 +255,7 @@ export function extractTurnFacts(events, { roster, sessionId } = {}) {
       if (openTurn === turn) openTurn = undefined
     }
   }
-  return { turns, openTurn }
+  return { turns, openTurn, userMessages }
 }
 
 const hiddenTurn = (roster, sessionId, turn) => (roster?.exchangeTurns && sessionId ? isHiddenTurn(roster, sessionId, turn) : false)

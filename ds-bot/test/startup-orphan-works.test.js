@@ -18,6 +18,7 @@ const textOf = content => (Array.isArray(content) ? content.map(block => block?.
 
 const flushMicrotasks = async (rounds = 8) => {
   for (let i = 0; i < rounds; i += 1) await Promise.resolve()
+  await new Promise(resolve => setImmediate(resolve))
 }
 
 const seedTeam = (over = {}) => ({
@@ -160,7 +161,8 @@ test('empty inflight: orphan leaf work settles visibly, wakes parent without kil
 
   // After RESUME_DELAY_MS, reconcileOrphanWorks settles the leaf and wakes the parent.
   t.mock.timers.tick(3000)
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 80; i += 1) {
+    await realDelay(5)
     await flushMicrotasks()
     if (host.rt.state.works['w-leaf'] === undefined && host.agentOf('dm-b').calls.length > 0) break
   }
@@ -228,7 +230,8 @@ test('empty inflight: orphan leaf work with existing pair-ledger reply recovers 
   t.after(() => rmSync(home, { recursive: true, force: true }))
   await host2.rt.load()
   t.mock.timers.tick(3000)
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 80; i += 1) {
+    await realDelay(5)
     await flushMicrotasks()
     if (host2.rt.state.works['w-nested'] === undefined
       && host2.rt.state.works['w-top-answered'] === undefined
@@ -279,7 +282,8 @@ test('empty inflight: top-level orphan leaf and waiting_work background task han
   t.mock.timers.tick(0)
   await flushMicrotasks()
   t.mock.timers.tick(3000)
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 80; i += 1) {
+    await realDelay(5)
     await flushMicrotasks()
     if (host.rt.state.works['w-top'] === undefined
       && host.rt.state.works['w-bg'] === undefined
@@ -364,7 +368,8 @@ test('strict conservatism: never aborts paused, need_input, non-leaf, child/room
   t.mock.timers.tick(0)
   await flushMicrotasks()
   t.mock.timers.tick(3000)
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 80; i += 1) {
+    await realDelay(5)
     await flushMicrotasks()
     if (host.rt.state.works['w-true-orphan'] === undefined) break
   }
@@ -409,9 +414,10 @@ test('non-empty inflight: resumeAll protects resumed work while reconciling unre
   const host = startHost(t, { team, inflight, logs })
   await host.rt.load()
   t.mock.timers.tick(3000)
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 80; i += 1) {
+    await realDelay(5)
     await flushMicrotasks()
-    if (host.rt.state.works['w-orphan'] === undefined && host.agentOf('dm-b').calls.length > 0) break
+    if (host.rt.state.works['w-orphan'] === undefined && host.agentOf('dm-b').calls.length > 0 && host.agentOf('dm-a').calls.length > 0) break
   }
 
   assert.ok(host.rt.state.works['w-resumed'] !== undefined, 'resumed in-flight work stays open')
@@ -494,7 +500,8 @@ test('multi-child ledger recovery delivers EVERY child reply for the same parent
   })
 
   t.mock.timers.tick(3000)
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 80; i += 1) {
+    await realDelay(5)
     await flushMicrotasks()
     if (host2.rt.state.works['w-1'] === undefined
       && host2.rt.state.works['w-2'] === undefined
@@ -564,7 +571,8 @@ test('top-level orphan work with pair-ledger reply wakes waiting_work background
   t.mock.timers.tick(0)
   await flushMicrotasks()
   t.mock.timers.tick(3000)
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 80; i += 1) {
+    await realDelay(5)
     await flushMicrotasks()
     if (host2.rt.state.works['w-bg-answered'] === undefined && host2.agentOf('a-task-1').calls.length > 0) break
   }

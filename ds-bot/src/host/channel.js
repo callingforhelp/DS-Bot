@@ -644,7 +644,7 @@ export function install(rt) {
           return ok(rt.groupRelayReplies(body.sessionId, body.preview))
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
+          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, userBrief: true, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
           return ok(bot)
         }
         case 'update-bot':
@@ -1327,6 +1327,23 @@ export function install(rt) {
           if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
           return ok(await rt.taskPage(bot.id, String(body.taskId ?? ''), body.cursor, body.steps === true))
         }
+        case 'bot-task-opened': {
+          await rt.load()
+          const bot = rt.botOf(String(body.botId ?? ''))
+          const task = (bot?.tasks ?? []).find(item => item?.id === body.taskId)
+          const roomId = body.roomId ?? undefined
+          const room = roomId === undefined ? undefined : rt.roomOf(roomId)
+          if (!task || task.status !== 'completed' || !body.resultNotice || task.resultNotice !== body.resultNotice ||
+              task.roomId !== roomId || (roomId !== undefined && (!room || !room.members.includes(bot.id)))) {
+            return fail('Unknown task result', 'bot/not-found')
+          }
+          if (rt.readOnly?.() !== undefined) return fail('The Bot team is read-only', 'bot/read-only')
+          // A concurrent save may persist this before our own write finishes. That is
+          // truthful: the matching result was already opened. Do not roll it back.
+          task.resultUnread = false
+          await rt.save({ required: true })
+          return ok(true)
+        }
         case 'deepseek-services':
         case 'deepseek-services-config':
         case 'deepseek-synthesize':
@@ -1523,7 +1540,7 @@ export function install(rt) {
     return undefined
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, mode = 'queue' }) {
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, mode = 'queue' }, canAdmit) {
     const callerSupplied = providedRequestId !== undefined
     const requestId = providedRequestId ?? randomUUID()
     const past = rt.pastOwners.get(ref)
@@ -1576,6 +1593,8 @@ export function install(rt) {
       blocks = [...(Array.isArray(content) ? content : []), ...uploaded]
     }
     await rt.ensureCapabilities(sessionId)
+    // Internal callers can have a hold that became stale while preparing the send.
+    if (canAdmit !== undefined && !canAdmit(sessionId)) return undefined
     const promptMode = !handoffFallback && mode === 'steer' ? 'steer' : 'queue'
     try {
       await ctx.sessionController.prompt({

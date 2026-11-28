@@ -554,7 +554,7 @@ export function install(rt) {
   // already admitted (resumed, retried, deferred) admits inside the same task; a resend
   // reuses the routing it was first admitted with. Results are never refused outright:
   // one the policy rejects is delivered passively — recorded, the work closed, no turn.
-  async function authorizeDelivery(args, { reuseRouting = false } = {}) {
+  async function authorizeDelivery(args, { reuseRouting = false, queuedReplay } = {}) {
     const { fromId, toId, role, text, roomId, fromRoomId, askedBy, exchangeId, routing, parent, event: suppliedEvent, resumed, retried, deferred } = args
     const sender = routing?.sender ?? fromId ?? askedBy ?? args.resultFrom
     if (sender === undefined || rt.botOf(sender) === undefined || args.abandoned === true || args.passive === true) return args
@@ -573,8 +573,14 @@ export function install(rt) {
     let decision = routing !== undefined ? rt.botResponse.permitted(routing, recipient) : undefined
     if (decision?.allow !== false && (routing === undefined || (continuation && !reuse))) {
       const event = suppliedEvent ?? (continuation ? `${resumed === true ? 'resume' : retried === true ? 'retry' : 'deferred'}:${exchangeId}` : `delivery:${exchangeId}`)
+      // The transfer id identifies this queue entry, not other sends of the same exchange.
+      // Use the saved logical scope even if the destination Session rotated on restart.
+      const address = (queuedReplay ?? args).address
+      const queueBinding = role === 'reply' && args.failureNotice === true && args.transferId
+        ? JSON.stringify([args.transferId, exchangeId, args.replyTo, args.work, address]) : undefined
       decision = await rt.botResponse.reserve({
         sender, recipient, room, result, continuation, text, event,
+        queueBinding, recoverQueued: queuedReplay !== undefined,
         parent: routing ?? parent ?? args.taskContext,
         category: routing?.category ?? args.category,
         roomMember: routing?.roomMember ?? role === 'room',
@@ -584,7 +590,7 @@ export function install(rt) {
     }
     const admitted = decision?.routing ?? routing
     if (decision?.allow) {
-      const dispatched = reuse && decision.routing === undefined
+      const dispatched = reuse && (decision.routing === undefined || decision.alreadyDispatched)
         ? rt.botResponse.waiting(admitted) : await rt.botResponse.claim(admitted)
       if (dispatched) return { ...args, routing: admitted }
       decision = { allow: false, reason: 'duplicate-event' }

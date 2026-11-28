@@ -91,6 +91,19 @@ function findAll(nodes, match) {
   return out
 }
 
+test('each unread completed result is identifiable in its task row', () => {
+  const tasks = [
+    { id: 'one', title: 'First result', status: 'completed', resultUnread: true },
+    { id: 'two', title: 'Already read', status: 'completed', resultUnread: false },
+    { id: 'three', title: 'Another result', status: 'completed', resultUnread: true },
+  ]
+  const rows = findAll(renderTree(DetailsTaskList({ tasks, sessionId: 'dm', actions: {} })), node => node.props.className?.includes('bt-tlist-row'))
+  assert.equal(rows.length, 3)
+  assert.match(collectText([rows[0]]), /Unread result/)
+  assert.doesNotMatch(collectText([rows[1]]), /Unread result/)
+  assert.match(collectText([rows[2]]), /Unread result/)
+})
+
 function fakeSource(initial) {
   let state = initial
   return {
@@ -126,8 +139,8 @@ test('tasksForChat, taskCountsOf, and taskDeckItems scope DM vs group tasks and 
   const grpTasks = tasksForChat({ room, roster })
   assert.deepEqual(Array.from(grpTasks, item => item.id), ['k_grp2', 'k_grp'])
 
-  assert.deepEqual({ ...taskCountsOf({ bot: botA }) }, { active: 2, waitingApproval: 1, total: 3 })
-  assert.deepEqual({ ...taskCountsOf({ room, roster }) }, { active: 2, waitingApproval: 1, total: 2 })
+  assert.deepEqual({ ...taskCountsOf({ bot: botA }) }, { active: 2, waitingApproval: 1, unread: 0, total: 3 })
+  assert.deepEqual({ ...taskCountsOf({ room, roster }) }, { active: 2, waitingApproval: 1, unread: 0, total: 2 })
   assert.equal(isActiveTask(botA.tasks[0]), false)
   assert.equal(isActiveTask(botA.tasks[1]), true)
 
@@ -209,6 +222,59 @@ test('TaskIslandPod, SidebarTaskPill, DetailsTaskList, and TaskIslandPanel rende
   assert.match(activeText, /View details/)
   assert.match(activeText, /Stop/)
   assert.equal(findAll(activePanelTree, n => n.props?.className === 'bt-btask-reply').length, 1)
+})
+
+test('unread result lights are scoped and remain separate from running work', () => {
+  const bot = { id: 'a', tasks: [
+    { id: 'dm-result', status: 'completed', resultUnread: true },
+    { id: 'group-result', roomId: 'r1', status: 'completed', resultUnread: true },
+    { id: 'running', status: 'running' },
+  ] }
+  const room = { id: 'r1', members: ['a'] }
+  const roster = { byId: { a: bot } }
+  assert.equal(taskCountsOf({ bot }).unread, 1)
+  assert.equal(taskCountsOf({ bot }).active, 1)
+  assert.equal(taskCountsOf({ room, roster }).unread, 1)
+  assert.equal(taskCountsOf({ room, roster }).active, 0)
+  let opened = 0
+  const tree = renderTree(SidebarTaskPill({ active: 1, waitingApproval: 0, unread: 1, onUnread: () => { opened += 1 } }))
+  const light = findAll(tree, node => node.props?.['data-unread'] === true)
+  assert.equal(light.length, 1)
+  light[0].props.onClick({ stopPropagation: () => {} })
+  assert.equal(opened, 1)
+})
+
+test('a settled worker run is labeled Run ended and still opens from Tasks', () => {
+  // The host stores a max-tokens turn as completed even when its output is cut off.
+  const bot = { id: 'a', tasks: [{ id: 'k_cutoff', title: 'Return a draft', status: 'completed' }] }
+  const opened = []
+  const tree = renderTree(DetailsTaskList({
+    tasks: tasksForChat({ bot }), sessionId: 'dm-a', actions: { openTask: (...args) => opened.push(args) },
+  }))
+  const status = findAll(tree, n => n.props?.className === 'bt-btask-status')
+  assert.equal(status.length, 1)
+  assert.equal(status[0].props['data-status'], 'completed')
+  assert.equal(collectText(status), 'Run ended')
+  const row = findAll(tree, n => n.props?.role === 'button')[0]
+  row.props.onClick()
+  assert.deepEqual(opened, [['dm-a', 'a', 'k_cutoff']])
+})
+
+test('Tasks puts pending cutoff runs in Needs follow-up without adding active controls', () => {
+  const bot = { id: 'a', tasks: [
+    { id: 'k_pending', title: 'Library notice', status: 'completed', needsFollowUp: true },
+    { id: 'k_legacy', title: 'Old draft', status: 'completed' },
+  ] }
+  const draw = () => renderTree(DetailsTaskList({ tasks: tasksForChat({ bot }), sessionId: 'dm-a', actions: {} }))
+  const tree = draw()
+  const sections = findAll(tree, n => n.props?.className === 'bt-tlist-group')
+  assert.equal(sections.length, 2)
+  assert.match(collectText([sections[0]]), /Needs follow-up.*Library notice.*Run ended/)
+  assert.match(collectText([sections[1]]), /Completed.*Old draft/)
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-task-row-stop').length, 0)
+  assert.equal(taskCountsOf({ bot }).active, 0)
+  delete bot.tasks[0].needsFollowUp
+  assert.doesNotMatch(collectText(draw()), /Needs follow-up/)
 })
 
 test('teamActions task deck, right-panel read-only task viewer, stopTask, sendTask, readTask, and panelHasStrip', async () => {

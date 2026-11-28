@@ -122,6 +122,7 @@ async function start({ fail = {}, services = {}, home: reuse, state: seed = TEAM
     sessionController: {
       create: async (options) => {
         if (fail.create) throw errorOf(fail.create)
+        await fail.beforeCreate?.()
         const sessionId = `s${created.length + 1}`
         created.push(options)
         cwds.set(sessionId, options.cwd ?? team)
@@ -677,4 +678,54 @@ test('a configured small output limit is an ordinary cutoff, including reasoning
   }
   assert.equal(host.state().bots.b.sessionId, 'b')
   assert.deepEqual(host.created, [])
+})
+
+test('in-flight Bot part switch keeps exact unread result, scoped task approvals and held input independent', async t => {
+  const seed = structuredClone(TEAM)
+  seed.rooms.r = { id: 'r', name: 'Group', sessionId: 'relay', members: ['b'], sessions: { b: 'group-b' }, createdAt: 1 }
+  const resultNotice = 'f'.repeat(24)
+  seed.bots.b.tasks = [
+    { id: 'own-task', title: 'Identical task', sessionId: 'own-worker', status: 'running', startedAt: 1 },
+    { id: 'group-task', title: 'Identical task', sessionId: 'group-worker', roomId: 'r', status: 'running', startedAt: 2 },
+    { id: 'result', title: 'Exact result', sessionId: 'result-worker', status: 'completed', startedAt: 3, endedAt: 4, resultNotice, resultUnread: true, needsFollowUp: true },
+  ]
+  let entered, resume
+  const creating = new Promise(resolve => { entered = resolve })
+  const paused = new Promise(resolve => { resume = resolve })
+  const host = await start({ state: seed, services, fail: { beforeCreate: () => { entered(); return paused } } })
+  t.after(host.stop)
+  const guard = new AbortController()
+  try {
+    const ask = host.ctx.listeners.get('approval/request')[0]
+    const request = id => ask({ agent: host.agentOf(id), toolName: 'synthetic-no-operation', reason: 'Fixture only', signal: guard.signal }, () => assert.fail('expected native approval'))
+    const own = request('own-worker')
+    const group = request('group-worker')
+    await until(() => host.rt.approvalsView().length === 2)
+    const ownCard = host.rt.approvalsView().find(c => c.taskId === 'own-task')
+    const groupCard = host.rt.approvalsView().find(c => c.taskId === 'group-task')
+    assert.ok(ownCard && groupCard && ownCard.id !== groupCard.id)
+    await moveWriter(host, [said('in-flight-input', 'keep this once', 'e-in-flight')])
+    await creating
+    assert.equal(host.state().bots.b.sessionId, 'b')
+    assert.equal((await host.call('bot-task-opened', { botId: 'b', taskId: 'result', roomId: 'r', resultNotice })).ok, false)
+    assert.equal((await host.call('bot-task-opened', { botId: 'b', taskId: 'result', resultNotice: 'stale' })).ok, false)
+    assert.equal(host.rt.botOf('b').tasks.find(task => task.id === 'result').resultUnread, true)
+    assert.equal((await host.call('bot-task-opened', { botId: 'b', taskId: 'result', resultNotice })).ok, true)
+    assert.equal(host.rt.botOf('b').tasks.find(task => task.id === 'result').needsFollowUp, true)
+    assert.equal((await host.call('approval-answer', { id: ownCard.id, taskId: groupCard.taskId, choice: 'allow' })).ok, true)
+    assert.equal(await own, 'allowed-once')
+    assert.deepEqual(host.rt.approvalsView().map(c => c.taskId), ['group-task'])
+    resume()
+    await until(() => host.state().bots.b.sessionId === 's1' && host.state().switching?.b === undefined)
+    const delivered = host.agentOf('s1').calls.filter(([, message]) => message.source?.exchangeId === 'e-in-flight')
+    assert.equal(delivered.length, 1)
+    assert.deepEqual(host.rt.approvalsView().map(c => c.id), [groupCard.id])
+    assert.equal(host.state().bots.b.tasks.find(task => task.id === 'result').resultUnread, false)
+    assert.deepEqual(host.state().artifacts ?? {}, {})
+    guard.abort()
+    assert.equal(await group, 'cancelled')
+  } finally {
+    resume()
+    guard.abort()
+  }
 })

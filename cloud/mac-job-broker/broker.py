@@ -28,10 +28,15 @@ WORKER_ONLINE_WINDOW_SEC = 75
 SWEEP_INTERVAL_SEC = 15
 ALLOWED_DECISION_KINDS = ("decision", "question", "view", "approval")
 ALLOWED_DECISION_SOURCE_ENVS = ("aws", "mac", "mac_waiting")
+APPROVAL_UNKNOWN_NOTE = "Approval outcome unknown: no longer visible in the local waiting list."
 
 
 class DecisionConflictError(Exception):
     """Raised when a decision cannot be resolved via the requested path."""
+
+class ApprovalMirrorIdentityError(ValueError):
+    """Raised when a snapshot conflicts with an existing approval identity."""
+
 
 SECRET_PATTERNS = [
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
@@ -263,9 +268,19 @@ class BrokerStore:
                 ("kind", "TEXT NOT NULL DEFAULT 'decision'"),
                 ("card_id", "TEXT"),
                 ("resume_job_id", "TEXT"),
+                ("task_id", "TEXT"),
             ]:
                 if col not in existing_decision_cols:
                     self.conn.execute(f"ALTER TABLE decisions ADD COLUMN {col} {col_type}")
+            self.conn.execute(
+                """
+                UPDATE decisions SET status = 'unknown', choice = NULL, note = ?,
+                    resolved_by = NULL, resolved_at = NULL
+                WHERE source_env = 'mac_waiting' AND kind = 'approval' AND status = 'resolved'
+                    AND choice = '(answered in DS Bot.app)' AND resolved_by = 'mac-dsbot-ui'
+                """,
+                (APPROVAL_UNKNOWN_NOTE,),
+            )
             self.conn.commit()
 
     def close(self) -> None:
@@ -740,9 +755,13 @@ class BrokerStore:
         d["kind"] = raw_kind if raw_kind in ALLOWED_DECISION_KINDS else "decision"
         d.setdefault("card_id", None)
         d.setdefault("resume_job_id", None)
+        if d["kind"] != "approval" or d["source_env"] != "mac_waiting":
+            d.pop("task_id", None)
         return d
 
-    def create_decision(self, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    def create_decision(
+        self, payload: dict[str, Any], *, native_snapshot: bool = False
+    ) -> tuple[dict[str, Any], bool]:
         title = redact_secrets(str(payload.get("title") or "").strip())[:300]
         if not title:
             raise ValueError("title is required")
@@ -768,6 +787,22 @@ class BrokerStore:
         aws_session_id = str(payload.get("aws_session_id") or "").strip() or None
         idem = payload.get("idempotency_key")
         idem_key = str(idem).strip() if idem else None
+        mirrored_approval = source_env == "mac_waiting" and kind == "approval"
+        if idem_key and idem_key.startswith("dsbot_a:") and not mirrored_approval:
+            raise ValueError("This key is reserved for native approval mirrors")
+        if native_snapshot and not mirrored_approval:
+            raise ValueError("Expected a native approval snapshot")
+        if mirrored_approval and not native_snapshot and payload.get("task_id") is not None:
+            raise ValueError("Task association is accepted only on the worker snapshot route")
+        task_id = payload.get("task_id") if native_snapshot else None
+        if task_id is not None and (
+            not isinstance(task_id, str) or not re.fullmatch(r"k_[0-9a-f]{6}", task_id)
+            or not card_id or idem_key != f"dsbot_a:{card_id}" or not source_bot
+        ):
+            raise ValueError("Task association requires an exact native approval card")
+        if mirrored_approval:
+            options_json = "[]"
+            aws_session_id = None
 
         now = time.time()
         decision_id = f"dec_{uuid.uuid4().hex[:10]}"
@@ -777,6 +812,30 @@ class BrokerStore:
                     "SELECT * FROM decisions WHERE idempotency_key = ?", (idem_key,)
                 ).fetchone()
                 if existing is not None:
+                    if kind == "approval" or existing["kind"] == "approval":
+                        if (source_env, kind, card_id, source_bot, source_room) != (
+                            existing["source_env"], existing["kind"], existing["card_id"],
+                            existing["source_bot"], existing["source_room"],
+                        ) or (task_id is not None and existing["task_id"] not in (None, task_id)):
+                            raise ApprovalMirrorIdentityError("Native approval identity cannot change")
+                        if mirrored_approval and existing["status"] in ("pending", "unknown") and (
+                            existing["status"] == "unknown"
+                            or (existing["task_id"] is None and task_id is not None)
+                        ):
+                            self.conn.execute(
+                                """
+                                UPDATE decisions SET task_id = COALESCE(task_id, ?),
+                                    status = 'pending', note = NULL, updated_at = ?
+                                WHERE decision_id = ?
+                                """,
+                                (task_id, now, existing["decision_id"]),
+                            )
+                            self.conn.commit()
+                            existing = self.conn.execute(
+                                "SELECT * FROM decisions WHERE decision_id = ?",
+                                (existing["decision_id"],),
+                            ).fetchone()
+                        return self._decision_to_dict(existing), False
                     if (
                         existing["status"] == "pending"
                         and existing["source_env"] == "mac_waiting"
@@ -825,8 +884,8 @@ class BrokerStore:
                 INSERT INTO decisions (
                     decision_id, idempotency_key, title, context, options,
                     kind, card_id, source_env, source_room, source_bot, aws_session_id,
-                    status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                    task_id, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
                 """,
                 (
                     decision_id,
@@ -840,6 +899,7 @@ class BrokerStore:
                     source_room,
                     source_bot,
                     aws_session_id,
+                    task_id,
                     now,
                     now,
                 ),
@@ -877,7 +937,7 @@ class BrokerStore:
     def reconcile_mac_waiting_decisions(
         self, active_keys: list[str]
     ) -> list[dict[str, Any]]:
-        """Close pending mac_waiting decisions absent from active_keys without resuming."""
+        """Reconcile absent waiting items. Absence is not a native approval receipt."""
         if not isinstance(active_keys, list) or not all(
             isinstance(k, str) for k in active_keys
         ):
@@ -902,18 +962,18 @@ class BrokerStore:
             updated_rows = []
             for row in to_resolve:
                 dec_id = row["decision_id"]
+                fields = (
+                    ("unknown", None, APPROVAL_UNKNOWN_NOTE, None, None)
+                    if row["kind"] == "approval"
+                    else ("resolved", "(answered in DS Bot.app)", "Closed locally in DS Bot desktop UI", "mac-dsbot-ui", now)
+                )
                 self.conn.execute(
                     """
                     UPDATE decisions
-                    SET status = 'resolved',
-                        choice = '(answered in DS Bot.app)',
-                        note = 'Closed locally in DS Bot desktop UI',
-                        resolved_by = 'mac-dsbot-ui',
-                        resolved_at = ?,
-                        updated_at = ?
+                    SET status = ?, choice = ?, note = ?, resolved_by = ?, resolved_at = ?, updated_at = ?
                     WHERE decision_id = ? AND status = 'pending'
                     """,
-                    (now, now, dec_id),
+                    (*fields, now, dec_id),
                 )
                 updated = self.conn.execute(
                     "SELECT * FROM decisions WHERE decision_id = ?", (dec_id,)
@@ -1570,7 +1630,7 @@ def make_handler(
                     )
                     return
                 try:
-                    resolved_list = store.reconcile_mac_waiting_decisions(
+                    changed = store.reconcile_mac_waiting_decisions(
                         body.get("active_keys")
                     )
                 except ValueError as exc:
@@ -1578,7 +1638,12 @@ def make_handler(
                     return
                 self._send_json(
                     200,
-                    {"ok": True, "resolved": resolved_list, "count": len(resolved_list)},
+                    {
+                        "ok": True,
+                        "resolved": [row for row in changed if row["status"] == "resolved"],
+                        "unknown": [row for row in changed if row["status"] == "unknown"],
+                        "count": len(changed),
+                    },
                 )
                 return
 
@@ -1626,11 +1691,20 @@ def make_handler(
                 self._send_json(200 if ok_done else 409, {"ok": ok_done, "job": job})
                 return
 
-            if path == "/v1/decisions":
-                if not self._check_auth(producer_token, worker_token):
+            if path in ("/v1/decisions", "/v1/worker/decisions/native-approval"):
+                native_snapshot = path != "/v1/decisions"
+                legacy_approval = (
+                    str(body.get("source_env") or "").strip() == "mac_waiting"
+                    and str(body.get("kind") or "").strip().lower() == "approval"
+                )
+                tokens = (worker_token,) if native_snapshot or legacy_approval else (producer_token, worker_token)
+                if not self._check_auth(*tokens):
                     return
                 try:
-                    dec, created = store.create_decision(body)
+                    dec, created = store.create_decision(body, native_snapshot=native_snapshot)
+                except ApprovalMirrorIdentityError as exc:
+                    self._send_json(409, {"ok": False, "code": "approval_identity_conflict", "error": str(exc)})
+                    return
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})
                     return

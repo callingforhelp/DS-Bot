@@ -5,7 +5,7 @@
 // This store keeps only the durable coordination truth so terminal settlement and
 // pending report/return obligations commit in a single local transaction.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { HISTORY_TIMEOUT_MS, SOURCE_KIND } from './constants.js'
@@ -67,6 +67,8 @@ export function install(rt) {
   let openedReadOnly = false
   let schemaReady = false
   let initialReadFailed = false
+  let corruptRead = false
+  let recoveryBlocked = false
   let cachedGen = null
   let lastSyncedMirrorHash = null
 
@@ -279,8 +281,30 @@ export function install(rt) {
     }
   }
 
+  // Never reset the fork's v1 ledger until every current file has a separate,
+  // verified copy. SQLite can remove its sidecars on close, so capture them first.
+  const suffixes = ['', '-wal', '-journal', '-shm']
+  function preserveCorruptDb() {
+    const root = join(home, 'coordination-backups')
+    mkdirSync(root, { mode: 0o700, recursive: true })
+    if (!lstatSync(root).isDirectory()) throw new Error('Invalid coordination backup directory')
+    const dir = mkdtempSync(join(root, 'corrupt-'))
+    const preserved = new Set()
+    for (const suffix of suffixes) {
+      const source = dbPath + suffix
+      const stat = lstatSync(source, { throwIfNoEntry: false })
+      if (!stat && suffix !== '') continue
+      if (!stat?.isFile()) throw new Error('Invalid coordination backup source')
+      const dest = join(dir, 'coordination.sqlite' + suffix)
+      copyFileSync(source, dest, constants.COPYFILE_EXCL)
+      if (lstatSync(dest).size !== stat.size) throw new Error('Incomplete coordination backup')
+      preserved.add(suffix)
+    }
+    return preserved
+  }
+
   function ensureDb({ write = false } = {}) {
-    if (disposed) return null
+    if (disposed || recoveryBlocked) return null
     if (write && !canWrite()) return null
     const dbExists = existsSync(dbPath)
     if (!dbExists) {
@@ -289,7 +313,7 @@ export function install(rt) {
       lastSyncedMirrorHash = null
     }
     const hasHotJournal = dbExists && existsSync(`${dbPath}-journal`)
-    const allowWriteRecovery = !write && (initialReadFailed || hasHotJournal) && canWrite() && rt.hasLoaded?.() === true
+    const allowWriteRecovery = !write && !corruptRead && (initialReadFailed || hasHotJournal) && canWrite() && rt.hasLoaded?.() === true
     const readOnlyMode = (!write && !allowWriteRecovery) || !canWrite()
     if (db !== null) {
       if (!readOnlyMode && openedReadOnly) closeDb()
@@ -297,14 +321,19 @@ export function install(rt) {
     }
     if (readOnlyMode && !dbExists) return null
     if (!readOnlyMode) mkdirSync(home, { recursive: true })
+    let preserved
     for (const fresh of [false, true]) {
       try {
         if (fresh) {
           schemaReady = false
           cachedGen = null
           lastSyncedMirrorHash = null
-          for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`]) {
-            try { unlinkSync(file) } catch { /* ignore */ }
+          // Fail before the first unlink if anything appeared since the snapshot.
+          for (const suffix of suffixes) {
+            if (!preserved.has(suffix) && lstatSync(dbPath + suffix, { throwIfNoEntry: false })) throw new Error('Coordination file changed during recovery')
+          }
+          for (const suffix of ['-shm', '-wal', '-journal', '']) {
+            if (preserved.has(suffix) && existsSync(dbPath + suffix)) unlinkSync(dbPath + suffix)
           }
         }
         const conn = readOnlyMode
@@ -336,17 +365,29 @@ export function install(rt) {
               throw probeError
             }
           }
+          corruptRead = false
           stmt = statements
           db = conn
           openedReadOnly = readOnlyMode
           return db
         } catch (error) {
-          try { conn.close() } catch { /* ignore */ }
+          try {
+            if (write && !fresh && isCorruptSqliteError(error)) {
+              try { preserved = preserveCorruptDb() } catch (backupError) {
+                recoveryBlocked = true
+                throw new Error('Could not preserve corrupt coordination ledger; automatic recovery stopped.', { cause: backupError })
+              }
+            }
+          } finally { try { conn.close() } catch { /* ignore */ } }
           throw error
         }
       } catch (error) {
-        if (readOnlyMode && !fresh) initialReadFailed = true
-        if (fresh || readOnlyMode || !isCorruptSqliteError(error)) {
+        if (fresh) recoveryBlocked = true
+        if (readOnlyMode && !fresh) {
+          initialReadFailed = true
+          if (isCorruptSqliteError(error)) corruptRead = true
+        }
+        if (fresh || !write || !preserved || !isCorruptSqliteError(error)) {
           rt.warn?.('ds-bot: coordination store unavailable: %s', error)
           return null
         }

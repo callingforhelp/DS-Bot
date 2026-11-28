@@ -357,6 +357,7 @@ export function clientTools(rt, client, { pollMs = POLL_MS, current = () => clie
       const approvals = (rt.approvalsView?.() ?? []).filter(owned).map(entry => ({
         kind: 'approval',
         ...(entry.id ? { id: String(entry.id) } : {}),
+        ...(entry.id && entry.taskId ? { taskId: entry.taskId } : {}),
         bot: rt.botOf(entry.botId)?.name,
         ...(entry.roomId ? { group: rt.roomOf(entry.roomId)?.name } : {}),
         tool: entry.tool,

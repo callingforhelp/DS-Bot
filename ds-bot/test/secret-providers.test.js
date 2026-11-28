@@ -9,6 +9,7 @@ import { createOnePasswordDriver, isOnePasswordReference, validateOnePasswordCon
 import { createProviderRegistry } from '../src/host/secret-providers/registry.js'
 import { createSecretResolver } from '../src/host/secret-providers/resolver.js'
 import { fakeContext } from './fake-ctx.js'
+import { captureStreamListeners } from './listener-owner.js'
 
 const fresh = () => `opval-${randomBytes(10).toString('hex')}`
 
@@ -638,6 +639,7 @@ test('invalidateExternal keeps redacting previously resolved external values in 
     ;(listeners[name] ??= []).push(listener)
     return on(name, listener, options)
   }
+  const streamListener = captureStreamListeners(ctx)
   const streamed = []
   ctx.llm.stream = (options) => {
     streamed.push(options)
@@ -660,8 +662,7 @@ test('invalidateExternal keeps redacting previously resolved external values in 
     method: 'POST', body: JSON.stringify({ endpoint, payload }),
   }))).json()
   const execute = listeners['tools/execute'].filter(l => l.name !== 'listOwnSchedules' && l.name !== 'computerTrack').at(-1)
-  // The usage meter registers after the secrets listener.
-  const streamHook = listeners['llm/stream'].at(-2)
+  const streamHook = streamListener('secrets')
 
   // 1. Initial resolution caches oldToken and redacts it.
   await rt.resolveExternalForBot('b2')

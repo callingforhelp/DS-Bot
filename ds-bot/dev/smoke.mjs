@@ -338,29 +338,50 @@ await step('the big view survives the switch to an earlier part', async () => {
   } while (cursor)
 }, found => expect(found?.view?.children?.length === 4 && found.view.children.every(node => node.type === 'text' && node.text === 'x'.repeat(1900)), 'the earlier part lost the view blueprint'))
 
-// Work still under way (the mock steward reads 阶段未完 in the latest user message): the
-// part is condensed in place with DS Bot's checkpoint, not switched, and the condensed
-// messages stay searchable. Then work that reaches a stopping point switches again.
+// Ongoing work requests a checkpoint; if it still exceeds the check line, the
+// idle policy may also move on. The separate threshold controls exercise both cases.
 const writerParts = () => (botNamed('Writer').segments ?? []).length
+const workSession = botNamed('Writer').sessionId
 const partsBeforeWork = writerParts()
 const workMark = mockLog().length
+const workChecks = []
 for (const round of [1, 2, 3]) {
+  const session = botNamed('Writer').sessionId
+  const log = readFileSync(join(HOME, 'web.log'), 'utf8')
+  const mark = mockLog().length
   await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 30 阶段未完 第${round}节`))
+  const delta = readFileSync(join(HOME, 'web.log'), 'utf8').slice(log.length)
+  const measures = [...delta.matchAll(/ds-bot: (\S+) condensed from (\d+) to (\d+) tokens \(check line (\d+), hard line (\d+)\)/g)]
+    .filter(m => m[1] === session).map(m => ({ before: Number(m[2]), after: Number(m[3]), check: Number(m[4]) }))
+  workChecks.push({ session, next: botNamed('Writer').sessionId, measures, calls: mockLog().slice(mark) })
 }
-await step('Writer condensed in place, not switched', () => api('state'), () => {
+await step('Writer checkpoints ongoing work with continuity', () => api('state'), () => {
   const calls = mockLog().slice(workMark)
+  const writer = botNamed('Writer')
+  const switched = writerParts() > partsBeforeWork
+  const observed = workChecks.flatMap(check => check.measures)
+  let problem
+  for (const check of workChecks) {
+    const changed = check.session !== check.next
+    const measure = check.measures.at(-1)
+    if ((changed || saidText(check.calls, /checkpoint 提示词/)) && !measure) problem = 'checkpoint measurement missing for work part'
+    else if (measure && (changed !== (measure.after >= measure.check))) problem = `post-checkpoint ${measure.after}, check ${measure.check}, switched ${changed}`
+  }
   return expect(saidText(calls, /"action":"compact"/), 'the steward did not say compact')
     ?? expect(saidText(calls, /checkpoint 提示词/), 'no checkpoint was written')
     ?? expect(!saidText(calls, /backend 提示词/), 'the backend\'s own summary ran for a Bot')
-    ?? expect(writerParts() === partsBeforeWork, `Writer switched (${partsBeforeWork} -> ${writerParts()} earlier parts)`)
+    ?? expect(observed.length > 0, 'no post-checkpoint measurement observed')
+    ?? problem
+    ?? expect(!switched || ((writer.segments ?? []).some(part => part.sessionId === workSession) && saidText(calls, /handoff 提示词/)), 'switch lost the previous part or handoff')
 })
 await step('Writer finds a condensed message', () => send(botNamed('Writer').id, '查记录 阶段未完 第1节'), (_value, calls) => expect(saidText(calls, /聊过 [1-9]\d* 条.*第1节/), 'read_own_chat lost the condensed message'))
+const partsBeforeWrap = writerParts()
 const wrapMark = mockLog().length
 for (const round of [1, 2, 3, 4]) {
   await step(`Writer wraps up ${round}`, () => send(botNamed('Writer').id, `长文 30 收尾 第${round}节`), round < 4 ? undefined : () => {
     const calls = mockLog().slice(wrapMark)
     return expect(saidText(calls, /"action":"switch"/), 'the steward did not say switch')
-      ?? expect(writerParts() > partsBeforeWork, 'Writer did not move on after the work was done')
+      ?? expect(writerParts() > partsBeforeWrap, 'Writer did not move on after the work was done')
   })
 }
 
@@ -393,6 +414,11 @@ await step('update Writer', () => api('update-bot', { id: botNamed('Writer').id,
 // The native realpath is the one DS Bot saves; on Windows the JS one keeps 8.3 short names.
 const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-smoke-folder-')))
 const folderOf = sessionId => readdirSync(join(HOME, 'sessions')).find(dir => existsSync(join(HOME, 'sessions', dir, sessionId)))
+const teamFolder = folderOf(botNamed('Coder').sessionId ?? botNamed('Coder').id)
+const chiefFolder = folderOf(chief().sessionId ?? chief().id)
+// The bench has no workspace config override: check its configured path, not just equality.
+const workspace = realpathSync.native(process.env.DS_BOT_WORKSPACE?.trim() || join(HOME, 'bot', 'workspace'))
+const workspaceKey = `--${workspace.replace(/[\\/:]+/g, '-').replace(/[^A-Za-z0-9._-]/g, char => `~${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`).replace(/^-+/, '').slice(0, 251) || 'root'}--`
 const coderParts = () => (botNamed('Coder').segments ?? []).length
 const partsBeforeFolder = coderParts()
 await step('Coder works in a folder of its own', () => api('update-bot', { id: botNamed('Coder').id, workDir: project }), () => {
@@ -405,7 +431,8 @@ await step('Coder answers from its folder', () => send(botNamed('Coder').id, '�
 await step('Coder goes back to the team workspace', () => api('update-bot', { id: botNamed('Coder').id, workDir: '' }), () => {
   const coder = botNamed('Coder')
   return expect(coder.workDir === undefined, 'folder not cleared')
-    ?? expect(folderOf(coder.sessionId)?.endsWith('-bot-workspace--'), `Coder's chat is under ${folderOf(coder.sessionId)}`)
+    ?? expect(teamFolder === workspaceKey && chiefFolder === workspaceKey, `configured=${workspaceKey}, Coder=${teamFolder}, Chief=${chiefFolder}`)
+    ?? expect(folderOf(coder.sessionId) === teamFolder, `Coder's chat is under ${folderOf(coder.sessionId)}, not ${teamFolder}`)
 })
 rmSync(project, { recursive: true, force: true })
 

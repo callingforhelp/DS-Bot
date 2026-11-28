@@ -590,6 +590,7 @@ export function install(rt) {
     join(rt.home, 'usage.sqlite'),
     join(rt.home, 'usage.sqlite-wal'),
     join(rt.home, 'usage.sqlite-shm'),
+    join(rt.home, 'coordination-backups'),
     join(rt.home, 'coordination.sqlite'),
     join(rt.home, 'coordination.sqlite-wal'),
     join(rt.home, 'coordination.sqlite-shm'),

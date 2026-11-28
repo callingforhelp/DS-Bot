@@ -15,6 +15,7 @@ import { AcpEngine, modelsFromProbe, usageOf } from '../src/host/local-agents/ac
 import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 import { ENGINES } from '../src/host/local-agents/engines.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
+import { install as artifactsInstall } from '../src/host/artifacts.js'
 import { install as partsInstall } from '../src/host/parts.js'
 import { runStatsOf } from '../src/client/text.js'
 import { fakeContext } from './fake-ctx.js'
@@ -520,6 +521,27 @@ test('past the check line, the steward on the CLI says switch: the CLI writes th
   assert.equal(run.calls.notes.length, 1)
   assert.match(run.calls.notes[0], /handoff note to yourself/)
   assert.match(packageOf(run), /from-the-cli/)
+})
+
+test('rollover keeps its note in the fresh part without publishing a searchable handoff', async t => {
+  const run = localPart({ context: { used: 220_000, size: 262_000, compactions: 0 }, note: goodNote('rollover-only-marker') })
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-handoff-summary-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  run.rt.home = home
+  run.rt.state.artifacts = {}
+  artifactsInstall(run.rt)
+  const execute = args => run.rt.teamTools.find(tool => tool.name === 'bot_artifact').execute(args, { agent: { id: 's2' } })
+  run.idle()
+  await run.settle()
+  assert.equal(run.bot.sessionId, 's2', run.warnings.join(' | '))
+  assert.match(packageOf(run), /rollover-only-marker/)
+  assert.deepEqual(run.rt.state.artifacts, {})
+  assert.equal(await execute({ action: 'search', query: 'rollover-only-marker' }), '[]')
+  await execute({ action: 'save', kind: 'handoff', slug: 'separate-summary', shareSummary: true, next: 'Review', evidence: 'Fixture passed' })
+  assert.deepEqual(JSON.parse(await execute({ action: 'search', query: 'separate summary' })), [
+    { slug: 'separate-summary', owner: 'b1', next: 'Review', evidence: 'Fixture passed' },
+  ])
+  assert.equal(await execute({ action: 'search', query: 'rollover-only-marker' }), '[]')
 })
 
 test('work still under way: the CLI condenses and the part stays', async () => {

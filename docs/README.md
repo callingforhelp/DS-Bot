@@ -28,6 +28,7 @@
 | [愿景（中文）](vision.zh.md) · [Vision (English)](vision.md) | 产品定位、两种形态、十条核心要求与取舍原则 |
 | [安全模型](../SECURITY_MODEL.md) | 信任边界、资产分级、威胁模型（重点防 Prompt Injection）与现行防护 |
 | [DSH 让步总账](plans/2026-10-13-dsh-concessions.md) | 因 DSH 自身限制所做的让步与当前边界（区分 DS Bot 缺陷与上游限制） |
+| [计量缓存补丁例外](plans/2026-11-28-metered-adapter-patch-exception.md) | 唯一被批准的 DSH 补丁：范围与用途、哈希锁定与版本守卫、如何回退、每次升级的 UPG-001 复验义务（英文） |
 | [UI 设计标准](design/ui-standard.md) | 主题变量、排版、圆角、动效弹簧、组件规格、文案与无障碍规范 |
 | [已定设计目录](plans/README.md) | 按领域分类的全部核心功能设计文档 |
 
@@ -53,7 +54,7 @@ ds-bot 服务端宿主（ds-bot/index.js + ds-bot/src/host/）
   ├── 能力与隔离：tools · capabilities · builtin-packs · connectors · secrets · permissions · privacy
   └── 外部桥接：local-agents · browser · computer · im · phone · mcp-server · deepseek-services
         │
-        ▼  仅通过公开插件 API（不修改 DSH）
+        ▼  插件通过公开 API；桌面构建有一项受限的适配器补丁例外（见上方链接）
 DeepSeek Harness（DSH 引擎：Agent 循环、Session 存储、模型服务、基础工具与插件系统）
 ```
 

@@ -1589,7 +1589,8 @@ class LocalMacWorkerTest(unittest.TestCase):
                     )
                     self.assertTrue(sync_mgr.sync_once())
                     post_paths = [p for p, _ in http_calls]
-                    self.assertEqual(post_paths.count("/v1/decisions"), 3)
+                    self.assertEqual(post_paths.count("/v1/decisions"), 2)
+                    self.assertEqual(post_paths.count("/v1/worker/decisions/native-approval"), 1)
                     self.assertEqual(post_paths.count("/v1/worker/decisions/reconcile"), 1)
 
                     pending = store.list_decisions(status="pending", limit=20)
@@ -1639,7 +1640,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                     http_calls.clear()
                     self.assertTrue(sync_mgr.sync_once())
                     self.assertEqual(http_calls, [("/v1/worker/decisions/reconcile", {"active_keys": []})])
-                    self.assertEqual(store.get_decision(a_after["decision_id"])["status"], "resolved")
+                    self.assertEqual(store.get_decision(a_after["decision_id"])["status"], "unknown")
                     self.assertEqual(store.get_decision(aws_dec["decision_id"])["status"], "pending")
 
                     # Still empty -> zero broker HTTP calls

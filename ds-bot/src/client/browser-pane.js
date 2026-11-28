@@ -940,7 +940,13 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
         : view === 'side' && sideChat
           ? h('div', { key: `side:${sideChat.id}`, className: 'bt-panel-view' }, h(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions }))
           : view === 'task' && taskEntry && taskBot
-            ? h('div', { key: `task:${taskEntry.id}`, className: 'bt-panel-view' }, h(TaskReaderView, { bot: taskBot, task: taskEntry, actions: panelActions }))
+            ? h('div', { key: `task:${taskEntry.id}`, className: 'bt-panel-view' }, h(TaskReaderView, {
+              bot: taskBot, task: taskEntry, actions: panelActions,
+              roomId: roomSubject?.id,
+              visible: !leaving && !settling && (taskEntry.roomId === undefined
+                ? pane.id === taskBot.id
+                : roomSubject?.id === taskEntry.roomId && roomSubject.members?.includes(taskBot.id)),
+            }))
             : view === 'swarm' && swarmEntry
               ? h('div', { key: `swarm:${swarmEntry.id}`, className: 'bt-panel-view' }, h(SwarmBoardPanel, { swarmId: swarmEntry.id, roster, actions: panelActions }))
               : (hasSubjectDetails || workspace === undefined)

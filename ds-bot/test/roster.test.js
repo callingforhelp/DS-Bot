@@ -272,17 +272,20 @@ test('a greeting whose model wait fails still goes out, with no unhandled reject
   assert.deepEqual(unhandled, [])
 })
 
-test('a first message from the user is helped with, not replaced by an opening question', async (t) => {
-  const { call, stop, sent } = start(undefined, { models: ['deepseek-v4-flash'] })
+test('a first message from the user is sent without an opening question', async (t) => {
+  const { call, stop, sent, ctx } = start(undefined, { models: ['deepseek-v4-flash'] })
   t.after(stop)
   await call('state', {})
+  const prompts = []
+  ctx.sessionController.prompt = async args => { prompts.push(args) }
+  rt.confirmSessionFlushed = async () => true
   const brief = 'Review the team notes and list the next tasks.'
   const bot = (await call('create-bot', { name: 'Writer', brief })).value
-  await until(() => sent.some(entry => entry.sessionId === bot.id))
-  const text = sent.find(entry => entry.sessionId === bot.id).message.content[0].text
-  assert.ok(text.includes(brief))
-  assert.match(text, /then help with it\./)
-  assert.doesNotMatch(text, /\b(?:ask_user(?:_question)?|allowCustom)\b/)
+  await until(() => prompts.length > 0 && rt.botOf(bot.id).kickoff === undefined)
+  assert.deepEqual(prompts, [{
+    sessionId: bot.id, requestId: `kickoff:${bot.id}`, mode: 'queue', content: [{ type: 'text', text: brief }],
+  }])
+  assert.equal(sent.some(entry => entry.sessionId === bot.id), false)
 })
 
 test('a group the user makes without a first message opens with its admin asking what it is for', async (t) => {

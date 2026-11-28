@@ -90,6 +90,182 @@ test('a previously repairable null-map and null-entry team still loads', async t
   assert.deepEqual(rt.state.rooms, {})
 })
 
+function roomAndResult(t) {
+  return runtime(t, { version: 1, capabilities: { items: {} },
+    bots: { owner: { id: 'owner', name: 'Owner', sessionId: 'own', tasks: [
+      { id: 'k_result', title: 'Draft', sessionId: 'worker', status: 'completed', startedAt: 1, endedAt: 2,
+        needsFollowUp: true, resultUnread: true, resultNotice: 'a'.repeat(24) },
+    ] } }, rooms: { r: { id: 'r', name: 'Room', sessionId: 'old-room', members: ['owner'], sessions: { owner: 'member' } } },
+  })
+}
+
+for (const roomFirst of [true, false]) {
+  test(`room commit and exact acceptance serialize with ${roomFirst ? 'room' : 'result'} first`, async t => {
+    const { rt, statePath } = roomAndResult(t)
+    await rt.load()
+    await rt.save({ required: true })
+    const room = rt.roomOf('r')
+    const segment = { sessionId: 'old-room', endedAt: 12, groupSeq: 5, sizeGroupSeq: 8, handoff: 'unpublished room note' }
+    const observed = []
+    rt.onSaved(() => observed.push(JSON.parse(fs.readFileSync(statePath, 'utf8'))))
+    const accept = () => rt.acceptTaskResult('own', 'k_result', 'a'.repeat(24), 'Checked exact draft.')
+    const rotate = () => rt.commitRoomPart(room, 'old-room', 'fresh-room', segment)
+    // Acceptance loads before queue admission. Awaiting a microtask lets it enter first in that order.
+    const first = roomFirst ? rotate() : accept()
+    await Promise.resolve()
+    const second = roomFirst ? accept() : rotate()
+    assert.deepEqual(await Promise.all([first, second]), roomFirst ? [undefined, 'accepted'] : ['accepted', undefined])
+    assert.equal(observed.length, 2)
+    assert.equal(observed[0].rooms.r.sessionId, roomFirst ? 'fresh-room' : 'old-room')
+    assert.equal(observed[0].bots.owner.tasks[0].needsFollowUp, roomFirst ? true : undefined)
+    const saved = observed[1]
+    assert.equal(saved.rooms.r.sessionId, 'fresh-room')
+    assert.deepEqual(saved.rooms.r.parts.at(-1), segment)
+    assert.equal(saved.bots.owner.tasks[0].ownerAcceptance.resultNotice, 'a'.repeat(24))
+    assert.equal(saved.bots.owner.tasks[0].resultUnread, true, 'owner acceptance is not reader acknowledgement')
+    assert.equal(await rt.acceptTaskResult('member', 'k_result', 'a'.repeat(24), 'Wrong chat.'), 'no-match')
+    assert.deepEqual(saved.artifacts ?? {}, {}, 'room handoff did not publish a shared summary')
+  })
+}
+
+test('adopt invalidates a queued old room object and old result sequence', async t => {
+  const { rt, statePath, home } = roomAndResult(t)
+  await rt.load()
+  await rt.save({ required: true })
+  const oldRoom = rt.roomOf('r')
+  const other = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  other.revision += 100
+  other.rooms.r.sessionId = 'external-room'
+  other.bots.owner.tasks[0].resultNotice = 'b'.repeat(24)
+  other.bots.owner.tasks[0].resultSeq = 7
+  fs.writeFileSync(statePath, JSON.stringify(other))
+  fs.unlinkSync(join(home, 'state.lock'))
+  const rotation = assert.rejects(rt.commitRoomPart(oldRoom, 'old-room', 'discarded-room', { sessionId: 'old-room', endedAt: 12 }), /room changed|lock changed/)
+  const result = rt.acceptTaskResult('own', 'k_result', 'a'.repeat(24), 'Checked the previous result.')
+  await rotation
+  assert.equal(await result, 'no-match')
+  const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  assert.equal(saved.rooms.r.sessionId, 'external-room')
+  assert.equal(saved.bots.owner.tasks[0].resultSeq, 7)
+  assert.equal(saved.bots.owner.tasks[0].needsFollowUp, true)
+  assert.equal(saved.bots.owner.tasks[0].ownerAcceptance, undefined)
+})
+
+test('exact result acceptance must not succeed if reclaim adopts a different result', async (t) => {
+  const task = { id: 'k_fixture', title: 'Draft', sessionId: 'worker', status: 'completed', startedAt: 1, endedAt: 2, needsFollowUp: true, resultNotice: 'a'.repeat(24) }
+  const bot = { id: 'owner', name: 'Owner', sessionId: 'own-chat', tasks: [task] }
+  const { rt, home, statePath } = runtime(t, { version: 1, bots: { owner: bot }, capabilities: { items: {} } })
+  await rt.load()
+  await rt.save()
+  const before = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  before.bots.owner.tasks[0].resultNotice = 'b'.repeat(24)
+  before.revision = 100000
+  fs.writeFileSync(statePath, JSON.stringify(before))
+  fs.unlinkSync(join(home, 'state.lock'))
+
+  const result = await rt.acceptTaskResult('own-chat', task.id, task.resultNotice, 'Checked the draft against the brief.')
+  assert.equal(result, 'no-match')
+  const saved = JSON.parse(fs.readFileSync(statePath, 'utf8')).bots.owner.tasks[0]
+  assert.equal(saved.resultNotice, 'b'.repeat(24))
+  assert.equal(saved.needsFollowUp, true)
+  assert.equal(saved.ownerAcceptance, undefined)
+})
+
+test('exact result acceptance never leaks into an interleaved save after a pre-replace failure', async (t) => {
+  const evidence = 'Checked the draft against the brief.'
+  const task = { id: 'k_fixture', title: 'Draft', sessionId: 'worker', status: 'completed', startedAt: 1, endedAt: 2, needsFollowUp: true, resultNotice: 'a'.repeat(24) }
+  const bot = { id: 'owner', name: 'Owner', sessionId: 'own-chat', tasks: [task] }
+  const { rt, statePath } = runtime(t, { version: 1, bots: { owner: bot }, capabilities: { items: {} } })
+  await rt.load()
+  await rt.save()
+  let entered
+  let release
+  const atReplace = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  let failFirst = true
+  const restore = patch('rename', original => async (from, to) => {
+    if (to === statePath && failFirst) {
+      failFirst = false
+      entered()
+      await gate
+      throw Object.assign(new Error('blocked before replacement'), { code: 'EIO' })
+    }
+    return original(from, to)
+  })
+  let pending
+  try {
+    const accepting = rt.acceptTaskResult('own-chat', task.id, task.resultNotice, evidence)
+    pending = assert.rejects(accepting, { code: 'EIO' })
+    await atReplace
+    assert.equal(rt.botOf('owner').tasks[0].needsFollowUp, true)
+    assert.equal(rt.botOf('owner').tasks[0].ownerAcceptance, undefined)
+    rt.state.prefs.marker = 'unrelated queued save'
+    const racing = rt.save()
+    release()
+    await pending
+    await racing
+    const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+    assert.equal(saved.prefs.marker, 'unrelated queued save')
+    assert.equal(saved.bots.owner.tasks[0].needsFollowUp, true)
+    assert.equal(saved.bots.owner.tasks[0].ownerAcceptance, undefined)
+  } finally {
+    release()
+    restore()
+    await pending
+  }
+  assert.equal(await rt.acceptTaskResult('own-chat', task.id, task.resultNotice, evidence), 'accepted')
+  assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).bots.owner.tasks[0].ownerAcceptance.evidence, evidence)
+})
+
+test('exact result acceptance does not publish a receipt if an outside replacement wins before confirmation', async (t) => {
+  const task = { id: 'k_fixture', title: 'Draft', sessionId: 'worker', status: 'completed', startedAt: 1, endedAt: 2, needsFollowUp: true, resultNotice: 'a'.repeat(24) }
+  const bot = { id: 'owner', name: 'Owner', sessionId: 'own-chat', tasks: [task] }
+  const { rt, statePath } = runtime(t, { version: 1, bots: { owner: bot }, capabilities: { items: {} } })
+  await rt.load()
+  await rt.save()
+  const outside = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+  outside.revision += 100
+  outside.bots.owner.tasks[0].resultNotice = 'b'.repeat(24)
+  const oldTask = rt.botOf('owner').tasks[0]
+  const restore = patch('rename', original => async (from, to) => {
+    await original(from, to)
+    if (to === statePath) {
+      const replaced = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+      assert.equal(replaced.bots.owner.tasks[0].ownerAcceptance.resultNotice, task.resultNotice)
+      fs.writeFileSync(statePath, JSON.stringify(outside))
+    }
+  })
+  try {
+    await assert.rejects(rt.acceptTaskResult('own-chat', task.id, task.resultNotice, 'Checked the original draft.'), /saved acceptance snapshot could not be verified/)
+  } finally {
+    restore()
+  }
+  assert.equal(oldTask.needsFollowUp, true)
+  assert.equal(oldTask.ownerAcceptance, undefined)
+  await rt.refresh()
+  assert.equal(rt.botOf('owner').tasks[0].resultNotice, 'b'.repeat(24))
+  assert.deepEqual(JSON.parse(fs.readFileSync(statePath, 'utf8')), outside)
+})
+
+test('exact result acceptance retries use the saved receipt, not only a memory marker', async (t) => {
+  const task = { id: 'k_fixture', title: 'Draft', sessionId: 'worker', status: 'completed', startedAt: 1, endedAt: 2, needsFollowUp: true, resultNotice: 'a'.repeat(24) }
+  const bot = { id: 'owner', name: 'Owner', sessionId: 'own-chat', tasks: [task] }
+  const { rt, statePath } = runtime(t, { version: 1, bots: { owner: bot }, capabilities: { items: {} } })
+  await rt.load()
+  await rt.save()
+  const accept = (evidence) => rt.acceptTaskResult('own-chat', task.id, task.resultNotice, evidence)
+  rt.capabilitiesStateSaved = () => { throw new Error('notification failed after replacement') }
+  await assert.rejects(accept('First evidence'), /notification failed after replacement/)
+  const saved = JSON.parse(fs.readFileSync(statePath, 'utf8')).bots.owner.tasks[0]
+  assert.equal(saved.needsFollowUp, undefined)
+  assert.equal(saved.ownerAcceptance.evidence, 'First evidence')
+  assert.equal(await accept('Retry evidence'), 'accepted')
+  assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).bots.owner.tasks[0].ownerAcceptance.evidence, 'First evidence')
+  fs.unlinkSync(statePath)
+  await assert.rejects(accept('Retry evidence'), { code: 'ENOENT' })
+  assert.deepEqual(rt.botOf('owner').tasks[0].ownerAcceptance, saved.ownerAcceptance)
+})
+
 test('a failed state write rejects and leaves the saved file unchanged', async (t) => {
   const { rt, statePath } = runtime(t)
   await rt.load()

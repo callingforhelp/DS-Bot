@@ -4,6 +4,7 @@
 import { Arch } from 'electron-builder'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { verifyMeteredAdapter } from './metered-adapter.mjs'
 import { preparePrimaryRuntime, runtimeTarget } from './prepare-runtime.mjs'
 
 const WHERE = {
@@ -41,7 +42,7 @@ export function officeRuntimeRequest(context) {
   }
 }
 
-export async function beforePack(context, prepare = preparePrimaryRuntime, exists = existsSync) {
+export async function beforePack(context, prepare = preparePrimaryRuntime, exists = existsSync, verifyAdapter = verifyMeteredAdapter) {
   const targets = []
   for (const archToNames of context.packager?.packagerOptions?.targets?.values() ?? [])
     for (const arch of archToNames.keys()) targets.push(Arch[arch])
@@ -51,5 +52,8 @@ export async function beforePack(context, prepare = preparePrimaryRuntime, exist
   if (typeof appDir === 'string' && !exists(join(appDir, 'ui', 'dist', 'index.html'))) {
     throw new Error('The built frontend (ui/dist/index.html) is missing. Run `npm run build` before packaging.')
   }
+  // The metered-fork cache affinity patch must be in the dependency tree before anything is packed;
+  // a build that skipped `npm run patch:adapter` stops here instead of shipping the stock adapter.
+  if (typeof appDir === 'string') verifyAdapter({ appDir })
   await prepare(officeRuntimeRequest(context))
 }

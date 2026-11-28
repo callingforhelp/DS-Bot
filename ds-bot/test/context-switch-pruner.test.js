@@ -208,6 +208,44 @@ async function bootRealDshBot(t, {
   return { root, rt, agent, agents, calls, archived, runTurn, home }
 }
 
+// The meter is controlled at the compaction boundary, not by an assumed mock reply size.
+for (const [label, postCompact, shouldSwitch] of [['below', 41_399, false], ['equal', 41_400, true], ['above', 41_401, true]]) {
+  test(`idle compact ${label} the check line preserves continuity`, async (t) => {
+    const { root, rt, agent, agents, calls, archived, runTurn } = await bootRealDshBot(t, {
+      contextWindow: 100_000, defaultMaxTokens: 8_000, checkRatio: 0.45, withPruner: false,
+      onTurn: async () => ({ text: 'Working on CONTINUITY_MARKER. ' + 'detail '.repeat(6000) }),
+      onNote: async () => ({ text: validNote('CONTINUITY_MARKER') }),
+    })
+    const meter = root.get('tokenMeter')
+    const measure = meter.measure.bind(meter)
+    let compacted = false
+    meter.measure = session => {
+      const measured = measure(session)
+      return session.id === 'm1' ? { ...measured, totalTokens: compacted ? postCompact : 50_000 } : measured
+    }
+    const engine = root.get('compaction')
+    const original = engine[Symbol.for('ds-bot/compaction')]
+    assert.ok(original, 'production compaction wrapper must be installed')
+    original.compactNow = async () => { compacted = true; return {} }
+    await runTurn('Continue CONTINUITY_MARKER')
+    assert.equal(await waitFor(() => compacted), true, 'idle compaction did not run')
+    if (shouldSwitch) {
+      assert.equal(await waitFor(() => rt.chatOf('m1') !== 'm1' && !rt.isSwitchingPart('m1')), true, 'at/above check must move on')
+      const next = agents.get(rt.chatOf('m1'))
+      assert.equal(await waitFor(() => next.session.deriveMessages().some(m => m.source?.handoff === true)), true, 'handoff not delivered')
+      assert.match(JSON.stringify(next.session.deriveMessages()), /CONTINUITY_MARKER/)
+      assert.equal(await waitFor(() => archived.includes('m1')), true, 'old part was not archived')
+      assert.ok(calls.some(c => c.kind === 'note'))
+    } else {
+      await new Promise(resolve => setTimeout(resolve, 200))
+      assert.equal(rt.chatOf('m1'), 'm1', 'below check must stay in the part')
+      assert.equal(rt.isSwitchingPart('m1'), false)
+      assert.ok(!archived.includes('m1'))
+      assert.match(JSON.stringify(agent.session.deriveMessages()), /CONTINUITY_MARKER/)
+    }
+  })
+}
+
 // -----------------------------------------------------------------------------
 // P0-1A: Async idle switch race must not kill an already-running turn mid-flight
 // -----------------------------------------------------------------------------

@@ -125,7 +125,13 @@ test('buildGroupTrace + saveGroupTrace persist project context, interactions, in
 })
 
 async function roomTraceScenario(t, scenario = 'baseline') {
+  const folderRelay = scenario === 'folder-relay'
+  const combined = folderRelay || scenario === 'combined-relay'
+  const resultNotice = 'a'.repeat(24)
+  const noteMarker = 'cinnabar relay provenance fixture'
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-parts-trace-'))
+  const workDirs = folderRelay ? Array.from({ length: 3 }, () => mkdtempSync(join(tmpdir(), 'room-work-'))) : []
+  t.after(() => { for (const dir of workDirs) rmSync(dir, { recursive: true, force: true }) })
   const team = {
     version: 1,
     mainBotIds: ['b_plan'],
@@ -146,6 +152,7 @@ async function roomTraceScenario(t, scenario = 'baseline') {
         notice: '',
         createdAt: 100,
         sessionId: 'room_1p1',
+        ...(folderRelay ? { workDir: workDirs[0] } : {}),
         sessions: { b_plan: 's_plan_room', b_code: 's_code_room' },
         tasks: {
           t1: { id: 't1', botId: 'b_code', goal: 'Fix bug', status: 'active', startedAt: 110, updatedAt: 120, progress: 'editing' },
@@ -156,31 +163,39 @@ async function roomTraceScenario(t, scenario = 'baseline') {
     exchangeTurns: {},
     questions: {},
   }
+  if (combined) team.bots.b_code.tasks = [
+    { id: 'own-task', sessionId: 'own-worker', title: 'Identical task', status: 'running', startedAt: 1 },
+    { id: 'group-task', sessionId: 'group-worker', title: 'Identical task', roomId: 'room_1p1', status: 'running', startedAt: 2 },
+    { id: 'result-task', sessionId: 'result-worker', title: 'Exact result', roomId: 'room_1p1', status: 'completed', startedAt: 3, endedAt: 20,
+      summary: 'The exact final result', resultNotice, resultTurn: 1, resultSeq: 3, resultUnread: true, needsFollowUp: true },
+  ]
   writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   const dshEvents = [
     { type: 'user/message', seq: 1, time: 120, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Planner, ask Coder to fix the bug.' }] } },
     { type: 'assistant/message', seq: 2, time: 130, data: { message: { content: [{ type: 'text', text: 'Done: fixed bug and 32/32 tests pass.' }] } } },
     { type: 'turn/end', seq: 3, time: 140 },
   ]
-  const makeSession = (id) => ({
+  const makeSession = (id, cwd, events) => ({
     id,
-    seq: dshEvents.length,
-    header: { cwd: home },
-    snapshotEvents: () => dshEvents,
-    eventAt: i => dshEvents[i],
+    seq: events.length,
+    header: { cwd },
+    snapshotEvents: () => events,
+    eventAt: i => events[i],
     estimateTokens: () => 5000,
     deriveMessages: () => [
       { role: 'user', content: [{ type: 'text', text: 'Fix bug' }] },
       { role: 'assistant', content: [{ type: 'text', text: 'Fixed bug, 32/32 pass.' }] },
+      ...(folderRelay && id === 'room_1p1' ? [{ role: 'tool', content: [{ type: 'text', text: 'Fixture tool work' }] }] : []),
     ],
     requestHeader: () => ({ config: { provider: 'mock', model: 'mock-model' } }),
     toolHistory: () => [],
   })
-  const makeAgent = (id) => {
+  const makeAgent = (id, cwd = home) => {
+    const events = folderRelay ? (id === 'room_1p1' ? [...dshEvents] : []) : dshEvents
     const agent = {
       id,
       status: 'idle',
-      session: makeSession(id),
+      session: makeSession(id, cwd, events),
       inbox: { nextStep: [], nextTurn: [] },
       whenIdle: async () => {},
       runMaintenance: async fn => fn(new AbortController().signal),
@@ -188,7 +203,7 @@ async function roomTraceScenario(t, scenario = 'baseline') {
     }
     // A real session records an admitted prompt in its event log before any flush,
     // so a part-switch retry can still see input a turn already claimed.
-    const admit = message => dshEvents.push({ type: 'user/message', data: { id: message.id, source: message.source, message } })
+    const admit = message => events.push({ type: 'user/message', data: { id: message.id, source: message.source, message } })
     agent.followup = message => { admit(message); agent.followups.push(message); agent.inbox.nextTurn.push(message) }
     agent.inject = message => { admit(message); agent.inbox.nextStep.push(message) }
     agent.inbox.remove = id => {
@@ -205,12 +220,12 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   const agentsMap = new Map([
     ['s_plan_room', makeAgent('s_plan_room')],
     ['s_code_room', makeAgent('s_code_room')],
-    ['room_1p1', makeAgent('room_1p1')],
+    ['room_1p1', makeAgent('room_1p1', workDirs[0])],
   ])
   const sessionsSvc = {
     get: id => agentsMap.get(id)?.session,
     flush: async () => {},
-    query: async () => ({ records: dshEvents.map(event => ({ event })), hasMore: false }),
+    query: async ({ sessionId } = {}) => ({ records: (folderRelay ? agentsMap.get(sessionId)?.session.snapshotEvents() ?? [] : dshEvents).map(event => ({ event })), hasMore: false }),
   }
   const ctx = fakeContext({
     services: {
@@ -224,7 +239,39 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   ctx.sessionController = {
     page: async () => ({ records: dshEvents.map(event => ({ event })), hasMore: false }),
   }
-  const registry = await dshRegistry(t, join(home, 'dsh'), ['b_plan', 'b_code', 'room_1p1', 's_plan_room', 's_code_room'], ctx)
+  let route
+  if (combined) {
+    const register = ctx.connection.fetch.register
+    ctx.connection.fetch.register = options => { route = options; return register(options) }
+    const page = ctx.sessionController.page
+    const resultEvents = [
+      { type: 'turn/start', seq: 1, time: 10, data: { turn: 1 } },
+      ...['Not the final result', 'The exact final result'].map((text, i) => ({
+        type: 'assistant/message', seq: i + 2, time: 11 + i,
+        data: { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text }] } },
+      })),
+      { type: 'turn/end', seq: 4, time: 14, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    ctx.sessionController.page = async args => args.address?.sessionId === 'result-worker'
+      ? { records: resultEvents.map(event => ({ event })), hasMore: false }
+      : page(args)
+  }
+  const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', {
+    method: 'POST', body: JSON.stringify({ endpoint, payload }),
+  }))).json()
+  const liveSessions = ['b_plan', 'b_code', 'room_1p1', 's_plan_room', 's_code_room']
+  const registry = await dshRegistry(t, join(home, 'dsh'), liveSessions, ctx)
+  const createCalls = []
+  if (folderRelay) {
+    ctx.sessionController.create = async ({ cwd }) => {
+      createCalls.push(cwd)
+      const sessionId = `folder-relay-${createCalls.length}`
+      agentsMap.set(sessionId, makeAgent(sessionId, cwd))
+      liveSessions.push(sessionId)
+      return { sessionId }
+    }
+    ctx.sessionTitle = { rename: async () => {} }
+  }
   ctx.workspaceRegistry = registry
   const rt = createRuntime(ctx, { home })
   t.after(async () => {
@@ -237,13 +284,15 @@ async function roomTraceScenario(t, scenario = 'baseline') {
     if (!agentsMap.has(id)) agentsMap.set(id, makeAgent(id))
     return agentsMap.get(id)
   }
-  rt.createSession = async () => `s_fresh_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`
+  if (!folderRelay) rt.createSession = async () => `s_fresh_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`
   rt.selectSessionModel = async () => {}
   rt.ensureCapabilities = async () => {}
   rt.applyPermission = async () => {}
-  rt.isFolder = async () => true
-  rt.workDirOf = () => '/tmp/team'
-  rt.teamFolder = () => '/tmp/team'
+  if (!folderRelay) {
+    rt.isFolder = async () => true
+    rt.workDirOf = () => '/tmp/team'
+    rt.teamFolder = () => '/tmp/team'
+  }
   rt.selectRoomSession = async () => {}
   rt.moveSchedules = rt.moveSchedules ?? (async () => {})
   const fullNote = [
@@ -251,7 +300,7 @@ async function roomTraceScenario(t, scenario = 'baseline') {
     '## Constraints and preferences\nNone',
     '## Progress\nDone: Coder fixed the bug; In progress: None; Blocked: None',
     '## Decisions\nDone',
-    '## Facts to keep\n32/32 tests passed',
+    `## Facts to keep\n32/32 tests passed${combined ? `\n${noteMarker}` : ''}`,
     '## Open threads\n(none)',
     '## Next step\n(none)',
     '## Where to look\n(none)',
@@ -292,7 +341,7 @@ async function roomTraceScenario(t, scenario = 'baseline') {
     return transcript.filter(row => row.seq > from)
   }
   rt.groupLinesAfter = async (roomId, from) => rt.groupRows(roomId, from)
-  if (scenario === 'trace') {
+  if (scenario === 'trace' || combined) {
     rt.groupRows = realGroupRows
     rt.groupLinesAfter = realGroupLinesAfter
   }
@@ -300,6 +349,7 @@ async function roomTraceScenario(t, scenario = 'baseline') {
     asked.push({ keeper: keeper.name, text })
     if (scenario === 'note-busy') rt.roomProgress.set('new-round', { roomId: 'room_1p1', slots: [] })
     if (scenario === 'late' && !transcript.some(line => line.seq === 101)) transcript.push({ who: 'User', text: 'late concurrent line', seq: 101, time: 999 })
+    if (scenario === 'fenced') return fullNote.replace('## Decisions\nDone', '```text\n## Decisions\nDone\n```')
     return ['failed', 'late'].includes(scenario) ? '' : fullNote
   }
   rt.kevSteward = async () => ({
@@ -309,6 +359,8 @@ async function roomTraceScenario(t, scenario = 'baseline') {
     factors: { pAction: 0.92, pSkip: 0.02, pWait: 0.01, pNext: 0.01 },
   })
 
+  // Enter the soft band in the steward trace; other scenarios exercise the hard path.
+  rt.config.roomMoveTokens = scenario === 'baseline' ? 20 : 1
   const room = rt.roomOf('room_1p1')
   const inboxRace = ['inbox-race', 'inbox-commit-failure', 'inbox-forward-race', 'inbox-schedule-race', 'inbox-archive-race', 'inbox-forward-failure', 'inbox-idless-failure', 'inbox-consumed-failure', 'inbox-final-drain'].includes(scenario)
   let releaseCommit
@@ -368,6 +420,54 @@ async function roomTraceScenario(t, scenario = 'baseline') {
       }
     }
   }
+  const gate = () => {
+    const entered = Promise.withResolvers()
+    const released = Promise.withResolvers()
+    t.after(released.resolve)
+    return { wait: entered.promise, release: released.resolve, pause: async () => { entered.resolve(); await released.promise } }
+  }
+  const [beforeCommit, forwarding, afterCommit] = scenario === 'combined-relay' ? [gate(), gate(), gate()] : []
+  let ownApproval, groupApproval, ownCard, groupCard, approvalSignal
+  const result = () => rt.botOf('b_code').tasks.find(task => task.id === 'result-task')
+  const disk = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  const put = id => oldAgent.inbox.nextTurn.push(message(id, 'user'))
+  if (combined) {
+    approvalSignal = new AbortController()
+    t.after(() => approvalSignal.abort())
+    const ask = ctx.listeners.get('approval/request')[0]
+    const approval = agent => ask({ agent, toolName: 'synthetic-no-operation', reason: 'Fixture only', signal: approvalSignal.signal }, () => assert.fail('expected native approval'))
+    ownApproval = approval(await rt.resolveAgent('own-worker'))
+    groupApproval = approval(await rt.resolveAgent('group-worker'))
+    ownCard = rt.approvalsView().find(card => card.taskId === 'own-task')
+    groupCard = rt.approvalsView().find(card => card.taskId === 'group-task')
+    assert.ok(ownCard && groupCard && ownCard.id !== groupCard.id)
+    assert.equal(ownCard.roomId, undefined)
+    assert.equal(groupCard.roomId, room.id)
+    assert.equal(ownCard.taskTitle, groupCard.taskTitle)
+  }
+  if (scenario === 'combined-relay') {
+    const commit = rt.commitRoomPart
+    rt.commitRoomPart = async (...args) => {
+      if (args[1] === oldAgent.id) await beforeCommit.pause()
+      return commit(...args)
+    }
+    const flush = sessionsSvc.flush
+    let forwardingPaused = false
+    sessionsSvc.flush = async session => {
+      if (!forwardingPaused && session.id === room.sessionId && session.id !== oldAgent.id &&
+          agentsMap.get(session.id)?.inbox.nextTurn.some(item => item.source?.exchangeId === 'before-sweep')) {
+        forwardingPaused = true
+        await forwarding.pause()
+      }
+      return flush(session)
+    }
+    const moveSchedules = rt.moveSchedules
+    rt.moveSchedules = async (id, ...args) => {
+      if (id === oldAgent.id) await afterCommit.pause()
+      return moveSchedules(id, ...args)
+    }
+    put('before-sweep')
+  }
   let concurrentSave
   if (['concurrent', 'commit-failure', 'commit-busy'].includes(scenario)) {
     const commit = rt.commitRoomPart
@@ -395,15 +495,288 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   rt.roomProgress.set('round-1', { roomId: room.id, slots: [] })
   assert.equal(rt.isRoomBusy(room), true, 'active roomProgress marks room busy')
 
-  // Busy sweep skips room
-  const busySweep = await rt.sweepIdleParts({ minMessages: 1, minTokens: 0, idleMs: 0, now: 10_000 })
-  assert.deepEqual(busySweep, [])
+  if (!combined) {
+    const busySweep = await rt.sweepIdleParts({ minMessages: 1, minTokens: 0, idleMs: 0, now: 10_000 })
+    assert.deepEqual(busySweep, [])
+  }
 
-  // Idle sweep rotates room member parts and writes durable trace + index.jsonl
   rt.roomProgress.clear()
+  if (folderRelay) {
+    rt.config.roomMoveTokens = 1_000_000
+    let stewardCalls = 0
+    rt.kevSteward = async () => { stewardCalls++; throw Error('folder rotation must not use the size steward') }
+    const resultBefore = structuredClone(result())
+    const cardScope = () => rt.approvalsView().map(({ id, taskId, taskTitle, roomId }) => ({ id, taskId, taskTitle, roomId }))
+    const cardsBefore = cardScope()
+    const savedRoom = () => disk().rooms[room.id]
+    const queued = agent => agent.inbox.nextTurn.filter(item => item.source?.exchangeId?.startsWith('folder-input-'))
+    const commit = rt.commitRoomPart
+    const flush = sessionsSvc.flush
+    const moveSchedules = rt.moveSchedules
+    let current = oldAgent
+    const previous = []
+    const wanted = []
+    for (const [index, dir] of workDirs.slice(1).entries()) {
+      const from = current
+      const startingPartCount = index
+      const [commitGate, forwardingGate, archiveGate] = [gate(), gate(), gate()]
+      const input = stage => message(`folder-input-${index}-${stage}`, 'user')
+      const enqueue = (stage) => {
+        const item = input(stage)
+        wanted.push(item.source.exchangeId)
+        from.inbox.nextTurn.push(item)
+      }
+      if (index === 1) {
+        assert.equal(savedRoom().parts.at(-1).sizeGroupSeq, 2)
+        assert.deepEqual(await rt.groupLinesAfter(room.id, 2), [], 'there is no new size input for the second rotation')
+      }
+      rt.commitRoomPart = async (...args) => {
+        if (args[1] === from.id) await commitGate.pause()
+        return commit(...args)
+      }
+      let forwardPaused = false
+      sessionsSvc.flush = async session => {
+        if (!forwardPaused && room.sessionId === session.id && session.id !== from.id && queued(agentsMap.get(session.id)).length) {
+          forwardPaused = true
+          await forwardingGate.pause()
+        }
+        return flush(session)
+      }
+      rt.moveSchedules = async (id, ...args) => {
+        if (id === from.id) await archiveGate.pause()
+        return moveSchedules(id, ...args)
+      }
+      enqueue('already-queued')
+      // Enter at the production settings API. No sweep or pre-step has run.
+      const update = await call('update-room', { id: room.id, workDir: dir })
+      assert.equal(update.ok, true, JSON.stringify(update))
+      await commitGate.wait
+      assert.equal([...rt.switchJobs()].find(job => job.roomId === room.id)?.folder, true)
+      assert.equal(room.sessionId, from.id)
+      assert.equal(savedRoom().sessionId, from.id)
+      assert.equal(savedRoom().parts?.length ?? 0, startingPartCount)
+      assert.equal(savedRoom().workDir, dir)
+      assert.deepEqual(result(), resultBefore)
+      assert.deepEqual(cardScope(), cardsBefore)
+      enqueue('before-commit')
+      commitGate.release()
+      await forwardingGate.wait
+      assert.notEqual(room.sessionId, from.id)
+      assert.equal(savedRoom().sessionId, room.sessionId)
+      assert.deepEqual(result(), resultBefore)
+      enqueue('during-forwarding')
+      forwardingGate.release()
+      await archiveGate.wait
+      enqueue('before-archive')
+      archiveGate.release()
+      for (let i = 0; i < 200 && (rt.isSwitchingPart(from.id) || disk().switching?.[from.id]); i++) await new Promise(resolve => setTimeout(resolve, 5))
+      assert.equal(rt.isSwitchingPart(from.id), false, warnings.join('\n'))
+      current = await rt.resolveAgent(room.sessionId)
+      previous.push(from)
+      assert.equal(current.session.header.cwd, dir)
+      assert.equal(rt.sessionOfRoom(room), current.id)
+      assert.equal(savedRoom().sessionId, current.id)
+      assert.deepEqual(savedRoom().parts.map(part => part.sessionId), previous.map(agent => agent.id))
+      assert.deepEqual(queued(current).map(item => item.source.exchangeId), wanted, 'all input is ordered and present once on the successor')
+      assert.deepEqual(queued(current).map(item => item.content[0].text), wanted)
+      for (const old of previous) {
+        assert.deepEqual(old.inbox.nextTurn, [])
+        assert.deepEqual(old.inbox.nextStep, [])
+        assert.equal(disk().switching?.[old.id], undefined)
+      }
+      assert.deepEqual(result(), resultBefore, 'rotation did not retarget or mark the result read')
+      assert.deepEqual(disk().bots.b_code.tasks.find(task => task.id === resultBefore.id), resultBefore)
+      assert.deepEqual(cardScope(), cardsBefore)
+      assert.deepEqual(savedRoom().sessions, team.rooms[room.id].sessions)
+      assert.equal(disk().bots.b_code.sessionId, 'b_code')
+    }
+    assert.deepEqual(createCalls, workDirs.slice(1))
+    assert.equal((await call('update-room', { id: room.id, workDir: workDirs.at(-1) })).ok, true)
+    const preStep = ctx.listeners.get('agent/pre-step').at(-1)
+    assert.equal(await preStep({ agent: current, messages: [], step: 1, signal: AbortSignal.timeout(5000) }, async () => 'next'), 'next')
+    assert.equal(stewardCalls, 0)
+    assert.equal([...rt.switchJobs()].length, 0)
+    assert.deepEqual(createCalls, workDirs.slice(1), 'same-folder update and next step did not loop')
+    const traceDir = join(home, 'memory', 'groups', room.id, 'traces')
+    const traces = readdirSync(traceDir).filter(name => name.endsWith('.json')).map(name => JSON.parse(readFileSync(join(traceDir, name), 'utf8')))
+    assert.deepEqual(previous.map(agent => traces.find(trace => trace.sessionId === agent.id)?.reason), ['folder', 'folder'])
+    assert.deepEqual((await rt.groupLinesAfter(room.id, 0)).map(row => row.text), ['first', 'second'])
+
+    const key = { botId: 'b_code', taskId: 'result-task', roomId: room.id, resultNotice }
+    const checkResult = async () => {
+      const response = await call('bot-task-read', key)
+      assert.equal(response.ok, true)
+      assert.equal(response.value.resultNotice, resultNotice)
+      assert.equal(response.value.items[response.value.resultIndex]?.text, 'The exact final result')
+    }
+    await checkResult()
+    for (const change of [{ roomId: null }, { taskId: 'own-task' }, { resultNotice: 'stale' }]) {
+      assert.equal((await call('bot-task-opened', { ...key, ...change })).ok, false)
+      assert.deepEqual(result(), resultBefore)
+    }
+    assert.equal((await call('bot-task-opened', key)).ok, true)
+    const { resultUnread, ...unchanged } = result()
+    const { resultUnread: wasUnread, ...before } = resultBefore
+    assert.equal(wasUnread, true)
+    assert.equal(resultUnread, false)
+    assert.deepEqual(unchanged, before, 'exact open changes unread only')
+    assert.deepEqual(disk().bots.b_code.tasks.find(task => task.id === resultBefore.id), { ...resultBefore, resultUnread: false })
+    await checkResult()
+    assert.deepEqual(cardScope(), cardsBefore)
+    assert.equal((await call('approval-answer', { id: ownCard.id, taskId: groupCard.taskId, choice: 'allow' })).ok, true)
+    assert.equal(await ownApproval, 'allowed-once')
+    assert.deepEqual(cardScope(), cardsBefore.filter(card => card.id === groupCard.id))
+    approvalSignal.abort()
+    assert.equal(await groupApproval, 'cancelled')
+
+    const tool = (name, args, id) => rt.teamTools.find(item => item.name === name).execute(args, { agent: { id }, name, callId: 'fixture' })
+    for (const part of [1, 2]) {
+      assert.match(await tool('read_group_chat', { group: room.name, part }, room.sessions.b_code), /cinnabar relay provenance fixture/)
+      const outside = await tool('read_group_chat', { group: room.name, part }, 'b_out')
+      assert.match(outside, /No group chat/)
+      assert.ok(!outside.includes(noteMarker))
+    }
+    for (const id of ['b_code', 'b_out']) {
+      for (const name of ['read_own_chat', 'bot_recall']) {
+        const answer = await tool(name, { query: noteMarker }, id)
+        // A search can echo its query. Never mistake that for a matching note body.
+        assert.ok(!answer.includes('32/32 tests passed') && !answer.includes(fullNote), `${name} exposed note content`)
+      }
+      assert.deepEqual(JSON.parse(await tool('bot_artifact', { action: 'search', query: noteMarker }, id)), [])
+    }
+    assert.deepEqual(disk().artifacts ?? {}, {})
+    return
+  }
+  if (scenario.startsWith('trigger-')) {
+    const trigger = scenario.slice(8)
+    // The room ledger crosses the line, not the relay's two short DSH messages.
+    rt.config.stewardModel = 'openai-metered/gpt-6.2-sol'
+    rt.config.roomMoveTokens = 2000
+    rt.groupLinesAfter = realGroupLinesAfter
+    const book = 'group-room_1p1'
+    const add = (seq, text, time = 200) => rt.ledger.append(book, { seq, time, who: 'Coder', text })
+    await add(3, '字'.repeat(trigger === 'hard' ? 3100 : 2100))
+    const idle = agent => { for (const notify of ctx.listeners.get('agent/status')) notify({ agent, status: 'idle' }) }
+    const sweep = (options = {}) => rt.sweepIdleParts({ now: 10_000_000, ...options })
+    const turn = () => new Promise(resolve => setImmediate(resolve))
+    let decisions = 0, commits = 0
+    const originalAsk = rt.assembleLlm, commit = rt.commitRoomPart
+    const held = Promise.withResolvers(), entered = Promise.withResolvers()
+    rt.assembleLlm = async options => {
+      assert.equal(options.provider, 'openai-metered')
+      decisions++
+      if (['overlap', 'became-busy'].includes(trigger)) { entered.resolve(); await held.promise }
+      return originalAsk(options)
+    }
+    rt.commitRoomPart = (...args) => { commits++; return commit(...args) }
+    if (trigger === 'scope') {
+      for (const id of ['s_code_room', 'b_plan']) idle(await rt.resolveAgent(id))
+      await turn(); await turn()
+      assert.equal(decisions, 0); assert.equal(commits, 0)
+      assert.equal(room.sessionId, oldAgent.id)
+      return
+    }
+    if (trigger === 'busy') {
+      rt.runningJobs = id => id === oldAgent.id ? ['pending'] : []
+      idle(oldAgent); assert.deepEqual(await sweep(), []); await turn()
+      assert.equal(decisions, 0); assert.equal(asked.length, 0)
+      rt.runningJobs = () => []; rt.roomProgress.set('busy', { roomId: room.id, slots: [] })
+      idle(oldAgent); assert.deepEqual(await sweep(), []); await turn()
+      assert.equal(decisions, 0); assert.equal(commits, 0)
+      return
+    }
+    if (trigger === 'job-during-note') {
+      const note = rt.botShot
+      rt.botShot = async (...args) => {
+        const text = await note(...args)
+        rt.runningJobs = id => id === oldAgent.id ? ['job-started-during-note'] : []
+        return text
+      }
+      assert.equal((await sweep())[0]?.id, oldAgent.id)
+      for (let i = 0; i < 300 && [...rt.switchJobs()].length; i++) await new Promise(resolve => setTimeout(resolve, 5))
+      assert.equal(asked.length, 1); assert.equal(room.sessionId, oldAgent.id)
+      assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[room.id].sessionId, oldAgent.id)
+      return
+    }
+    if (trigger === 'recent') {
+      await add(4, 'still talking', 9_999_990)
+      assert.deepEqual(await sweep(), []); assert.equal(decisions, 0); assert.equal(commits, 0)
+      return
+    }
+    if (trigger === 'became-busy') {
+      const checking = sweep(); await turn(); assert.equal(decisions, 1)
+      await entered.promise; rt.runningJobs = () => ['new-job']; held.resolve()
+      assert.deepEqual(await checking, []); assert.equal(commits, 0); assert.equal(asked.length, 0)
+      return
+    }
+    if (trigger === 'hard' || trigger === 'preview') {
+      const preview = await sweep({ dryRun: true })
+      assert.deepEqual(preview.map(({ id, action, dryRun }) => ({ id, action, dryRun })), [{ id: oldAgent.id, action: 'switch', dryRun: true }])
+      assert.equal(commits, 0); assert.equal(asked.length, 0); assert.equal(room.sessionId, oldAgent.id)
+      const live = await sweep(); assert.equal(live[0]?.id, oldAgent.id)
+    } else if (trigger === 'overlap') {
+      const sweeping = sweep()
+      await turn(); assert.equal(decisions, 1, 'idle sweep reached the soft steward')
+      await entered.promise; idle(oldAgent)
+      oldAgent.session.header.cwd = rt.teamFolder()
+      const pre = ctx.listeners.get('agent/pre-step').at(-1)
+      assert.equal(await pre({ agent: oldAgent, messages: [], step: 1, signal: AbortSignal.timeout(5000) }, async () => 'next'), 'next')
+      held.resolve(); assert.equal((await sweeping)[0]?.id, oldAgent.id)
+    } else {
+      idle(oldAgent); await turn(); assert.equal(decisions, 1, 'post-turn checked without another message or sweep')
+    }
+    for (let i = 0; i < 300 && (room.sessionId === oldAgent.id || [...rt.switchJobs()].length); i++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.equal(decisions, trigger === 'hard' ? 0 : 1)
+    assert.equal(asked.length, 1); assert.equal(commits, 1); assert.equal(room.parts.length, 1)
+    assert.notEqual(room.sessionId, oldAgent.id)
+    assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[room.id].sessionId, room.sessionId)
+    return
+  }
   assert.equal(rt.isRoomBusy(room), false)
-  const idleSweep = await rt.sweepIdleParts({ minMessages: 2, minTokens: 0, idleMs: 1_000, now: 100_000 })
-  assert.ok(idleSweep.length >= 1, 'idle room rotated')
+  if (!combined) {
+    const idleSweep = await rt.sweepIdleParts({ minMessages: 2, minTokens: 0, idleMs: 1_000, now: 100_000 })
+    assert.ok(idleSweep.length >= 1, 'idle room rotated')
+  }
+  if (combined) {
+    rt.config.roomMoveTokens = 1
+    oldAgent.session.header.cwd = rt.teamFolder()
+    const preStep = ctx.listeners.get('agent/pre-step').at(-1)
+    const step = await preStep({ agent: oldAgent, messages: [], step: 1, signal: AbortSignal.timeout(5000) }, async () => 'next')
+    assert.deepEqual(step, { kind: 'enter', messages: [] }, 'the shared ledger size triggered the relay switch')
+    await beforeCommit.wait
+    assert.equal(room.sessionId, oldAgent.id)
+    assert.equal(disk().rooms[room.id].sessionId, oldAgent.id)
+    assert.equal(result().resultUnread, true)
+    put('before-commit')
+    await rt.ledger.append('group-room_1p1', { seq: 3, time: 130, who: 'User', text: 'same-time line after note snapshot' })
+    beforeCommit.release()
+    await forwarding.wait
+    assert.notEqual(room.sessionId, oldAgent.id)
+    assert.equal(disk().rooms[room.id].sessionId, room.sessionId)
+    assert.equal(result().resultUnread, true)
+    put('during-forwarding')
+    const key = { botId: 'b_code', taskId: 'result-task', roomId: room.id, resultNotice }
+    const { value: final, ok } = await call('bot-task-read', key)
+    assert.equal(ok, true)
+    assert.equal(final.resultNotice, resultNotice)
+    assert.equal(final.items[final.resultIndex]?.text, 'The exact final result')
+    for (const change of [{ roomId: null }, { taskId: 'own-task' }, { resultNotice: 'stale' }]) {
+      assert.equal((await call('bot-task-opened', { ...key, ...change })).ok, false)
+      assert.equal(result().resultUnread, true)
+    }
+    assert.equal((await call('approval-answer', { id: ownCard.id, taskId: groupCard.taskId, choice: 'allow' })).ok, true)
+    assert.equal(await ownApproval, 'allowed-once')
+    assert.deepEqual(rt.approvalsView().map(card => card.id), [groupCard.id])
+    forwarding.release()
+    await afterCommit.wait
+    put('after-commit-before-archive')
+    assert.equal(result().resultUnread, true)
+    assert.equal((await call('bot-task-opened', key)).ok, true)
+    assert.equal(result().resultUnread, false)
+    assert.equal(result().needsFollowUp, true)
+    assert.equal(result().ownerAcceptance, undefined)
+    afterCommit.release()
+  }
   if (inboxRace) {
     t.after(() => releaseCommit())
     await Promise.race([commitEntered, new Promise((_, reject) => setTimeout(() => reject(new Error('commit was not reached')), 3000))])
@@ -447,6 +820,47 @@ async function roomTraceScenario(t, scenario = 'baseline') {
       }
       assert.deepEqual(ids(oldAgent), [])
     }
+    return
+  }
+  if (combined) {
+    const fresh = await rt.resolveAgent(room.sessionId)
+    const expected = ['before-sweep', 'before-commit', 'during-forwarding', 'after-commit-before-archive']
+    assert.deepEqual(fresh.followups.map(item => item.source?.exchangeId).filter(id => expected.includes(id)), expected)
+    assert.deepEqual(oldAgent.inbox.nextTurn, [])
+    assert.equal(disk().switching?.[oldAgent.id], undefined)
+    assert.equal(disk().bots.b_code.sessionId, 'b_code')
+    assert.equal(disk().bots.b_code.tasks.find(task => task.id === 'result-task').resultUnread, false)
+    assert.deepEqual(rt.approvalsView().map(card => card.id), [groupCard.id])
+    approvalSignal.abort()
+    assert.equal(await groupApproval, 'cancelled')
+
+    const segment = disk().rooms[room.id].parts.at(-1)
+    assert.equal(segment.groupSeq, 2)
+    assert.equal(segment.sizeGroupSeq, 2)
+    assert.deepEqual((await rt.groupLinesAfter(room.id, segment.sizeGroupSeq)).map(row => row.text), ['same-time line after note snapshot'])
+    const traceDir = join(home, 'memory', 'groups', room.id, 'traces')
+    const traces = readdirSync(traceDir).filter(name => name.endsWith('.json')).map(name => JSON.parse(readFileSync(join(traceDir, name), 'utf8')))
+    assert.equal(traces.find(trace => trace.sessionId === oldAgent.id)?.reason, 'room-size')
+    assert.ok(asked.some(({ keeper, text }) => keeper === 'Planner' && text.includes('first') && text.includes('second')))
+    assert.equal(rt.readSegmentNote(segment), fullNote)
+    const tool = (name, args, id) => rt.teamTools.find(item => item.name === name).execute(args, { agent: { id }, name, callId: 'fixture' })
+    assert.match(await tool('read_group_chat', { group: room.name, part: 1 }, room.sessions.b_code), /cinnabar relay provenance fixture/)
+    const outside = await tool('read_group_chat', { group: room.name, part: 1 }, 'b_out')
+    assert.match(outside, /No group chat/)
+    assert.ok(!outside.includes(noteMarker))
+    for (const id of ['b_code', 'b_out']) {
+      for (const name of ['read_own_chat', 'bot_recall']) {
+        const answer = await tool(name, { query: noteMarker }, id)
+        assert.ok(!answer.includes(fullNote) && !answer.includes('32/32 tests passed'), `${name} exposed note content`)
+      }
+      assert.deepEqual(JSON.parse(await tool('bot_artifact', { action: 'search', query: noteMarker }, id)), [])
+    }
+    assert.deepEqual(disk().artifacts ?? {}, {})
+    return
+  }
+  if (scenario === 'fenced') {
+    assert.equal(room.parts.at(-1).groupSeq, 0, 'text in a code fence is not a handoff section')
+    assert.equal(room.parts.at(-1).fallback, 'failed')
     return
   }
   if (scenario === 'trace') {
@@ -579,7 +993,16 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   rt.groupRows = () => []
   const notesBefore = asked.length
   const emptySweep = await rt.sweepIdleParts({ minMessages: 2, minTokens: 0, idleMs: 1_000, now: 200_000 })
-  assert.ok(emptySweep.length >= 1, 'the empty room rotated')
+  assert.ok(!emptySweep.some(result => result.id === firstFreshId), 'relay history alone must not rotate an empty room')
+  assert.equal(room.sessionId, firstFreshId)
+  // A hard-sized ledger can still become unavailable before the note is written.
+  let sized = false
+  rt.groupRows = () => {
+    if (sized) return []
+    sized = true
+    return [{ seq: 3, time: 200, who: 'User', text: '字'.repeat(40) }]
+  }
+  assert.ok((await rt.sweepIdleParts({ now: 200_000, idleMs: 1000 })).some(result => result.id === firstFreshId))
   for (let i = 0; i < 60 && [...rt.switchJobs()].length > 0; i += 1) {
     await new Promise(resolve => setTimeout(resolve, 15))
   }
@@ -601,12 +1024,16 @@ async function roomTraceScenario(t, scenario = 'baseline') {
       blocks: () => [{ type: 'text', text: '{"action":"switch","reason":"done"}' }],
     }
   }
+  rt.groupRows = () => [{ seq: 4, time: 210, who: 'User', text: '字'.repeat(22) }]
   const fallbackSweep = await rt.sweepIdleParts({ minMessages: 2, minTokens: 0, idleMs: 1_000, now: 300_000, dryRun: true })
   assert.ok(fallbackSweep.length >= 1, 'the sweep still rotates with kev off')
   assert.ok(stewardCalls.some(options => options.purpose === 'compaction' && options.provider === 'mock' && options.model === 'steward'), 'the sweep asked the configured steward model')
 }
 
 test('createRuntime isRoomBusy blocks rotation while busy and sweepIdleParts writes durable group trace on switch', roomTraceScenario)
+for (const trigger of ['post', 'hard', 'preview', 'overlap', 'busy', 'became-busy', 'job-during-note', 'recent', 'scope']) {
+  test(`room trigger: ${trigger}`, { timeout: 5000 }, t => roomTraceScenario(t, `trigger-${trigger}`))
+}
 test('a saved room trace includes rows after a relay boundary', t => roomTraceScenario(t, 'trace'))
 test('a room note cannot advance past unseen early transcript', t => roomTraceScenario(t, 'large'))
 test('an oversized room transcript gets an honest bounded fallback', t => roomTraceScenario(t, 'oversize'))
@@ -627,3 +1054,9 @@ test('a forwarding failure keeps input recoverable without duplication', t => ro
 test('a forwarding failure does not duplicate input without exchange IDs', t => roomTraceScenario(t, 'inbox-idless-failure'))
 test('consumed input is not redelivered after flush failure', t => roomTraceScenario(t, 'inbox-consumed-failure'))
 test('input queued after final drain is not stranded', t => roomTraceScenario(t, 'inbox-final-drain'))
+
+test('real room relay rotation keeps ordered input, exact result, approvals and generated note in scope', { timeout: 10000 }, t => roomTraceScenario(t, 'combined-relay'))
+
+test('headings in a code sample do not advance the shared room note watermark', t => roomTraceScenario(t, 'fenced'))
+
+test('followFolder replaces the idle relay twice without losing input, results, approval scope or note privacy', { timeout: 10000 }, t => roomTraceScenario(t, 'folder-relay'))

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import { randomUUID } from 'node:crypto'
 import { serviceOf } from './services.js'
 
@@ -24,9 +26,72 @@ export function appChatGPTRequest(method, body, ipc = process) {
   })
 }
 
+export function installRelayAffinity(rt, relayUrl) {
+  const auxiliary = new AsyncLocalStorage()
+  const forkCacheRoot = sid => {
+    const owner = rt.taskOwners?.get(sid)
+    const bot = rt.botOf?.(owner?.botId ?? rt.chatOwners?.get(sid))
+    const record = owner ? bot?.tasks?.find(t => t.id === owner.taskId && t.sessionId === sid) : bot
+    const affinity = record?.cacheAffinity
+    return record?.sessionId === sid && affinity?.sessionId === sid ? affinity.root : undefined
+  }
+  // Proof is deliberately process-local. Restart, eviction, or a missing parent observation costs a cache miss.
+  const seen = new Map()
+  const pins = new Map()
+  const remember = (map, sid, proof) => {
+    map.delete(sid)
+    if (map.size >= 2048) map.delete(map.keys().next().value)
+    map.set(sid, proof)
+  }
+  rt.pinMeteredFork = from => {
+    const proof = seen.get(from)
+    if (proof) return child => {
+      if (child !== from && seen.get(from) === proof) remember(pins, child, proof)
+    }
+  }
+  rt.ctx.on?.('llm/stream', (options, next) => {
+    if (options.purpose === undefined) seen.delete(options.sessionId)
+    return next()
+  })
+  rt.ctx.on?.('llm-pi-ai/cache-key', (request, key, next) => {
+    const current = next()
+    const sid = request.sessionId
+    if (current !== key || !sid || !request.routeScope || request.purpose !== undefined
+      || !/^https:\/\/api\.openai\.com\/v1\/?$/.test(request.baseURL)
+      || request.provider === CHATGPT_PROVIDER || auxiliary.getStore()) return current
+    const root = forkCacheRoot(sid)
+    const pin = pins.get(sid)
+    if (!root) {
+      if (rt.chatOwners?.has(sid) || rt.taskOwners?.has(sid)) remember(seen, sid, { root: sid, key, scope: request.routeScope })
+      return current
+    }
+    if (pin?.root !== root || pin.scope !== request.routeScope) return current
+    remember(seen, sid, pin)
+    return pin.key
+  })
+  rt.forkCacheRoot = forkCacheRoot
+  rt.withMemoryCacheKey = (sessionId, key, run) => auxiliary.run({ sessionId, key }, run)
+  // DSH routing and any authorization/header contributors must always see the child.
+  // Only our authenticated loopback relay gets the optional provider-cache hint.
+  rt.ctx.on?.('llm-pi-ai/request-headers', (request, _headers, next) => {
+    const headers = next()
+    if (request.provider !== CHATGPT_PROVIDER || !request.baseURL || request.baseURL !== relayUrl() || !request.sessionId) return headers
+    const aux = auxiliary.getStore()
+    const key = aux?.sessionId === request.sessionId ? aux.key : request.purpose === undefined ? forkCacheRoot(request.sessionId) : undefined
+    if (typeof key !== 'string' || !key) return headers
+    if (!/^[\x21-\x7e]{1,64}$/.test(key) && aux?.key !== key) return headers
+    const value = /^[\x21-\x7e]{1,64}$/.test(key) ? key : createHash('sha256').update(key).digest('hex')
+    const out = new Headers(headers)
+    out.set('x-ds-bot-cache-root', value)
+    return out
+  })
+}
+
 export function install(rt, { env = process.env, request = appChatGPTRequest, ipc = process } = {}) {
   const enabled = env.DS_BOT_APP === '1'
   const call = (method, body) => enabled ? request(method, body) : Promise.resolve(unsupported())
+  let trustedRelay
+  installRelayAffinity(rt, () => trustedRelay)
   let pending = Promise.resolve()
   const section = settings => settings.describe({ redactSecrets: true }).find(item => item.ns === 'llm-pi-ai')
   const synchronize = (status, refreshModels = false) => {
@@ -47,10 +112,13 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       if (!previous && status.state !== 'connected' && !refreshModels) return []
       let models = previous?.models ?? []
       const route = await call('chatgpt:route')
+      trustedRelay = /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(route.baseURL) ? route.baseURL : undefined
       await credentials.set(KEY_REF, route.secret)
       const write = async list => {
         const profile = { displayName: 'ChatGPT (plan)', api: 'openai-responses', baseURL: route.baseURL,
-          apiKeyEnv: KEY_REF, models: list, compat: { supportsDeveloperRole: true },
+          apiKeyEnv: KEY_REF, models: list,
+          ...(previous?.cacheRetention === 'none' ? { cacheRetention: 'none' } : {}),
+          compat: { supportsDeveloperRole: true, ...(previous?.compat?.promptCacheKeyMode === 'disabled' ? { promptCacheKeyMode: 'disabled' } : {}) },
         }
         await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', CHATGPT_PROVIDER], value: profile }], section(settings)?.revision)
         rt.dropCatalog()

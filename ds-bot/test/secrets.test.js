@@ -13,6 +13,7 @@ import { inject as hostInject, name as hostName } from '../src/host/entry.js'
 import { canUse, encodeUrlComponent, install as installSecrets, normalizeName, redactDeep, redactor, SECRET_NAME } from '../src/host/secrets.js'
 import { install as installStore } from '../src/host/store.js'
 import { fakeContext } from './fake-ctx.js'
+import { captureStreamListeners } from './listener-owner.js'
 
 // Test values are random on every run, so a leak can only come from this run.
 const fresh = () => `t-${randomBytes(12).toString('hex')}`
@@ -119,6 +120,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')) } = {}) {
   }
   let route
   ctx.connection.fetch.register = (options) => { route = options; return () => {} }
+  const streamListener = captureStreamListeners(ctx)
   rt = createRuntime(ctx, { home })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
@@ -136,7 +138,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')) } = {}) {
   }
   const env = (agentId, command = '') => contributors.filter(entry => entry.live).at(-1)?.resolve({ agent: { id: agentId, session: { header: { id: agentId } } }, arguments: { command } }) ?? {}
   const stop = async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) }
-  return { ctx, home, call, tool, view, env, listeners, delivered, streamed, contributors, stop }
+  return { ctx, home, call, tool, view, env, listeners, streamListener, delivered, streamed, contributors, stop }
 }
 
 // Bootstrap would create a Main Bot when none exists; this team has one, so it only loads.
@@ -343,8 +345,7 @@ test('tool results and model requests lose the values', async (t) => {
   const plain = { isError: false, value: 'nothing here' }
   assert.equal(await execute({}, async () => plain), plain)
 
-  // The usage meter registers after the secrets listener.
-  const stream = bench.listeners['llm/stream'].at(-2)
+  const stream = bench.streamListener('secrets')
   const passed = []
   const next = () => { passed.push(true); return (async function* () {})() }
   const options = {
@@ -369,7 +370,7 @@ function redactRequest(bench, messages, system) {
   const options = { provider: 'p', model: 'm', messages, system }
   let sent = options
   const before = bench.streamed.length
-  bench.listeners['llm/stream'].at(-2)(options, () => (async function* () {})())
+  bench.streamListener('secrets')(options, () => (async function* () {})())
   if (bench.streamed.length > before) sent = bench.streamed.at(-1)
   return sent
 }

@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { apply } from '../index.js'
 import { foldCalls, install as installUsage, sqliteLedger } from '../src/host/usage.js'
 import { fakeContext } from './fake-ctx.js'
+import { captureStreamListeners } from './listener-owner.js'
 
 const header = (provider, model) => ({ type: 'request/header', data: { header: { config: { provider, model } }, reason: 'change' } })
 const message = (turn, step, usage, time = 0) => ({ type: 'assistant/message', time, data: { turn, step, message: { role: 'assistant', content: [] }, stream: [], usage } })
@@ -199,12 +200,13 @@ function start(home, { listedExtra, logsExtra, subagentsExtra, background = fals
   }
   let route
   ctx.connection.fetch.register = (options) => { route = options; return () => {} }
+  const streamListener = captureStreamListeners(ctx)
   apply(ctx, { home })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
   }
-  const meter = ctx.listeners.get('llm/stream').at(-1)
+  const meter = streamListener('usage')
   const stop = async () => {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })

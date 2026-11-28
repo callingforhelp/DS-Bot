@@ -968,9 +968,9 @@ test('F10 + State Hygiene + Weixin: deleteBot/startup prune requests & pair ledg
   assert.equal(host.rt.state.requests['c\u0000chat\u0000drop-on-delete'], undefined, 'deleteBot must clean deleted Bot requests')
   assert.equal(existsSync(join(host.home, 'ledger', 'pair-a-c.jsonl')), false, 'deleteBot must drop deleted Bot pair ledgers')
 
-  // pruneSettledTasks archives pruned settled task sessions when > MAX_SETTLED_TASKS (50).
+  // The new unread result is exempt; exceed MAX_SETTLED_TASKS with already-read tasks.
   const chief = host.rt.botOf('a')
-  chief.tasks = Array.from({ length: 50 }, (_, idx) => ({
+  chief.tasks = Array.from({ length: 51 }, (_, idx) => ({
     id: `k_old_${idx}`, title: `Old ${idx}`, brief: 'old', from: 'dm-a', sessionId: `old-task-sess-${idx}`,
     segments: idx === 0 ? [{ sessionId: 'old-task-seg-0', endedAt: 1 }] : [],
     origin: 'task-start', status: 'completed', startedAt: idx + 1, updatedAt: idx + 1, endedAt: idx + 2,
@@ -985,6 +985,7 @@ test('F10 + State Hygiene + Weixin: deleteBot/startup prune requests & pair ledg
   await settle(() => archiveCalls.some(c => c.sid === 'old-task-sess-0'), 4000, 'pruneSettledTasks must archive pruned task session')
   await settle(() => archiveCalls.some(c => c.sid === 'old-task-seg-0'), 4000, 'pruneSettledTasks must archive pruned task segments too')
   assert.equal(archiveCalls.find(c => c.sid === 'old-task-seg-0').opts?.stopActivity, undefined, 'archiving a pruned task must not forcibly stop Session activity')
+  assert.equal(chief.tasks.find(task => task.id === newestTask.id)?.resultUnread, true, 'pruning must preserve the new unread result')
 
   // 2) F10: feed.js skips taskOwners events & streams, and displayItems/feed/tails suppress silent [PASS] on Bot-triggered own-chat turns!
   const abort = new AbortController()

@@ -50,6 +50,7 @@ extraResources:
 npmRebuild: false
 # So the binaries come from npm as it installed them; a build for another architecture stops.
 beforePack: ./scripts/before-pack.mjs
+afterPack: ./scripts/after-pack.mjs
 win:
   # The Cua Driver SDK finds its DLL from where its own module lies and hands that path to
   # Windows' loader, which cannot open a file inside the asar, unpacked or not (#1025). Out here

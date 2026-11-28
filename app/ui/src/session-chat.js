@@ -794,6 +794,8 @@ function turnFactsSignature(facts) {
   for (const entry of facts.turns.values()) {
     parts.push(`${entry.turn}:${entry.status}:${entry.start?.seq ?? ''}:${entry.start?.time ?? ''}:${entry.end?.seq ?? ''}:${entry.end?.time ?? ''}`)
   }
+  const users = facts.userMessages ?? []
+  if (users.length) parts.push(`users:${users.length}:${users.at(-1)?.seq ?? ''}:${users.at(-1)?.time ?? ''}`)
   return parts.join('|')
 }
 

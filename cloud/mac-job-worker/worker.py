@@ -1594,6 +1594,9 @@ def collect_local_waiting_items(
             }
             if card_id:
                 item["id"] = card_id
+                task_id = raw.get("taskId")
+                if isinstance(task_id, str) and re.fullmatch(r"k_[0-9a-f]{6}", task_id):
+                    item["task_id"] = task_id
             if group:
                 item["group"] = group
         else:
@@ -1790,6 +1793,7 @@ class WaitingSyncManager:
             "source_bot": bot,
             "source_room": group,
             "idempotency_key": str(item["idempotency_key"]),
+            **({"task_id": item["task_id"]} if kind == "approval" and "task_id" in item else {}),
         }
 
     def sync_once(self, force: bool = False) -> bool:
@@ -1829,12 +1833,21 @@ class WaitingSyncManager:
                     or not self._initialized
                     or self._last_item_hashes.get(key) != item_hash
                 ):
-                    code, data = self.broker.post(
-                        "/v1/decisions", payload, timeout=10.0
+                    path = (
+                        "/v1/worker/decisions/native-approval"
+                        if payload["kind"] == "approval" else "/v1/decisions"
                     )
+                    code, data = self.broker.post(path, payload, timeout=10.0)
+                    if (
+                        payload["kind"] == "approval"
+                        and code == 409
+                        and data.get("code") == "approval_identity_conflict"
+                    ):
+                        # Keep the existing card binding without blocking other waiting items.
+                        continue
                     if code not in (200, 201) or not data.get("ok"):
                         raise RuntimeError(
-                            f"POST /v1/decisions failed ({code}): {redact_secrets(str(data))}"
+                            f"POST {path} failed ({code}): {redact_secrets(str(data))}"
                         )
                     self._last_item_hashes[key] = item_hash
                     posted_any = True

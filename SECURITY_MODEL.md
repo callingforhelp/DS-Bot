@@ -83,7 +83,7 @@ Bot plugins are third-party or registry-distributed code. The controls below are
 - **Encryption at rest does not protect a running host**: the process needs the decrypted values and, for encrypted stores, the passphrase (in memory or in the environment/passphrase file). A compromised process, a same-user process that can read the environment, or an administrator can get the keys. The benefit is disk copies and backups not carrying plaintext; keep the passphrase out of those copies.
 
 - **Docker edition: Bots have full access inside the container by design** (`danger-full-access`, approval `never`). A Bot changing or reading files inside the container is not a finding; escaping the container or leaking keys/secrets still is.
-- DSH itself is upstream; not explicitly ruled out, but fixes belong upstream (hard rule: never patch DSH).
+- DSH itself is upstream; fixes belong upstream. The hard no-patching rule has one [metered cache-key adapter exception](docs/plans/2026-11-28-metered-adapter-patch-exception.md): a hash-pinned build-time payload for one adapter version. No other patch is authorized.
 
 ## Open questions
 

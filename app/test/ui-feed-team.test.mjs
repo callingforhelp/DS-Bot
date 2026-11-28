@@ -304,6 +304,24 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
   assert.equal(pullCount, 2, 'visibilitychange triggers catch-up pull on becoming visible')
   assert.equal(intervalsStarted, 2, 'interval resumes when visible')
 
+  await t.test('history and replayed user confirms clear only their own pending submission', () => {
+    const pending = () => hookA1(s => s.pendingSubmissions)
+    const submit = (id, text, time) => team.actions.noteSent('b1', { requestId: id, text, time })
+    const confirm = (seq, text, time) => sandbox.__feedCb('message', { sessionId: 'b1', item: { kind: 'user', seq, text, time } })
+    submit('one', 'same', 1000)
+    submit('two', 'same', 1001)
+    confirm(10, 'same', 1000)
+    confirm(10, 'same', 1000)
+    assert.equal(pending().length, 1, 'duplicate feed event must not consume a second identical send')
+    team.actions.noteTurnFacts('b1', { turns: new Map(), userMessages: [{ seq: 10, text: 'same', time: 1000 }, { seq: 11, text: 'same', time: 1001 }] })
+    assert.equal(pending().length, 0, 'history alone confirms the second send')
+    const cancel = submit('three', 'later', 3000)
+    confirm(11, 'same', 1001)
+    assert.equal(pending()[0]?.requestId, 'three', 'delayed feed confirm leaves the newer send alone')
+    cancel()
+    assert.equal(pending().length, 0)
+  })
+
   // 3. noteLive for 'reply' fires only on start/end transitions, not every token!
   let liveUpdates = 0
   const unsubLive = team.hooks.useLive ? null : null

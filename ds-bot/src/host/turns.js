@@ -231,6 +231,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
       text: `${said}${long?.text ?? text}`,
       ...(long?.length === undefined ? {} : { files: long.files, length: said.length + long.length }),
       role: 'reply',
+      failureNotice: true,
       replyTo: source.exchangeId,
       address,
       ...(parent !== undefined ? { parent } : {}),

@@ -135,6 +135,13 @@ test('signed-out accounts keep their route, while never-signed-in installations 
   }
 })
 
+test('refreshing the subscription route retains an explicit cache opt-out', async t => {
+  const f = await fixture(t, { previous: { models: [{ id: 'old' }], cacheRetention: 'none', compat: { promptCacheKeyMode: 'disabled' } } })
+  await f.start()
+  assert.equal(f.routes['openai-chatgpt'].cacheRetention, 'none')
+  assert.equal(f.routes['openai-chatgpt'].compat.promptCacheKeyMode, 'disabled')
+})
+
 test('empty model results never create invalid placeholder routes or erase existing models', async t => {
   for (const previous of [undefined, { models: [{ id: 'old-model' }], api: 'openai-responses' }]) {
     const f = await fixture(t, { previous, models: [] })

@@ -12,6 +12,8 @@ const KINDS = new Set(['spec', 'plan', 'note', 'decision', 'handoff'])
 const CONTENT_MAX = 200_000
 const VERSIONS_MAX = 20
 const TITLE_MAX = 200
+const HANDOFF_FIELD_MAX = 500
+const HANDOFF_HITS_MAX = 10
 
 const fail = (message, code = 'bot/invalid') => Object.assign(new Error(message), { code })
 
@@ -69,30 +71,75 @@ export function install(rt) {
     return old === undefined ? undefined : { ...art, content: old.content, version: old.version, versions: undefined, history: art.versions.map(({ version: v, at, by }) => ({ version: v, at, by })) }
   }
 
-  async function saveArtifact(input = {}, actor = {}) {
+  const publicAuthor = (id) => {
+    const bot = typeof id === 'string' && id !== '' ? rt.botOf?.(id) : undefined
+    return bot !== undefined && bot.id === id && bot.private !== true && !state.privateArchives?.some(archive => archive.id === id)
+  }
+
+  // The generic index predates private artifact provenance. Do not query it here.
+  // Only the explicit, host-marked projection of the current artifact is eligible.
+  function searchHandoffs(query) {
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    if (terms.length === 0) return []
+    const hits = []
+    const rows = Object.entries(store()).filter(([, art]) => art?.sharedHandoff)
+      .sort(([, a], [, b]) => b.updatedAt - a.updatedAt)
+    for (const [slug, art] of rows) {
+      const shared = art.sharedHandoff
+      if (art.slug !== slug || art.scope !== 'team' || art.kind !== 'handoff' || art.createdBy !== art.updatedBy || !publicAuthor(art.createdBy)) continue
+      if (!SLUG.test(slug) || sanitizeText(slug, redact) !== slug || sanitizeText(art.createdBy, redact) !== art.createdBy) continue
+      const next = handoffField(shared.next)
+      const evidence = handoffField(shared.evidence)
+      if (!next || !evidence) continue
+      const hay = `${slug.replaceAll('-', ' ')} ${slug} ${next} ${evidence}`.toLowerCase()
+      if (!terms.every(term => hay.includes(term))) continue
+      hits.push({ slug, owner: art.createdBy, next, evidence })
+      if (hits.length === HANDOFF_HITS_MAX) break
+    }
+    return hits
+  }
+
+  // Withhold any trailing text after a private tag, including nested or broken spans.
+  const handoffField = value => typeof value === 'string'
+    ? sanitizeText(value.replace(/<\s*\/?\s*private\b[\s\S]*/i, ''), redact).slice(0, HANDOFF_FIELD_MAX)
+    : ''
+
+  async function saveArtifact(input = {}, actor = {}, shareSummary = false) {
     await rt.load?.()
     const readOnly = rt.readOnly?.()
     if (readOnly !== undefined) throw fail(readOnly, 'bot/read-only')
     const slug = input.slug === undefined ? slugify(input.title) : String(input.slug)
     if (!SLUG.test(slug)) throw fail('An artifact needs a slug of lowercase letters, digits and dashes (or a title to make one from).')
-    const content = sanitizeText(String(input.content ?? ''), redact)
+    const items = store()
+    const old = items[slug]
+    let sharedHandoff
+    if (shareSummary) {
+      if (!publicAuthor(actor.botId) || sanitizeText(actor.botId, redact) !== actor.botId) throw fail('Only a non-private team Bot can share a searchable handoff.')
+      if (input.slug !== slug || sanitizeText(slug, redact) !== slug || input.kind !== 'handoff') throw fail('A searchable handoff needs an explicit safe slug and kind "handoff".')
+      if (old !== undefined && (!old.sharedHandoff || old.createdBy !== actor.botId || old.updatedBy !== actor.botId)) throw fail('Use a new slug to share a handoff; only its author can update it.')
+      const next = handoffField(input.next)
+      const evidence = handoffField(input.evidence)
+      if (!next || !evidence) throw fail('A searchable handoff needs safe next and evidence text.')
+      sharedHandoff = { next, evidence }
+    }
+    const content = sharedHandoff === undefined ? sanitizeText(String(input.content ?? ''), redact)
+      : `Next: ${sharedHandoff.next}\nEvidence: ${sharedHandoff.evidence}`
     if (content === '') throw fail('The artifact has no content (secrets and private spans are removed).')
     if (content.length > CONTENT_MAX) throw fail(`The artifact is over ${CONTENT_MAX} characters.`)
     const now = Date.now()
-    const items = store()
-    const old = items[slug]
     if (old !== undefined && input.baseVersion !== undefined && Number(input.baseVersion) !== old.version) {
       throw fail(`"${slug}" is at version ${old.version}, not ${Number(input.baseVersion)}. Read it again and merge.`, 'bot/conflict')
     }
     const kind = KINDS.has(input.kind) ? input.kind : old?.kind ?? 'note'
     const art = {
       slug,
-      title: sanitizeText(String(input.title ?? old?.title ?? slug), redact).slice(0, TITLE_MAX) || slug,
+      title: sharedHandoff === undefined ? sanitizeText(String(input.title ?? old?.title ?? slug), redact).slice(0, TITLE_MAX) || slug : slug,
       kind,
       scope: 'team',
-      tags: Array.isArray(input.tags) ? input.tags.map(tag => String(tag).slice(0, 40)).slice(0, 12) : old?.tags ?? [],
-      repo: input.repo ?? old?.repo ?? null,
+      tags: sharedHandoff !== undefined ? [] : Array.isArray(input.tags) ? input.tags.map(tag => String(tag).slice(0, 40)).slice(0, 12) : old?.tags ?? [],
+      repo: sharedHandoff === undefined ? input.repo ?? old?.repo ?? null : null,
       content,
+      ...(sharedHandoff === undefined ? {} : { sharedHandoff }),
       version: (old?.version ?? 0) + 1,
       createdBy: old?.createdBy ?? actor.botId ?? 'user',
       updatedBy: actor.botId ?? 'user',
@@ -139,9 +186,13 @@ export function install(rt) {
 
   rt.teamTools?.push(defineTool({
     name: 'bot_artifact',
-    description: 'Share a versioned document with the whole team (spec, plan, note, decision, handoff). Actions: list, read, save, delete. Saving an existing slug makes a new version; pass baseVersion to avoid overwriting a teammate\'s newer edit.',
+    description: 'Share a versioned document with the whole team (spec, plan, note, decision, handoff). Actions: list, read, save, delete, search. Search is for deliberately shared work summaries only. Saving an existing slug makes a new version; pass baseVersion to avoid overwriting a teammate\'s newer edit.',
     parameters: {
-      action: { type: 'string', required: true, description: '"list", "read", "save" or "delete"' },
+      action: { type: 'string', required: true, description: '"list", "read", "save", "delete" or "search"' },
+      query: { type: 'string', description: 'Words to match in shared handoff summaries (search)' },
+      shareSummary: { type: 'boolean', description: 'Deliberately share a searchable work summary with the entire team (save with explicit slug, kind handoff, next and evidence)' },
+      next: { type: 'string', description: 'Next action to share with the team (shareSummary save)' },
+      evidence: { type: 'string', description: 'Evidence to share with the team (shareSummary save)' },
       slug: { type: 'string', description: 'Lowercase id with dashes; made from the title when saving a new one' },
       title: { type: 'string', description: 'Title (save)' },
       kind: { type: 'string', description: 'spec, plan, note, decision or handoff (save)' },
@@ -164,8 +215,9 @@ export function install(rt) {
           const art = getArtifact(args.slug, { version: args.version })
           return art === undefined ? `No artifact "${args.slug}".` : `# ${art.title} (v${art.version}, ${art.kind})\n\n${art.content}`
         }
+        if (args.action === 'search') return JSON.stringify(searchHandoffs(String(args.query ?? '').slice(0, 120)))
         if (args.action === 'save') {
-          const saved = await saveArtifact(args, { botId })
+          const saved = await saveArtifact(args, { botId }, args.shareSummary === true)
           return `Saved "${saved.slug}" as version ${saved.version}.`
         }
         if (args.action === 'delete') {
@@ -174,7 +226,7 @@ export function install(rt) {
           await deleteArtifact(args.slug)
           return `Deleted "${args.slug}".`
         }
-        return 'Unknown action; use list, read, save or delete.'
+        return 'Unknown action; use list, read, save, delete or search.'
       } catch (error) {
         return error.message
       }

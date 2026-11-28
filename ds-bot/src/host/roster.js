@@ -2,6 +2,7 @@
 // the first Main Bot of a new team.
 import { isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds } from './threads.js'
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { agentAvatar } from '../client/agent-routes.js'
 import { cleanAvatarImage } from './avatar.js'
@@ -333,6 +334,7 @@ export function install(rt) {
   // run on is served.
   async function createBot(options, actorId) {
     if (actorId === API_ACTOR) options = { ...options, createdBy: 'api:external', main: false }
+    if (actorId !== undefined) options = { ...options, userBrief: false }
     const cleanName = String(options.name ?? '').trim().slice(0, 40)
     const problem = nameProblem(cleanName)
     if (problem !== undefined) throw new Error(problem)
@@ -340,7 +342,10 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, executorModel, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, taskContext }) {
+  const savingBriefs = new Set()
+  const briefModelRevision = new WeakMap()
+
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', userBrief = false, createdBy, main = false, avatar, model, executorModel, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, taskContext }) {
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind.
     const presetId = cleanPreset(agentPreset) ?? undefined
@@ -370,6 +375,8 @@ export function install(rt) {
     }
     if (!main && (section !== undefined || sectionId !== undefined)) resolveSectionInput({ section, sectionId }, { allowCreate: false })
     const id = await createSession(cleanName, { dir, bot: { model: modelRef }, agentPreset: presetId })
+    let keepSession = false
+    let receiptUnreadable = false
     try {
       const resolvedSecId = !main ? resolveSectionInput({ section, sectionId }) : undefined
       state.bots[id] = {
@@ -411,9 +418,40 @@ export function install(rt) {
       const text = !main && language ? `${opener}\nWrite in ${language}.` : opener
       const bot = state.bots[id]
       const greeting = { text, from: createdBy ?? null, ...(taskContext ? { taskContext } : {}), ...(main ? { main: true } : {}) }
-      // The Bot is saved by now; a failure here must not archive it in the catch below.
       const scopeTools = () => rt.resolveAgent(id)
         .catch(error => rt.warn('ds-bot: scoped tools for %s not applied: %s', cleanName, error))
+      const firstMessage = userBrief && createdBy == null && !main && !copyOf
+        && typeof brief === 'string' && brief.trim() !== ''
+      if (firstMessage) {
+        bot.kickoff = { text: brief, user: true }
+        savingBriefs.add(id)
+        try {
+          let saveError
+          await rt.save({ required: true }).catch(error => { saveError = error })
+          // An adopt can replace a queued snapshot; an earlier write may also have
+          // committed this Bot before the required save lost its lock. Check the record.
+          let stored
+          try {
+            stored = rt.own(JSON.parse(readFileSync(rt.statePath, 'utf8')).bots, id)
+          } catch (error) {
+            if (error?.code !== 'ENOENT') {
+              // Do not archive a Session that the state file may already reference.
+              receiptUnreadable = true
+              throw saveError ?? error
+            }
+          }
+          keepSession = stored !== undefined
+          if (stored?.kickoff?.user !== true || stored.kickoff.text !== brief) {
+            throw saveError ?? new Error('The first message was not saved with the Bot.')
+          }
+        } finally {
+          savingBriefs.delete(id)
+        }
+        await scopeTools()
+        const current = liveBot(id)
+        if (current !== undefined) await releaseKickoff(current)
+        return current ?? bot
+      }
       if (modelRef === undefined) {
         bot.kickoff = greeting
         await rt.save()
@@ -436,10 +474,13 @@ export function install(rt) {
         .catch(error => rt.warn('ds-bot: greeting for %s not sent: %s', cleanName, error))
       return bot
     } catch (error) {
+      if (keepSession) throw error
       // The Bot's Session was already made: archive it instead of leaving an orphan.
       delete state.bots[id]
       state.mainBotIds = state.mainBotIds.filter(other => other !== id)
       rt.chatOwners.delete(id)
+      // Leave on-disk state and the Session untouched when the receipt could not be read.
+      if (receiptUnreadable) throw error
       // A save that another change queued meanwhile still carries this Bot; a later
       // one writes the team without it.
       void rt.save().catch(() => {})
@@ -473,13 +514,84 @@ export function install(rt) {
       })
   }
 
+  async function sendCreationBrief(bot, greeting) {
+    const eligible = () => liveBot(bot.id) === bot && bot.kickoff === greeting && bot.model
+      && bot.sessionMissing !== rt.chatOf(bot.id) && rt.readOnly() === undefined && !rt.hostClosing?.()
+    const requestId = `kickoff:${bot.id}`
+    while (eligible()) {
+      const model = bot.model
+      const sessionId = rt.chatOf(bot.id)
+      const revision = briefModelRevision.get(bot)
+      const current = () => eligible() && bot.model === model && rt.chatOf(bot.id) === sessionId
+        && briefModelRevision.get(bot) === revision
+      await rt.waitForModel(bot)
+      if (!current()) continue
+      const applied = await rt.applyModel(bot, { forceSessions: new Set([sessionId]), syncGroups: false })
+      if (!current()) continue
+      if (applied !== model) return
+      // The cached read-only flag can lag a lost lock. This check fences neither
+      // DSH prompt admission nor execution if the lock changes after the check.
+      const result = await rt.sendUser({ sessionId: bot.id, requestId, content: [{ type: 'text', text: greeting.text }] },
+        target => target === sessionId && current() && rt.teamWriteAccess() === 'locked')
+      if (result === undefined) {
+        // A foreground handoff may have moved the chat during admission.
+        if (!current()) continue
+        return
+      }
+      // Acknowledging the prompt alone does not prove that its inbox entry or user
+      // message was flushed. If interrupted, the next send uses the same request ID.
+      if (!result.durable && !await rt.confirmSessionFlushed(result.sessionId, requestId)) return
+      if (liveBot(bot.id) !== bot || bot.kickoff !== greeting) return
+      delete bot.kickoff
+      try {
+        await rt.save()
+      } catch (error) {
+        if (liveBot(bot.id) === bot && bot.kickoff === undefined) bot.kickoff = greeting
+        throw error
+      }
+      return
+    }
+  }
+
+  function reconcileCreationBriefs() {
+    if (rt.teamWriteAccess() !== 'locked') return
+    for (const bot of Object.values(state.bots)) {
+      if (bot.kickoff?.user === true && bot.blocked === undefined) void releaseKickoff(bot)
+    }
+  }
+
   // A held greeting goes out once its Bot has a model, on that model once its provider
   // is registered. False while the Bot has none or its current Session is missing.
   const releasing = new Set()
+  const briefTriggered = new Set()
+
+  async function releaseCreationBrief(id) {
+    releasing.add(id)
+    try {
+      do {
+        briefTriggered.delete(id)
+        const bot = liveBot(id)
+        const greeting = bot?.kickoff
+        if (greeting?.user !== true) return
+        await sendCreationBrief(bot, greeting)
+          .catch(error => rt.warn('ds-bot: first message for %s still held: %s', bot.name, error))
+        // A newer selection or an adopted Bot can arrive while the old release unwinds.
+      } while (briefTriggered.has(id))
+    } finally {
+      briefTriggered.delete(id)
+      releasing.delete(id)
+    }
+  }
   async function releaseKickoff(bot) {
     const greeting = bot.kickoff
     if (greeting === undefined || !bot.model) return false
     if (bot.sessionMissing === rt.chatOf(bot.id)) return false
+    if (greeting.user === true) {
+      if (savingBriefs.has(bot.id)) return true
+      if (releasing.has(bot.id)) briefTriggered.add(bot.id)
+      else void releaseCreationBrief(bot.id)
+      return true
+    }
     delete bot.kickoff
     releasing.add(bot.id)
     await rt.save().catch((error) => { releasing.delete(bot.id); throw error })
@@ -516,7 +628,7 @@ export function install(rt) {
   function userWrote(botId) {
     const bot = rt.botOf(botId)
     const greeting = bot?.kickoff
-    if (greeting === undefined || greeting.afterUser) return
+    if (greeting === undefined || greeting.afterUser || greeting.user === true) return
     if (greeting.main && (bot.blocked !== undefined || !rt.isUsable(bot.model))) greeting.afterUser = true
     else delete bot.kickoff
     void rt.save().catch(() => {})
@@ -682,7 +794,10 @@ export function install(rt) {
     }
     if (patch.model !== undefined) {
       // A failure that blocked the Bot was its old model's (turns.js).
-      if ((modelRef ?? undefined) !== bot.model) delete bot.blocked
+      if ((modelRef ?? undefined) !== bot.model) {
+        delete bot.blocked
+        if (bot.kickoff?.user === true) briefModelRevision.set(bot, (briefModelRevision.get(bot) ?? 0) + 1)
+      }
       if (modelRef === null) delete bot.model
       else bot.model = modelRef
       modelChanged = true
@@ -1414,6 +1529,6 @@ export function install(rt) {
     saveSection, reorderSections, deleteSection,
     roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
-    setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
+    setMain, deleteBot, bootstrap, releaseKickoff, reconcileCreationBriefs, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
   })
 }

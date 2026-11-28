@@ -1067,17 +1067,23 @@ test('soak findings: resumeRoomPause signals Continue to woken member, and super
       },
     })
   }
+  // Deferred sends persist policy admission and dispatch before reaching the inbox.
+  // Await those sends rather than assuming writes finish in 40 ms.
+  const deliveries = []
+  const deliver = rt.deliver
+  rt.deliver = args => {
+    const sent = deliver(args)
+    if (args.deferred === true) deliveries.push(sent)
+    return sent
+  }
   const beforeEnd = grpAgent.calls.length
   emit(groupSid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
-  await delay(40)
+  assert.equal(deliveries.length, 5)
+  await Promise.all(deliveries)
   const deferredIds = grpAgent.calls.slice(beforeEnd).map(([, m]) => m.source?.exchangeId)
-  assert.equal(deferredIds.includes('ex-unscoped-old'), false, 'older askedBy:undefined room call must be coalesced')
-  assert.equal(deferredIds.includes('ex-caller-b-1'), false, 'older waiterless call from same askedBy must be coalesced')
-  assert.equal(deferredIds.includes('ex-caller-b-2'), true, 'latest waiterless call from askedBy b must be delivered')
-  assert.equal(deferredIds.includes('ex-caller-c-1'), true, 'waiterless call from distinct askedBy c must NOT be dropped')
-  assert.equal(deferredIds.includes('ex-unscoped-new'), true, 'latest overall waiterless unscoped call must be delivered')
-  assert.equal(deferredIds.includes('ex-other-room'), true, 'room call for a different room must be preserved')
-  assert.equal(deferredIds.includes('ex-direct-req'), true, 'Bot-to-Bot work request must never be coalesced with room calls')
+  assert.deepEqual(deferredIds.sort(), [
+    'ex-caller-b-2', 'ex-caller-c-1', 'ex-direct-req', 'ex-other-room', 'ex-unscoped-new',
+  ])
 })
 
 test('text-only translations continue beyond four sections while repeated no-progress and ping-pong still pause', async (t) => {

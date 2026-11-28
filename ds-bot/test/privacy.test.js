@@ -130,6 +130,14 @@ async function start({ services = {}, privateBot = true, archives, memberPick = 
 
 const CLOSED = /private Bot/
 
+test('coordination backups keep the live ledger privacy boundary', async t => {
+  const { home, run, stop } = await start()
+  t.after(stop)
+  for (const path of ['coordination.sqlite', 'coordination-backups/corrupt-example/coordination.sqlite-wal']) {
+    assert.equal((await run('read', { file_path: join(home, path) }, 'b')).ran, false)
+  }
+})
+
 for (const child of [false, true]) test('private relative file approvals include their actual destination; child=' + child, async t => {
   const env = await start({ services: { approval: fakeApproval() } })
   t.after(env.stop)

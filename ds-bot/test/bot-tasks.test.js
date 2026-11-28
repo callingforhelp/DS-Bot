@@ -528,6 +528,9 @@ test('the earliest task can finish last and keep its complete report and IM orig
   await env.emit('dm-a', 'user/message', { source: report.source, message: report })
   await env.rt.reconcileTasksAfterRestart()
   assert.ok(env.rt.taskById(oldest.id), 'the report is still being processed')
+  assert.equal(stored.resultUnread, true)
+  assert.equal((await env.callApi('bot-task-opened', { botId: 'a', taskId: oldest.id, resultNotice: stored.resultNotice })).ok, true)
+  assert.ok(env.rt.taskById(oldest.id), 'opening the result does not retire a report still being processed')
   await env.emit('dm-a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   env.ctx.emit('agent/status', { agent: env.agentMap.get('dm-a'), status: 'idle' })
   await waitFor(() => env.archivedSessions.length > 0)
@@ -697,8 +700,11 @@ test('nested task_* tools and interactive cards (ask_user/show_view/request_secr
   const task = env.rt.botOf('a').tasks[0]
   const taskAgent = env.agentMap.get(task.sessionId)
 
-  for (const name of ['task_start', 'task_send', 'task_stop', 'task_list', 'task_read']) {
-    const res = await env.tool(name).execute({ title: 'Sub', brief: 'Nested', task: task.id, text: 'hi' }, execOf(taskAgent))
+  for (const name of ['task_start', 'task_send', 'task_stop', 'task_list', 'task_read', 'task_accept']) {
+    const args = name === 'task_accept'
+      ? { task: task.id, resultNotice: 'a'.repeat(24), evidence: 'Checked the result.' }
+      : { title: 'Sub', brief: 'Nested', task: task.id, text: 'hi' }
+    const res = await env.tool(name).execute(args, execOf(taskAgent))
     assert.match(res, /cannot manage other background tasks/i, `${name} must be refused inside a background task`)
   }
   const askRes = await env.tool('ask_user').execute({ question: 'Pick?', options: [{ label: 'A' }, { label: 'B' }] }, execOf(taskAgent))
@@ -769,6 +775,8 @@ test('handoff tree holds parent work until background task settles and wakes for
   await waitFor(() => env.deliveries.some(d => d.role === 'task-report'))
 
   const report = env.deliveries.find(d => d.role === 'task-report')
+  assert.equal(report.note, `"Deep review" (${task.id}) finished`)
+  assert.equal(report.text, 'PR is solid.')
   assert.equal(report.work, 'w-parent', 'task report must carry parentWork to wake the Bot on the original handoff')
   assert.equal(report.replyTo, task.workId, 'task report must carry replyTo=task.workId so turns.js calls takenWork')
   assert.equal(env.rt.state.works['w-parent'].results.length, 1)
@@ -780,6 +788,307 @@ test('handoff tree holds parent work until background task settles and wakes for
     source: { kind: SOURCE_KIND, role: 'task-report', work: report.work, replyTo: report.replyTo, taskId: task.id },
   })
   assert.equal(env.rt.waitsWork('w-parent'), false, 'reading task-report must unblock parent handoff work')
+})
+
+test('a max-tokens task remains readable and wakes its parent with one incomplete report', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  env.rt.openWork('w-cutoff', { from: 'a', to: 'b' })
+  env.rt.live.set('dm-b', { turn: 1, info: { role: 'request', exchangeId: 'w-cutoff', senderSessionId: 'a' } })
+  const dmB = env.agentMap.get('dm-b')
+  await env.tool('task_start').execute({ title: 'Return a draft', brief: 'Write the full draft' }, execOf(dmB))
+  const task = env.rt.botOf('b').tasks[0]
+  await env.emit(task.sessionId, 'turn/start', { turn: 1 })
+  await env.emit(task.sessionId, 'assistant/message', { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'Unfinished opening' }] } })
+  await env.emit(task.sessionId, 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+  const reports = () => env.deliveries.filter(d => d.role === 'task-report' && d.taskId === task.id)
+  await waitFor(() => reports().length > 0)
+
+  assert.equal(task.status, 'completed')
+  assert.equal(reports().length, 1)
+  const [report] = reports()
+  assert.equal(report.note, `"Return a draft" (${task.id}) — Run ended — result unverified`)
+  assert.equal(report.sessionId, 'dm-b')
+  assert.equal(report.work, 'w-cutoff')
+  assert.equal(report.replyTo, task.workId)
+  assert.match(report.text, /cut off at the model's output limit; the answer is not complete/)
+  assert.ok(report.text.includes(`Call task_read(task: "${task.id}") to review the recorded output.`))
+  assert.ok(!`${report.note}\n${report.text}`.includes(task.brief))
+  assert.equal(env.rt.approvalsView().length, 0)
+  const result = await env.tool('task_read').execute({ task: task.id }, execOf(dmB))
+  assert.match(JSON.stringify(result), /Unfinished opening/)
+
+  await env.emit('dm-b', 'user/message', {
+    content: [{ type: 'text', text: report.text }],
+    source: { kind: SOURCE_KIND, role: 'task-report', work: report.work, replyTo: report.replyTo, taskId: task.id },
+  })
+  assert.equal(env.rt.waitsWork('w-cutoff'), false)
+  assert.match(report.text, /use task_accept with the result notice/)
+  await env.emit(task.sessionId, 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+  assert.equal(reports().length, 1)
+  assert.equal(task.needsFollowUp, true)
+})
+
+const followUpRoom = { id: 'r1', name: 'DevGroup', named: true, members: ['a', 'b'], admin: 'a', sessionId: 'room-1', sessions: { a: 'g-a', b: 'g-b' }, log: [], seen: {}, seq: 0, createdAt: 1 }
+
+const savedTeam = env => JSON.parse(readFileSync(join(env.home, 'state.json'), 'utf8'))
+
+async function endDraft(env, task, text, kind) {
+  await env.emit(task.sessionId, 'turn/start', { turn: 1 })
+  await env.emit(task.sessionId, 'assistant/message', { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text }] } })
+  await env.emit(task.sessionId, 'turn/end', { turn: 1, reason: { kind } })
+  await waitFor(() => env.deliveries.some(d => d.role === 'task-report' && d.taskId === task.id))
+}
+
+test('only the current owner chat can accept the exact cutoff result; receipt survives restart', async (t) => {
+  const env = await startEnv({ team: makeTeam({ rooms: { r1: followUpRoom } }) })
+  t.after(env.stop)
+  const title = 'Return a draft'
+  const brief = 'PRIVATE-BRIEF: Write a notice with date, venue, and contact.'
+  const complete = '# Library reopening\n\nThe library reopens Tuesday, 8 December, at 12 Oak Street. Questions: the front desk.'
+  await env.tool('task_start').execute({ title, brief }, execOf(env.agentMap.get('dm-b')))
+  const task = env.rt.botOf('b').tasks[0]
+  await endDraft(env, task, `${complete}\n\nOptional alternate headline:`, 'max-tokens')
+  assert.ok(env.deliveries.find(d => d.role === 'task-report' && d.taskId === task.id).text.includes(complete))
+  assert.equal(task.status, 'completed')
+  assert.equal(task.needsFollowUp, true)
+  assert.match(await env.tool('task_list').execute({}, execOf(env.agentMap.get('dm-b'))), /completed · Needs follow-up/)
+
+  const reload = await startEnv({ team: savedTeam(env) })
+  t.after(reload.stop)
+  const bot = reload.rt.botOf('b')
+  const [pending] = bot.tasks
+  assert.equal(pending.needsFollowUp, true)
+  assert.equal(pending.endedAt, task.endedAt)
+  assert.equal(reload.rt.taskViewOf(bot)[0].needsFollowUp, true)
+  assert.equal(reload.rt.taskViewOf(bot)[0].brief, undefined)
+  const owner = execOf(reload.agentMap.get('dm-b'))
+  await reload.tool('task_start').execute({ title: 'Suggest alternate headline', brief: 'Give one optional alternate headline for the notice.' }, owner)
+  const continuation = bot.tasks.at(-1)
+  await endDraft(reload, continuation, 'The library is reopening', 'completed')
+  assert.equal(pending.needsFollowUp, true, 'a newer run does not implicitly accept this result')
+  const tool = reload.tool('task_accept')
+  const args = { task: pending.id, resultNotice: pending.resultNotice, evidence: 'Checked the original recorded notice against the brief: it includes Tuesday, 8 December, 12 Oak Street, and the front desk contact. Only the optional alternate headline was cut off.' }
+  const before = savedTeam(reload)
+  assert.equal(before.bots.b.tasks[0].ownerAcceptance, undefined)
+  for (const id of ['dm-a', 'g-b', 'unknown-session', pending.sessionId]) {
+    assert.match(await tool.execute(args, execOf({ id })), /No matching reviewable result/)
+  }
+  assert.match(await tool.execute({ ...args, resultNotice: continuation.resultNotice }, owner), /No matching reviewable result/)
+  assert.match(await tool.execute({ ...args, task: pending.title }, owner), /No matching reviewable result/)
+  assert.match(await tool.execute({ ...args, evidence: '  ' }, owner), /Provide verification evidence/)
+  assert.deepEqual(savedTeam(reload), before)
+  assert.match(await tool.execute(args, owner), /Accepted the exact result/)
+  const after = savedTeam(reload)
+  const receipt = after.bots.b.tasks[0].ownerAcceptance
+  assert.deepEqual(receipt, { resultNotice: pending.resultNotice, evidence: args.evidence, acceptedAt: receipt.acceptedAt })
+  assert.equal(after.bots.b.tasks[0].needsFollowUp, undefined)
+  assert.equal(after.bots.b.tasks[0].resultUnread, before.bots.b.tasks[0].resultUnread)
+  assert.equal(after.bots.b.tasks[0].status, 'completed')
+  assert.equal(after.bots.b.tasks[0].endedAt, before.bots.b.tasks[0].endedAt)
+  assert.equal(reload.approvalRequests.length, 0)
+  assert.deepEqual(after.works, before.works)
+  assert.deepEqual(after.questions, before.questions)
+  assert.equal(reload.rt.taskViewOf(bot)[0].needsFollowUp, undefined)
+
+  const restart = await startEnv({ team: after })
+  t.after(restart.stop)
+  assert.match(await restart.tool('task_accept').execute({ ...args, evidence: 'A later retry cannot overwrite the first receipt.' },
+    execOf(restart.agentMap.get('dm-b'))), /Accepted the exact result/)
+  assert.deepEqual(savedTeam(restart).bots.b.tasks[0].ownerAcceptance, receipt)
+})
+
+test('a normal turn with only a progress reply does not have a reviewable follow-up', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  const owner = execOf(env.agentMap.get('dm-b'))
+  await env.tool('task_start').execute({ title: 'Write a notice', brief: 'Return the finished notice with date, venue, and contact.' }, owner)
+  const task = env.rt.botOf('b').tasks[0]
+  await endDraft(env, task, 'I started drafting the notice and will finish it later.', 'completed')
+  const report = env.deliveries.find(d => d.role === 'task-report' && d.taskId === task.id)
+  assert.match(report.note, /finished$/)
+  assert.equal(task.status, 'completed')
+  assert.equal(task.needsFollowUp, undefined)
+  assert.match(await env.tool('task_accept').execute({ task: task.id, resultNotice: task.resultNotice, evidence: 'Read the progress reply.' }, owner), /No matching reviewable result/)
+  assert.equal(savedTeam(env).bots.b.tasks[0].ownerAcceptance, undefined)
+})
+
+test('an opted-in normal run reports progress once and stays open for owner review', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  env.rt.openWork('w-review', { from: 'a', to: 'b' })
+  env.rt.live.set('dm-b', { turn: 1, info: { role: 'request', exchangeId: 'w-review', senderSessionId: 'a' } })
+  const owner = execOf(env.agentMap.get('dm-b'))
+  await env.tool('task_start').execute({ title: 'Return a draft', brief: 'Return the full draft.', review_result: true }, owner)
+  const [task] = env.rt.botOf('b').tasks
+  const progress = 'I started the draft and will finish it later.'
+  await endDraft(env, task, progress, 'completed')
+  assert.equal(task.status, 'completed')
+  assert.equal(task.needsFollowUp, true, 'ending the run must not close the requested review')
+  const reports = () => env.deliveries.filter(d => d.role === 'task-report' && d.taskId === task.id)
+  const [report] = reports()
+  assert.match(report.note, /Run ended — result unverified$/)
+  assert.ok(report.text.includes(progress))
+  assert.match(report.text, /Owner review was requested at launch\./)
+  assert.match(report.text, /checking this exact result against the requested deliverable/)
+  assert.equal(report.work, 'w-review')
+  assert.equal(report.replyTo, task.workId)
+  await env.emit('dm-b', 'user/message', {
+    content: [{ type: 'text', text: report.text }],
+    source: { kind: SOURCE_KIND, role: 'task-report', work: report.work, replyTo: report.replyTo, taskId: task.id },
+  })
+  assert.equal(env.rt.waitsWork('w-review'), false)
+  await env.emit(task.sessionId, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(reports().length, 1)
+  assert.match(await env.tool('task_list').execute({}, owner), /completed · Needs follow-up/)
+  assert.equal(savedTeam(env).bots.b.tasks[0].needsFollowUp, true)
+  assert.equal(task.ownerAcceptance, undefined)
+  assert.equal(env.approvalRequests.length, 0)
+})
+
+test('an opted-in draft requires its own exact owner receipt after reload', async (t) => {
+  const env = await startEnv({ team: makeTeam({ rooms: { r1: followUpRoom } }) })
+  t.after(env.stop)
+  const owner = execOf(env.agentMap.get('dm-b'))
+  const title = 'Return a draft'
+  const brief = 'Write a library reopening notice with date, venue, and contact.'
+  const complete = '# Library reopening\n\nThe library reopens Tuesday, 8 December, at 12 Oak Street. Questions: the front desk.'
+  await env.tool('task_start').execute({ title, brief, review_result: true }, owner)
+  const [progress] = env.rt.botOf('b').tasks
+  await endDraft(env, progress, 'I have only started the draft.', 'completed')
+  await env.tool('task_start').execute({ title, brief, review_result: true }, owner)
+  const draft = env.rt.botOf('b').tasks.at(-1)
+  assert.equal(savedTeam(env).bots.b.tasks[1].reviewResult, true)
+  await endDraft(env, draft, complete, 'completed')
+  env.ctx.sessionController.page = async ({ address }) => ({
+    records: (env.agentMap.get(address.sessionId)?.session.snapshotEvents() ?? []).map(event => ({ event })), hasMore: false,
+  })
+  const page = await env.callApi('bot-task-read', { botId: 'b', taskId: draft.id })
+  assert.equal(page.value.resultNotice, draft.resultNotice)
+  assert.equal(page.value.items[page.value.resultIndex]?.text, complete)
+  assert.equal((await env.callApi('bot-task-opened', { botId: 'b', taskId: draft.id, roomId: null, resultNotice: draft.resultNotice })).ok, true)
+  assert.equal(draft.resultUnread, false)
+  assert.equal(draft.needsFollowUp, true)
+  assert.equal(draft.ownerAcceptance, undefined)
+
+  const reload = await startEnv({ team: savedTeam(env) })
+  t.after(reload.stop)
+  const [pendingProgress, pendingDraft] = reload.rt.botOf('b').tasks
+  assert.equal(pendingDraft.needsFollowUp, true)
+  assert.equal(pendingDraft.endedAt, draft.endedAt)
+  assert.equal(pendingDraft.resultUnread, false)
+  const args = {
+    task: pendingDraft.id, resultNotice: page.value.resultNotice,
+    evidence: 'Checked the complete notice: it specifies Tuesday, 8 December, 12 Oak Street, and the front desk contact.',
+  }
+  const accept = reload.tool('task_accept')
+  const currentOwner = execOf(reload.agentMap.get('dm-b'))
+  for (const id of ['dm-a', 'g-b', draft.sessionId, 'unknown-session']) {
+    assert.match(await accept.execute(args, execOf({ id })), /No matching reviewable result/)
+  }
+  assert.match(await accept.execute({ ...args, resultNotice: pendingProgress.resultNotice }, currentOwner), /No matching reviewable result/)
+  assert.match(await accept.execute({ ...args, task: pendingProgress.id }, currentOwner), /No matching reviewable result/)
+  assert.equal(savedTeam(reload).bots.b.tasks[1].ownerAcceptance, undefined)
+  assert.match(await accept.execute(args, currentOwner), /Accepted the exact result/)
+  const [retained, accepted] = savedTeam(reload).bots.b.tasks
+  assert.equal(accepted.needsFollowUp, undefined)
+  assert.equal(accepted.resultUnread, false)
+  assert.ok(Number.isInteger(accepted.ownerAcceptance.acceptedAt))
+  assert.deepEqual(accepted.ownerAcceptance, { resultNotice: draft.resultNotice, evidence: args.evidence, acceptedAt: accepted.ownerAcceptance.acceptedAt })
+  assert.equal(retained.needsFollowUp, true, 'the later draft does not close the first run')
+  assert.equal(retained.ownerAcceptance, undefined)
+  const restart = await startEnv({ team: savedTeam(reload) })
+  t.after(restart.stop)
+  assert.deepEqual(restart.rt.botOf('b').tasks[1].ownerAcceptance, accepted.ownerAcceptance)
+})
+
+test('an opted-in normal run without a reply cannot be accepted', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  const owner = execOf(env.agentMap.get('dm-b'))
+  await env.tool('task_start').execute({ title: 'Return a draft', brief: 'Return the full draft.', review_result: true }, owner)
+  const [task] = env.rt.botOf('b').tasks
+  await endDraft(env, task, '   ', 'completed')
+  const report = env.deliveries.find(d => d.role === 'task-report' && d.taskId === task.id)
+  assert.match(report.text, /No result was recorded to accept/)
+  assert.equal(task.needsFollowUp, true)
+  assert.equal(task.resultNoReply, true)
+  assert.doesNotMatch(await env.tool('task_list').execute({}, owner), /result notice/)
+  assert.match(await env.tool('task_accept').execute({ task: task.id, resultNotice: task.resultNotice, evidence: 'Checked the run.' }, owner), /No matching reviewable result/)
+  assert.equal(savedTeam(env).bots.b.tasks[0].needsFollowUp, true)
+})
+
+test('a group task ignores the owner review opt-in and reports normally', async (t) => {
+  const env = await startEnv({ team: makeTeam({ rooms: { r1: followUpRoom } }) })
+  t.after(env.stop)
+  const member = execOf(await env.rt.resolveAgent('g-b'))
+  await env.tool('task_start').execute({ title: 'Group draft', brief: 'Write the group draft.', review_result: true }, member)
+  const [task] = env.rt.botOf('b').tasks
+  await endDraft(env, task, 'I have only started the group draft.', 'completed')
+  const report = env.deliveries.find(d => d.role === 'task-report' && d.taskId === task.id)
+  assert.equal(report.sessionId, 'g-b')
+  assert.equal(report.note, `"Group draft" (${task.id}) finished`)
+  assert.equal(report.text, 'I have only started the group draft.')
+  const [saved] = savedTeam(env).bots.b.tasks
+  assert.equal(saved.reviewResult, undefined)
+  assert.equal(saved.needsFollowUp, undefined)
+  assert.match(await env.tool('task_accept').execute({ task: task.id, resultNotice: task.resultNotice, evidence: 'Checked the group reply.' }, member), /No matching reviewable result/)
+})
+
+test('settled retention keeps pending follow-ups and accepted receipts', async (t) => {
+  const settled = n => ({ id: `legacy-${n}`, sessionId: `old-${n}`, title: 'Old draft', status: 'completed', startedAt: n, endedAt: n })
+  const pending = { ...settled(1), needsFollowUp: true, resultNotice: 'a'.repeat(24) }
+  const team = makeTeam()
+  team.bots.b.tasks = [pending, ...Array.from({ length: 50 }, (_, i) => settled(i + 2))]
+  const env = await startEnv({ team })
+  t.after(env.stop)
+  const owner = execOf(env.agentMap.get('dm-b'))
+  const bot = env.rt.botOf('b')
+  const settleAnother = async () => {
+    await env.tool('task_start').execute({ title: 'New draft', brief: 'Return a draft' }, owner)
+    await endDraft(env, bot.tasks.at(-1), '# Library reopening\n\nThe library reopens on Tuesday.', 'completed')
+  }
+  await settleAnother()
+  assert.equal(bot.tasks.length, 52)
+  assert.equal(bot.tasks[0].id, pending.id)
+  assert.equal(bot.tasks[1].id, 'legacy-2')
+  assert.equal(savedTeam(env).bots.b.tasks[0].needsFollowUp, true)
+  const args = { task: pending.id, resultNotice: pending.resultNotice, evidence: 'Checked the exact draft.' }
+  assert.match(await env.tool('task_accept').execute(args, owner), /Accepted the exact result/)
+  await settleAnother()
+  assert.equal(bot.tasks.length, 53)
+  assert.equal(bot.tasks.filter(task => task.resultUnread === true).length, 2)
+  const retained = savedTeam(env).bots.b.tasks.find(task => task.id === pending.id)
+  assert.equal(retained.needsFollowUp, undefined)
+  assert.equal(retained.ownerAcceptance.resultNotice, pending.resultNotice)
+  assert.match(await env.tool('task_accept').execute(args, owner), /Accepted the exact result/)
+})
+
+test('a group task cutoff keeps the existing group report', async (t) => {
+  const team = makeTeam({ rooms: {
+    r1: { id: 'r1', name: 'DevGroup', named: true, members: ['a', 'b'], admin: 'a', sessionId: 'room-1', sessions: { a: 'g-a', b: 'g-b' }, log: [], seen: {}, seq: 0, createdAt: 1 },
+  } })
+  const env = await startEnv({ team })
+  t.after(env.stop)
+  const member = await env.rt.resolveAgent('g-b')
+  await env.tool('task_start').execute({ title: 'Group draft', brief: 'Write the group draft' }, execOf(member))
+  const task = env.rt.botOf('b').tasks[0]
+  await env.emit(task.sessionId, 'turn/start', { turn: 1 })
+  await env.emit(task.sessionId, 'assistant/message', { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'Unfinished group draft' }] } })
+  await env.emit(task.sessionId, 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+  await waitFor(() => env.deliveries.some(d => d.role === 'task-report' && d.taskId === task.id))
+
+  const report = env.deliveries.find(d => d.role === 'task-report' && d.taskId === task.id)
+  assert.equal(report.note, `"Group draft" (${task.id}) finished`)
+  assert.equal(report.roomId, 'r1')
+  assert.equal(report.sessionId, 'g-b')
+  assert.match(report.text, /cut off at the model's output limit; the answer is not complete/)
+  assert.doesNotMatch(report.text, /Call task_read/)
+  assert.equal(task.needsFollowUp, undefined)
+  const args = { task: task.id, resultNotice: task.resultNotice, evidence: 'Checked the group draft.' }
+  for (const id of ['g-b', 'dm-b']) {
+    assert.match(await env.tool('task_accept').execute(args, execOf({ id })), /No matching reviewable result/)
+  }
 })
 
 test('stopping a parent-linked task wakes foreground with replyTo so parent handoff never deadlocks', async (t) => {
@@ -842,6 +1151,7 @@ test('background task approval bubbles directly as answerable with taskId/taskTi
   env.rt.answerApproval(view[0].id, 'allow')
   assert.equal(await pendingApproval, 'allowed-once')
   assert.equal(task.status, 'running')
+  assert.equal(env.rt.approvalsView().length, 0)
 })
 
 test('background task preserves IM origin in state and delivers taskId without one-shot token', async (t) => {
@@ -1593,6 +1903,8 @@ test('thread-boundary isolation: non-forked inherited foreground ref + legacy un
   await env.emit(newFgSid, 'turn/start', { turn: 1 })
   await env.emit(newFgSid, 'user/message', { source: reportMsg.source, content: reportMsg.content })
   await env.emit(newFgSid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(t2Stored.resultUnread, true)
+  assert.equal((await env.callApi('bot-task-opened', { botId: 'a', taskId: t2Stored.id, resultNotice: t2Stored.resultNotice })).ok, true)
   // Put T2 first among settled tasks, followed by 50 more settled tasks so pruning drops T2.
   const fillerTasks = Array.from({ length: 50 }, (_, idx) => ({
     id: `k_fill_${idx}`,
@@ -1817,4 +2129,409 @@ test('handoffForeground handoffCutSeq edge cases: Turn 1 without turn/end cuts a
   dmE.session.seq = null
   const taskNullSeq = await envE.rt.startTask('dm-a', { title: 'Null seq task', brief: 'Check coercion' }, execOf(dmE), { taskForkMaxEvents: 0 })
   assert.deepEqual(taskNullSeq.inheritedSegments, [{ sessionId: 'dm-a', throughSeq: 1 }], 'null session.seq must fall back to snapshotEvents instead of coercing to 0 (-1)')
+})
+
+test('completed task notices survive until the matching loaded result is opened', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  env.ctx.sessionController.page = async ({ address }) => ({
+    records: (env.agentMap.get(address.sessionId)?.session.snapshotEvents() ?? []).map(event => ({ event })), hasMore: false,
+  })
+  await env.tool('task_start').execute({ title: 'Draft', brief: 'Write a draft' }, execOf(env.agentMap.get('dm-a')))
+  const task = env.rt.botOf('a').tasks[0]
+  await env.emit(task.sessionId, 'turn/start', { turn: 1 })
+  await env.emit(task.sessionId, 'assistant/message', { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'I will check.' }] } })
+  await env.emit(task.sessionId, 'assistant/message', { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'The draft. [file](docs/example.md)' }] } })
+  const activePage = await env.callApi('bot-task-read', { botId: 'a', taskId: task.id })
+  assert.equal(activePage.value.resultNotice, undefined)
+  const realPage = env.ctx.sessionController.page
+  let releasePage
+  env.ctx.sessionController.page = async (...args) => { await new Promise(resolve => { releasePage = resolve }); return realPage(...args) }
+  const staleRead = env.callApi('bot-task-read', { botId: 'a', taskId: task.id })
+  await waitFor(() => releasePage !== undefined)
+  await env.emit(task.sessionId, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => env.deliveries.some(d => d.role === 'task-report'))
+  releasePage()
+  assert.equal((await staleRead).value.resultNotice, undefined)
+  env.ctx.sessionController.page = realPage
+  assert.equal(task.resultUnread, true)
+  const notice = task.resultNotice
+  assert.equal(JSON.parse(readFileSync(join(env.home, 'state.json'), 'utf8')).bots.a.tasks[0].resultUnread, true)
+  const page = await env.callApi('bot-task-read', { botId: 'a', taskId: task.id })
+  assert.equal(page.value.resultNotice, notice)
+  assert.equal(page.value.items[page.value.resultIndex]?.text, 'The draft. [file](docs/example.md)')
+  assert.equal(savedTeam(env).bots.a.tasks[0].resultSeq, task.resultSeq)
+  const resultSeq = task.resultSeq
+  delete task.resultSeq
+  assert.equal((await env.callApi('bot-task-read', { botId: 'a', taskId: task.id })).value.resultIndex, -1)
+  assert.equal(task.resultUnread, true)
+  task.resultSeq = resultSeq
+  const resultTurn = task.resultTurn
+  task.resultTurn = 999
+  assert.equal((await env.callApi('bot-task-read', { botId: 'a', taskId: task.id })).value.resultIndex, -1)
+  assert.equal(task.resultUnread, true)
+  task.resultTurn = resultTurn
+  for (const change of [{ botId: 'b' }, { taskId: 'wrong' }, { roomId: 'wrong' }, { resultNotice: 'stale' }]) {
+    const result = await env.callApi('bot-task-opened', { botId: 'a', taskId: task.id, roomId: null, resultNotice: notice, ...change })
+    assert.equal(result.ok, false)
+    assert.equal(task.resultUnread, true)
+  }
+  env.ctx.sessionController.page = async () => { throw new Error('failed to load') }
+  assert.equal((await env.callApi('bot-task-read', { botId: 'a', taskId: task.id })).ok, false)
+  assert.equal(task.resultUnread, true)
+  const result = await env.callApi('bot-task-opened', { botId: 'a', taskId: task.id, roomId: null, resultNotice: notice })
+  assert.equal(result.ok, true)
+  assert.equal(task.resultUnread, false)
+  assert.equal(JSON.parse(readFileSync(join(env.home, 'state.json'), 'utf8')).bots.a.tasks[0].resultUnread, false)
+  assert.equal(task.ownerAcceptance, undefined)
+})
+
+test('browser only acknowledges the real final result in the matching group', async (t) => {
+  const { chromium } = await import('playwright-core')
+  const { build } = await import('esbuild')
+  const { fileURLToPath } = await import('node:url')
+  let browser
+  try { browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_EXECUTABLE_PATH ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH } : { channel: 'chrome' }) }) } catch (error) {
+    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) { t.skip('Chrome is required'); return }
+    throw error
+  }
+  t.after(() => browser.close())
+  const team = makeTeam({ rooms: {
+    r1: { id: 'r1', name: 'Group', members: ['a'], admin: 'a', sessionId: 'room-1', sessions: { a: 'g-a' }, log: [], seen: {}, seq: 0, createdAt: 1 },
+    r2: { id: 'r2', name: 'Other', members: ['a'], admin: 'a', sessionId: 'room-2', sessions: { a: 'g-a2' }, log: [], seen: {}, seq: 0, createdAt: 1 },
+  } })
+  const env = await startEnv({ team })
+  t.after(env.stop)
+  env.ctx.sessionController.page = async ({ address }) => ({ records: (env.agentMap.get(address.sessionId)?.session.snapshotEvents() ?? []).map(event => ({ event })), hasMore: false })
+  const member = execOf(await env.rt.resolveAgent('g-a'))
+  await env.tool('task_start').execute({ title: 'Target', brief: 'Write' }, member)
+  const target = env.rt.botOf('a').tasks[0]
+  await env.emit(target.sessionId, 'turn/start', { turn: 1 })
+  await env.emit(target.sessionId, 'assistant/message', { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'I will check.\n'.repeat(100) }] } })
+  await env.emit(target.sessionId, 'assistant/message', { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'Final result: done.' }] } })
+  await env.emit(target.sessionId, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => target.resultNotice !== undefined)
+  await env.tool('task_start').execute({ title: 'Other', brief: 'Write' }, member)
+  const other = env.rt.botOf('a').tasks.at(-1)
+  await endDraft(env, other, 'Other result', 'completed')
+  const { outputFiles } = await build({
+    stdin: { resolveDir: fileURLToPath(new URL('..', import.meta.url)), contents: `import React from 'react'; import {createRoot} from 'react-dom/client'; import {TaskReaderView,TASKS_CSS} from './src/client/bot-tasks.js';
+      let root; window.renderReader = (task, roomId) => { root?.unmount(); root=createRoot(document.getElementById('root')); root.render(React.createElement(TaskReaderView,{bot:{id:'a'},task,roomId,visible:true,actions:{readTask:(_b,id)=>window.readActual(id),openedTask:(_b,id,room,notice)=>window.openActual(id,room,notice)}})); }; document.head.appendChild(Object.assign(document.createElement('style'),{textContent:TASKS_CSS}));` },
+    bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
+    plugins: [{ name: 'primitives', setup(b) {
+      b.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'mock', namespace: 'mock' }))
+      b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({ contents: `import React from 'react'; export const MarkdownText=({text})=>React.createElement('div',null,text); export const FishLogo=()=>null,writeClipboard=()=>{},IconAgentPresetOutlineMedium=()=>null,IconArchiveOutlineMedium=()=>null,IconPersonalizationOutlineMedium=()=>null,IconSettingsOutlineMedium=()=>null,IconUserOutlineMedium=()=>null,IconDownloadOutlineRegular=()=>null,IconLoadingOutlineRegular=()=>null,RiskConfirmation=()=>null,Button=()=>null,ConnectionIndicator=()=>null,Modal=()=>null,Tooltip=()=>null,FileTypeIcon=()=>null,JsonBlock=()=>null,fileExtension=()=>'',fileSizeText=()=>'',projectUserText=()=>'';`, resolveDir: fileURLToPath(new URL('..', import.meta.url)) }))
+    } }],
+  })
+  const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
+  await page.setContent('<div id="root" style="height:220px;width:300px"></div>')
+  await page.exposeFunction('readActual', async id => (await env.callApi('bot-task-read', { botId: 'a', taskId: id })).value)
+  const attempts = []
+  await page.exposeFunction('openActual', async (id, roomId, resultNotice) => {
+    attempts.push({ id, roomId })
+    const res = await env.callApi('bot-task-opened', { botId: 'a', taskId: id, roomId, resultNotice })
+    if (!res.ok) throw new Error('wrong task scope')
+    return true
+  })
+  await page.addScriptTag({ content: outputFiles[0].text })
+  const view = task => ({ id: task.id, title: task.title, status: task.status, resultUnread: task.resultUnread, resultNotice: task.resultNotice })
+  await page.evaluate(({ task }) => window.renderReader(task, 'r1'), { task: view(other) })
+  await page.getByText('Other result').waitFor()
+  await waitFor(() => other.resultUnread === false)
+  assert.equal(other.resultUnread, false)
+  assert.equal(target.resultUnread, true)
+  await page.evaluate(({ task }) => window.renderReader(task, 'r2'), { task: view(target) })
+  await page.getByText('Final result: done.').waitFor({ state: 'attached' })
+  await page.locator('.bt-tread-scroll').evaluate(el => { el.scrollTop = el.scrollHeight })
+  await waitFor(() => attempts.some(call => call.id === target.id && call.roomId === 'r2'))
+  assert.ok(attempts.some(call => call.id === target.id && call.roomId === 'r2'))
+  assert.equal(target.resultUnread, true)
+  await page.evaluate(({ task }) => window.renderReader(task, 'r1'), { task: view(target) })
+  await page.getByText('Final result: done.').waitFor({ state: 'attached' })
+  await page.waitForTimeout(200)
+  assert.equal(target.resultUnread, true, 'visible interim message must not clear the light')
+  assert.equal(attempts.some(call => call.id === target.id && call.roomId === 'r1'), false)
+  await page.locator('.bt-tread-scroll').evaluate(el => { el.scrollTop = el.scrollHeight })
+  await waitFor(() => target.resultUnread === false)
+  assert.equal(target.resultUnread, false)
+})
+
+test('an empty cutoff exposes its actual result notice without marking it accepted', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  env.ctx.sessionController.page = async ({ address }) => ({ records: (env.agentMap.get(address.sessionId)?.session.snapshotEvents() ?? []).map(event => ({ event })), hasMore: false })
+  await env.tool('task_start').execute({ title: 'Empty result', brief: 'Write' }, execOf(env.agentMap.get('dm-a')))
+  const task = env.rt.botOf('a').tasks[0]
+  await env.emit(task.sessionId, 'turn/start', { turn: 1 })
+  await env.emit(task.sessionId, 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+  await waitFor(() => env.deliveries.some(d => d.role === 'task-report'))
+  assert.equal(task.resultNoReply, true)
+  const page = await env.callApi('bot-task-read', { botId: 'a', taskId: task.id })
+  assert.equal(page.value.resultNoReply, true)
+  assert.match(task.summary, /cut off.*before it wrote anything/i)
+  assert.equal(task.needsFollowUp, true)
+  assert.equal(task.ownerAcceptance, undefined)
+  assert.match(await env.tool('task_accept').execute({ task: task.id, resultNotice: task.resultNotice, evidence: 'Checked the run.' },
+    execOf(env.agentMap.get('dm-a'))), /No matching reviewable result/)
+  assert.equal(savedTeam(env).bots.a.tasks[0].needsFollowUp, true)
+})
+
+test('group result acknowledgements require the owning room and member', async (t) => {
+  const team = makeTeam({ rooms: {
+    r1: { id: 'r1', name: 'Group', members: ['a'], admin: 'a', sessionId: 'room-1', sessions: { a: 'g-a' }, log: [], seen: {}, seq: 0, createdAt: 1 },
+    r2: { id: 'r2', name: 'Other', members: ['a'], admin: 'a', sessionId: 'room-2', sessions: { a: 'g-a2' }, log: [], seen: {}, seq: 0, createdAt: 1 },
+  } })
+  team.bots.a.tasks = [{ id: 'k_group', title: 'Group result', roomId: 'r1', status: 'completed', sessionId: 'task-group', resultNotice: 'group-notice', resultUnread: true }]
+  const env = await startEnv({ team })
+  t.after(env.stop)
+  const task = env.rt.botOf('a').tasks[0]
+  const body = { botId: 'a', taskId: task.id, resultNotice: 'group-notice' }
+  for (const roomId of [null, 'r2']) {
+    assert.equal((await env.callApi('bot-task-opened', { ...body, roomId })).ok, false)
+    assert.equal(task.resultUnread, true)
+  }
+  assert.equal((await env.callApi('bot-task-opened', { ...body, roomId: 'r1' })).ok, true)
+  assert.equal(task.resultUnread, false)
+})
+
+test('real store queue keeps newer changes when the opened-result save fails', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  const bot = env.rt.botOf('a')
+  bot.tasks = [{ id: 'k_race', title: 'Race', status: 'completed', sessionId: 'race', resultNotice: 'notice', resultUnread: true }]
+  await env.rt.save({ required: true })
+  const promises = (await import('node:fs/promises')).default
+  const rename = promises.rename
+  let failed = false
+  promises.rename = async (from, to) => {
+    if (!failed && to === join(env.home, 'state.json')) {
+      failed = true
+      throw Object.assign(new Error('fixture blocked state rename'), { code: 'EIO' })
+    }
+    return rename(from, to)
+  }
+  syncBuiltinESMExports()
+  t.after(() => { promises.rename = rename; syncBuiltinESMExports() })
+  const save = env.rt.save
+  let nextSave
+  env.rt.save = options => {
+    const first = save(options)
+    bot.name = 'Newer name'
+    nextSave = save({ required: true })
+    return first
+  }
+  const result = await env.callApi('bot-task-opened', { botId: 'a', taskId: 'k_race', roomId: null, resultNotice: 'notice' })
+  await nextSave
+  env.rt.save = save
+  promises.rename = rename
+  syncBuiltinESMExports()
+  assert.equal(result.ok, false)
+  assert.equal(failed, true)
+  const stored = JSON.parse(readFileSync(join(env.home, 'state.json'), 'utf8')).bots.a
+  assert.equal(stored.name, 'Newer name')
+  assert.equal(stored.tasks[0].resultUnread, false, 'another queued save may truthfully persist an already opened result')
+  assert.equal(stored.tasks[0].ownerAcceptance, undefined)
+  assert.equal((await env.callApi('bot-task-opened', { botId: 'a', taskId: 'k_race', roomId: null, resultNotice: 'notice' })).ok, true)
+})
+
+test('task approval keeps its exact task association in the scoped waiting snapshot', async t => {
+  const env = await startEnv()
+  t.after(env.stop)
+  const parent = env.agentMap.get('dm-a')
+  const bot = env.rt.botOf('a')
+  const [request] = env.ctx.listeners.get('approval/request')
+  const receipts = []
+  env.rt.onApproval((kind, entry) => { if (kind === 'settled') receipts.push(entry) })
+  const fake = { title: 'Synthetic approval receipt', brief: 'Approval fixture only; no operation exists.' }
+  await env.tool('task_start').execute(fake, execOf(parent, 'a'))
+  await env.tool('task_start').execute(fake, execOf(parent, 'b'))
+  const [origin, sibling] = bot.tasks
+  assert.notEqual(origin.id, sibling.id)
+  const old = origin.sessionId
+  const current = 'synthetic-part-two'
+  pushThreadPart(bot, old, current, { sessionId: old, endedAt: Date.now() })
+  await env.rt.save()
+  assert.equal(env.rt.taskOwners.get(current)?.taskId, origin.id)
+  assert.equal(env.rt.taskOwners.has(old), false)
+
+  const guard = new AbortController()
+  t.after(() => guard.abort())
+  const fallback = () => assert.fail('a background request must use the DS Bot card')
+  const ask = async (sid, spoofedTaskId) => {
+    const { agent } = await env.ctx.sessionController.resolveAgent(sid)
+    return { verdict: request({ agent, taskId: spoofedTaskId, toolName: 'synthetic-receipt-only',
+      reason: 'Synthetic approval; no executable operation', signal: guard.signal }, fallback) }
+  }
+  const a = await ask(current, sibling.id)
+  const b = await ask(sibling.sessionId, origin.id)
+  let siblingVerdict
+  void b.verdict.then(value => { siblingVerdict = value })
+  const cards = env.rt.approvalsView()
+  const originCard = cards.find(card => card.sessionId === current)
+  const siblingCard = cards.find(card => card.sessionId === sibling.sessionId)
+  assert.equal(originCard.taskId, origin.id)
+  assert.equal(siblingCard.taskId, sibling.id)
+  assert.notEqual(originCard.id, siblingCard.id)
+  assert.equal(origin.status, 'waiting_approval')
+  assert.equal(sibling.status, 'waiting_approval')
+  const before = env.deliveries.length
+  const { clientTools } = await import('../src/host/mcp-server.js')
+  const mcp = clientTools(env.rt, { bots: ['a'], rooms: [] })
+  await assert.rejects(mcp('approval-answer', { id: originCard.id, choice: 'allow' }), /Unknown tool/)
+  assert.equal(receipts.length, 0)
+  const outOfScope = clientTools(env.rt, { bots: ['b'], rooms: [] })
+  assert.deepEqual((await outOfScope('list_waiting', { botId: 'a', taskId: origin.id })).waiting, [])
+  const open = await mcp('list_waiting', { taskId: sibling.id })
+  assert.deepEqual(open.waiting.filter(item => item.kind === 'approval').map(item => item.id).sort(), cards.map(card => card.id).sort())
+
+  assert.equal((await env.callApi('approval-answer', { id: originCard.id, choice: 'allow', taskId: sibling.id })).ok, true)
+  assert.equal(await a.verdict, 'allowed-once')
+  assert.deepEqual(receipts, [{ id: originCard.id, taskId: origin.id, outcome: 'allowed-once' }])
+  assert.equal(origin.status, 'running')
+  assert.equal(sibling.status, 'waiting_approval')
+  assert.equal(siblingVerdict, undefined)
+  assert.deepEqual(env.rt.approvalsView().map(c => c.id), [siblingCard.id])
+  assert.equal((await env.callApi('approval-answer', { id: originCard.id, choice: 'allow' })).error.code, 'bot/stale')
+  assert.equal(env.deliveries.length, before, 'receipt must not message the Bot, a group or either task')
+  assert.equal(open.waiting.find(card => card.id === originCard.id)?.taskId, origin.id)
+  assert.equal(open.waiting.find(card => card.id === siblingCard.id)?.taskId, sibling.id)
+  const after = await mcp('list_waiting')
+  assert.deepEqual(after.waiting.map(card => [card.id, card.taskId]), [[siblingCard.id, sibling.id]])
+  assert.equal(Object.hasOwn(after, 'receipts'), false)
+  guard.abort()
+  assert.equal(await b.verdict, 'cancelled')
+})
+
+for (const api of ['openai-responses', 'openai-completions']) test(`real DS Bot task fork through real DSH serializer: ${api} metered affinity and scope`, async (t) => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const llm = await import('@deepseek-ai/dsh-llm')
+  const pi = await import('@deepseek-ai/dsh-llm-pi-ai')
+  const sessions = await import('@deepseek-ai/dsh-session')
+  const root = new Context()
+  t.after(() => root.fiber.dispose())
+  root.plugin(llm.LlmRuntime)
+  root.plugin(sessions.default)
+  let account = 'fixture-A'
+  root.provide('credentials', { resolve: async () => ({ value: account }) })
+  const relay = 'http://127.0.0.1:31001/v1'
+  const config = (api, cacheRetention, baseURL = 'https://api.openai.com/v1') => ({ api, baseURL, cacheRetention, apiKeyEnv: 'INERT_FIXTURE', models: [{ id: 'fixture-model' }] })
+  root.plugin(pi, { providers: {
+    'openai-metered': config(api, 'short'),
+    'second-meter': config(api, 'short'),
+    'unrelated-gateway': config(api, 'short', 'https://gateway.invalid/v1'),
+    'override-off': { ...config(api, 'short'), compat: { promptCacheKeyMode: 'disabled' } },
+    'openai-chatgpt': config('openai-responses', 'short', relay),
+    'metered-disabled': config(api, 'none'),
+  } })
+  await new Promise(resolve => setImmediate(resolve))
+  for (const sid of ['dm-a', 'dm-b']) root.sessions.create(sid)
+  const env = await startEnv({ forkImpl: ({ sessionId }, make) => {
+    const id = make()
+    assert.equal(root.sessions.fork(sessionId, undefined, id).id, id)
+    return { sessionId: id }
+  } })
+  t.after(env.stop)
+  const { installRelayAffinity } = await import('../src/host/chatgpt.js')
+  const { previewRequest } = await import('../../app/src/chatgpt-relay.mjs')
+  const bridge = { ...env.rt, ctx: root }
+  installRelayAffinity(bridge, () => relay)
+  env.rt.pinMeteredFork = (...args) => bridge.pinMeteredFork?.(...args)
+  const meter = env.ctx.listeners.get('llm/stream').find(listener => /tags\.get/.test(String(listener)))
+  root.on('llm/stream', meter)
+  const local = []
+  class NativeStub extends llm.LlmAdapter {
+    async resolveModel(p, id) { return { provider: p, id, name: id, inputModalities: ['text'] } }
+    async *stream(options) { local.push(options.sessionId); yield { type: 'finish', reason: { kind: 'stop' } } }
+  }
+  root.llm.registerAdapter(['local-codex-cli'], new NativeStub())
+  const requests = []
+  const captured = []
+  const scopes = []
+  const old = globalThis.fetch
+  t.after(() => { globalThis.fetch = old })
+  globalThis.fetch = async (input, init) => {
+    const req = new Request(input, init)
+    const body = await req.json()
+    captured.push({ body, headers: Object.fromEntries(req.headers) })
+    const rootHint = req.headers.get('x-ds-bot-cache-root')
+    const toRelay = req.url.startsWith(relay + '/')
+    const forwarded = toRelay ? previewRequest(body, { cacheRoot: rootHint }) : body
+    requests.push({ adapterKey: body.prompt_cache_key ?? null, forwardedKey: forwarded.prompt_cache_key ?? null, rootHint })
+    const data = body.messages ? 'data: [DONE]\n\n' : 'data: ' + JSON.stringify({ type: 'response.completed', response: { id: 'fixture', status: 'completed', output: [], usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } } }) + '\n\n'
+    return new Response(data, { headers: { 'content-type': 'text/event-stream' } })
+  }
+  root.on('llm-pi-ai/request-headers', (request, _headers, next) => { scopes.push(request.sessionId); return next() })
+  const send = async (provider, sid) => {
+    const n = requests.length
+    let last
+    for await (const chunk of root.llm.stream({ provider, model: 'fixture-model', sessionId: sid, system: 'Fixed synthetic prefix.', messages: [llm.createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })] })) last = chunk
+    assert.equal(requests.length, n + 1, `${provider}: ${JSON.stringify(last?.reason)}`)
+    assert.equal(scopes.at(-1), sid, 'public DSH routing and authorization hooks must see the real child')
+    return requests.at(-1)
+  }
+  for (const id of ['dm-a', 'dm-b']) assert.equal((await send('openai-metered', id)).adapterKey, id)
+  for (const bot of ['a', 'b']) {
+    const parent = 'dm-' + bot
+    const result = await env.tool('task_start').execute({ title: 'Fixture task', brief: 'Record a synthetic observation.' }, execOf(env.agentMap.get(parent)))
+    assert.match(result, /full chat context/)
+    const child = env.rt.botOf(bot).tasks[0].sessionId
+    assert.ok(root.sessions.get(child))
+    assert.equal(env.rt.forkCacheRoot(child), parent)
+  }
+  for (const b of ['a', 'b']) {
+    const parent = 'dm-' + b
+    const child = env.rt.botOf(b).tasks[0].sessionId
+    assert.deepEqual(await send('openai-chatgpt', parent), { adapterKey: parent, forwardedKey: parent, rootHint: null })
+    assert.deepEqual(await send('openai-chatgpt', child), { adapterKey: child, forwardedKey: parent, rootHint: parent })
+    const base = await send('second-meter', child)
+    assert.equal(base.adapterKey, child, 'another named provider is not the fork route')
+    const baseline = captured.at(-1)
+    const metered = await send('openai-metered', child)
+    const expected = process.env.FIXTURE_UNPATCHED ? child : parent
+    assert.deepEqual(metered, { adapterKey: expected, forwardedKey: expected, rootHint: null })
+    const actual = captured.at(-1)
+    assert.deepEqual(actual.headers, baseline.headers, 'all serialized headers match the ordinary child')
+    assert.deepEqual({ ...actual.body, prompt_cache_key: child }, baseline.body, 'only cache key changed')
+    assert.ok(!Object.values(actual.headers).includes(parent))
+    const beforeOff = requests.length
+    let refused
+    for await (const chunk of root.llm.stream({ provider: 'override-off', model: 'fixture-model', sessionId: child, messages: [] })) refused = chunk
+    assert.equal(refused.reason.failure.code, 'INVALID_CONFIG', 'pinned DSH does not expose this SDK compat knob')
+    assert.equal(requests.length, beforeOff, 'unsupported opt-out must never send')
+    assert.notEqual((await send('unrelated-gateway', child)).adapterKey, parent)
+    account = 'fixture-B'
+    assert.equal((await send('openai-metered', child)).adapterKey, child, 'credential rotation fails closed')
+    account = 'fixture-A'
+    assert.deepEqual(await send('metered-disabled', child), { adapterKey: null, forwardedKey: null, rootHint: null })
+  }
+  const bot = env.rt.botOf('a')
+  const child = bot.tasks[0].sessionId
+  await send('openai-metered', child)
+  // The user-facing task tool forbids nested tasks; verify lineage through the production part fork itself.
+  const nested = await env.rt.openTaskPart(bot, child, { id: 'nested-fixture', title: 'Nested fixture', status: 'running', startedAt: Date.now(), updatedAt: Date.now() })
+  assert.ok(root.sessions.get(nested.sessionId))
+  assert.equal(env.rt.forkCacheRoot(nested.sessionId), 'dm-a')
+  assert.equal((await send('openai-metered', nested.sessionId)).adapterKey, process.env.FIXTURE_UNPATCHED ? nested.sessionId : 'dm-a')
+  const fresh = await env.rt.openTaskPart(bot, child, { id: 'fresh-fixture', title: 'Fresh fixture' }, { fork: false })
+  assert.equal(env.rt.forkCacheRoot(fresh.sessionId), undefined)
+  assert.equal((await send('openai-metered', fresh.sessionId)).adapterKey, fresh.sessionId)
+  const namedRoot = env.rt.botOf('b').sessionId
+  assert.equal((await send('second-meter', namedRoot)).adapterKey, namedRoot)
+  const named = await env.rt.openTaskPart(env.rt.botOf('b'), namedRoot, { id: 'named-fixture', title: 'Named fixture', status: 'running' })
+  assert.equal((await send('second-meter', named.sessionId)).adapterKey, process.env.FIXTURE_UNPATCHED ? named.sessionId : namedRoot)
+  assert.equal((await send('openai-metered', named.sessionId)).adapterKey, named.sessionId)
+  const count = requests.length
+  for await (const chunk of root.llm.stream({ provider: 'local-codex-cli', model: 'fixture-model', sessionId: child, messages: [] })) void chunk
+  assert.deepEqual(local, [child])
+  assert.equal(requests.length, count)
+  const { DatabaseSync } = await import('node:sqlite')
+  let owner
+  await waitFor(() => {
+    if (!existsSync(join(env.home, 'usage.sqlite'))) return false
+    const db = new DatabaseSync(join(env.home, 'usage.sqlite'), { readOnly: true })
+    try { owner = db.prepare('SELECT owner FROM owners WHERE session = ?').get(child)?.owner } finally { db.close() }
+    return owner === 'a'
+  })
+  assert.equal(owner, 'a', 'usage journal retains the actual child session')
+  assert.equal(previewRequest({ input: [] }, { cacheRoot: 'parent' }).prompt_cache_key, undefined)
 })

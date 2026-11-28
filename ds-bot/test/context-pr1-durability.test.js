@@ -782,8 +782,8 @@ test('startup resend logged on successor before handOnHeld does not duplicate th
 
   // 1) Deliver a peer-Bot request through the real rt.deliver journal path into part 'b'.
   await host.rt.deliver({
-    fromId: 'b',
-    fromName: 'Kai',
+    fromId: 'a',
+    fromName: 'Chief',
     toId: 'b',
     sessionId: 'b',
     role: 'request',

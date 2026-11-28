@@ -91,6 +91,37 @@ async function mountRealDsh(t, base) {
   return { root, calls, open, create }
 }
 
+for (const blocked of [false, true]) {
+  test(`corrupt ledger reset requires a preserved copy (backup blocked: ${blocked})`, async () => {
+    const { readFileSync, readdirSync } = await import('node:fs')
+    const { install } = await import('../src/host/coordination.js')
+    const home = tempBase('ds-bot-coord-preserve-')
+    const file = join(home, 'coordination.sqlite')
+    const backups = join(home, 'coordination-backups')
+    const original = Buffer.from('malformed fixture, not an empty coordination database')
+    writeFileSync(file, original)
+    if (blocked) writeFileSync(backups, 'occupied')
+    const rt = { ctx: { effect() {} }, home, hasLoaded: () => true }
+    install(rt)
+    try {
+      assert.deepEqual(rt.coordination.listPendingObligations(), [])
+      assert.deepEqual(readFileSync(file), original, 'a passive view must not reset a corrupt ledger')
+      assert.deepEqual(rt.coordination.listPendingObligations(), [])
+      assert.deepEqual(readFileSync(file), original, 'repeated passive reads must not reset either')
+      const saved = rt.coordination.upsertDelivery('dm-a', { toId: 'a', role: 'update', exchangeId: 'after-reset', text: 'fixture' })
+      if (blocked) {
+        assert.equal(saved, 0)
+        assert.deepEqual(readFileSync(file), original, 'never unlink the only copy after backup failure')
+      } else {
+        assert.ok(saved > 0)
+        const dirs = readdirSync(backups)
+        assert.equal(dirs.length, 1)
+        assert.deepEqual(readFileSync(join(backups, dirs[0], 'coordination.sqlite')), original)
+      }
+    } finally { rt.coordination.close() }
+  })
+}
+
 function attachRuntime(t, dsh, home, base, { nextWorkerId = 'bg-a' } = {}) {
   const controller = {
     create: async () => { await dsh.create(nextWorkerId); return { sessionId: nextWorkerId } },
@@ -485,7 +516,8 @@ test('crash between SQLite commitTaskTerminal and state.json save reconciles tas
   const exchangeId = 'task-report:t-1'
   host1.rt.coordination.commitTaskTerminal({
     taskId: 't-1',
-    terminalSnapshot: { botId: 'a', status: 'completed', updatedAt: 20, endedAt: 20, summary: 'AUDIT DONE' },
+    terminalSnapshot: { botId: 'a', status: 'completed', updatedAt: 20, endedAt: 20, summary: 'AUDIT DONE',
+      resultNotice: 'a'.repeat(24), resultUnread: true, resultTurn: 3, resultSeq: 15, needsFollowUp: true },
     obligation: {
       id: exchangeId,
       kind: 'task_report',
@@ -537,7 +569,14 @@ test('crash between SQLite commitTaskTerminal and state.json save reconciles tas
   const reports = fg2.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data?.source?.role === 'task-report')
   assert.equal(reports.length, 1, 'should not send a second conflicting interruption report')
   assert.match(reports[0].data.content[0].text, /AUDIT DONE/)
-  assert.equal(host2.rt.botOf('a').tasks[0].status, 'completed')
+  const result = host2.rt.botOf('a').tasks[0]
+  assert.equal(result.status, 'completed')
+  assert.equal(result.resultNotice, 'a'.repeat(24))
+  assert.equal(result.resultUnread, true)
+  assert.equal(result.resultTurn, 3)
+  assert.equal(result.resultSeq, 15)
+  assert.equal(result.needsFollowUp, true)
+  assert.equal(await host2.rt.acceptTaskResult('dm-a', result.id, result.resultNotice, 'Checked the audit.'), 'accepted')
   assert.equal(host2.rt.coordination.listTerminalMarkers().length, 0)
 })
 

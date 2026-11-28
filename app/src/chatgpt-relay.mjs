@@ -140,9 +140,11 @@ async function* plainEvents(source) {
   if (pending) yield plainEvent(pending)
 }
 
-export function previewRequest(body, { reasoningModel } = {}) {
+export function previewRequest(body, { reasoningModel, cacheRoot } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
   const next = { ...body, store: false, stream: true }
+  // Never enable caching when the adapter or user omitted/disabled its key.
+  if (typeof next.prompt_cache_key === 'string' && next.prompt_cache_key && typeof cacheRoot === 'string' && /^[\x21-\x7e]{1,64}$/.test(cacheRoot)) next.prompt_cache_key = cacheRoot
   for (const key of OMIT) delete next[key]
   const input = typeof body.input === 'string' ? [{ role: 'user', content: body.input }] : body.input
   if (!Array.isArray(input) || (body.instructions !== undefined && typeof body.instructions !== 'string')) throw invalid()
@@ -217,7 +219,7 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
       try {
         parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
         const reasoningModel = typeof parsed?.model === 'string' ? signIn.isReasoningModel?.(parsed.model) : undefined
-        body = JSON.stringify(previewRequest(parsed, { reasoningModel }))
+        body = JSON.stringify(previewRequest(parsed, { reasoningModel, cacheRoot: req.headers['x-ds-bot-cache-root'] }))
       } catch { throw invalid() }
       const headers = {
         'content-type': 'application/json',

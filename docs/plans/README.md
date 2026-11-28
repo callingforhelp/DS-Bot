@@ -15,6 +15,7 @@
 | 文档 | 内容 |
 |---|---|
 | [DSH 让步总账](2026-10-13-dsh-concessions.md) | 当前仍在生效的 DSH 上游限制、现行绕法与清理方向（以及已清理清单） |
+| [计量缓存补丁例外](2026-11-28-metered-adapter-patch-exception.md) | 唯一被批准的 DSH 补丁：`@deepseek-ai/dsh-llm-pi-ai` 0.2.2-rc.5 的缓存 key 钩子、哈希锁定与失败即停、回退步骤、升级复验义务（英文） |
 | [角色与权限](2026-10-07-roles-and-permissions.md) | 用户、Main Bot、群管理员、普通 Bot 的权责边界；Bot 权限预设与群统一权限 |
 | [隐私 Bot](2026-10-27-private-bots.md) | 独立工作文件夹、团队内隔离边界、外发审批与删除后保留保护 |
 | [Bot 运行配置](2026-10-10-bot-runtime.md) | Agent 预设、每 Bot 模型与思考强度、新 Bot 默认模型、工作文件夹与能力 |

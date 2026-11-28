@@ -1643,20 +1643,24 @@ test('real DSH ReactLoopAgent: steering queued user messages behind hidden peer-
   dmA.followup(userPrompt('NORMAL_TURN'))
   await rig.firstModelStarted.promise
 
-  const peerReq = createUserMessage({
-    content: [{ type: 'text', text: '[Message from Peer]\nPlease run slow work for peer' }],
-    source: { kind: 'bot', role: 'request', senderSessionId: 'dm-b', senderName: 'Peer', exchangeId: 'ex-hidden-fifo' },
-  })
+  rig.rt.state.bots.peer = { id: 'peer', name: 'Peer', role: 'Peer', sessionId: 'dm-b', createdAt: 2 }
+  await rig.makeRealAgent('dm-b')
+  await rig.rt.save()
+  await rig.rt.deliver({ fromId: 'peer', toId: 'a', sessionId: 'dm-a', role: 'request', exchangeId: 'ex-hidden-fifo', text: 'Please run slow work for peer' })
   const q1 = userPrompt('FIRST_QUEUED')
   const q2 = userPrompt('SECOND_QUEUED')
-  dmA.followup(peerReq)
   dmA.followup(q1)
   dmA.followup(q2)
   assert.equal(rig.rt.botOf('a').sessionId, 'dm-a', 'ordinary busy turn must keep queued messages on dm-a')
 
   // Finish Turn 1 -> Turn 2 starts the hidden peer request and pauses inside slow_check with [q1, q2] still queued.
   rig.firstModelGate.resolve()
-  await rig.toolStarted.promise
+  let toolTimer
+  try {
+    await Promise.race([rig.toolStarted.promise, new Promise((_, reject) => { toolTimer = setTimeout(() => reject(new Error('peer request did not start slow_check')), 5000) })])
+  } finally {
+    clearTimeout(toolTimer)
+  }
   assert.deepEqual(dmA.inbox.nextTurn.map(item => item.id), [q1.id, q2.id])
 
   // Atomic batch steer signals fallback so per-row steering triggers foreground handoff.
@@ -1686,6 +1690,8 @@ test('real DSH ReactLoopAgent: steering queued user messages behind hidden peer-
 
   rig.toolGate.resolve()
   await dmA.whenIdle()
+  await settle(() => (rig.repliesBySession.get('dm-b') ?? []).length > 0, 5000, 'peer must receive the completed result')
+  await rig.agents.get('dm-b').whenIdle()
 })
 
 test('real DSH ReactLoopAgent: confirmSessionFlushed waits through idle inbox.claim() window until user/message lands and flushes true', async (t) => {

@@ -189,6 +189,78 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), replies =
   return { ctx, home, rt, call, tool, section, read, journal, requests, warnings, stop }
 }
 
+test('a scoped memory hit does not hide a deliberately shared handoff from artifact search', async t => {
+  const env = start({ config: { disableAutoEmbed: true } })
+  t.after(env.stop)
+  const query = 'Orchid queue'
+  await env.tool('bot_remember', { scope: 'team', text: 'Orchid queue is the name of the test project.' }, 'm1')
+  await env.tool('bot_artifact', {
+    action: 'save', slug: 'orchid-queue-update', kind: 'handoff', content: 'Orchid queue next: Review receipt. Evidence: Fixture passed.',
+    shareSummary: true, next: 'Review receipt', evidence: 'Fixture passed',
+  }, 'b2')
+  const recall = await env.tool('bot_recall', { scope: 'team', query }, 'm1')
+  assert.match(recall, /name of the test project/)
+  assert.doesNotMatch(recall, /orchid-queue-update|Review receipt/)
+  const result = await env.tool('bot_artifact', { action: 'search', query: 'orchid queue' }, 'm1')
+  assert.deepEqual(JSON.parse(result), [{ slug: 'orchid-queue-update', owner: 'b2', next: 'Review receipt', evidence: 'Fixture passed' }])
+})
+
+test('shared handoff search excludes legacy and private rows and emits only sanitized fields', async t => {
+  const env = start({ config: { disableAutoEmbed: true } })
+  t.after(env.stop)
+  const { rt } = env
+  await rt.load()
+  rt.state.bots.b3.private = true
+  const save = (slug, args = {}, actor = 'b2') => env.tool('bot_artifact', { action: 'save', slug, kind: 'handoff', ...args }, actor)
+  const search = async (query) => JSON.parse(await env.tool('bot_artifact', { action: 'search', query }, 'm1'))
+  const optIn = { shareSummary: true, next: 'Review receipt', evidence: 'Fixture passed' }
+  assert.match(await save('orchid-private-old', { content: 'Orchid old private text' }, 'b3'), /^Saved/)
+  assert.match(await save('orchid-private-new', optIn, 'b3'), /non-private team Bot/)
+  assert.equal(rt.getArtifact('orchid-private-new'), undefined)
+  assert.match(await save('orchid-legacy', { content: 'Orchid old public text', tags: ['legacy-tag'] }), /^Saved/)
+  assert.match(await save('orchid-legacy', optIn), /new slug/)
+  await rt.saveArtifact({ slug: 'orchid-unknown', kind: 'handoff', content: 'Unknown', ...optIn })
+  rt.state.bots.b3.private = false
+  assert.deepEqual(await search('orchid'), [])
+
+  const fakeSecret = 'fixture-redaction-marker'
+  rt.redactSecrets = text => text.replaceAll(fakeSecret, '[REDACTED]')
+  assert.match(await save(fakeSecret, optIn), /explicit safe slug/)
+  assert.match(await save('orchid-safe', {
+    ...optIn, owner: 'b3', content: 'unused-body', title: 'unused-title', tags: ['unused-tag'], repo: 'unused-repo',
+    next: 'Review receipt <private>nested-marker <private>inner</private> outer-marker</private>',
+    evidence: `Fixture passed ${fakeSecret}`,
+  }), /^Saved/)
+  assert.match(await save('orchid-safe', optIn, 'b3'), /only its author/)
+  const expected = [{ slug: 'orchid-safe', owner: 'b2', next: 'Review receipt', evidence: 'Fixture passed [REDACTED]' }]
+  assert.deepEqual(await search('orchid'), expected)
+  assert.deepEqual(await search('nested-marker'), [])
+  assert.deepEqual(await search(fakeSecret), [])
+  for (const rebuild of [false, true]) {
+    if (rebuild) await rt.memoryIndexSyncMarkdown()
+    const doc = rt.memoryIndexGet('artifact:orchid-safe')
+    assert.equal(doc.title, 'orchid-safe')
+    assert.equal(doc.body, 'Next: Review receipt\nEvidence: Fixture passed [REDACTED]')
+    assert.doesNotMatch(JSON.stringify(doc), /nested-marker|outer-marker|fixture-redaction-marker|unused-/)
+  }
+  rt.state.bots.b2.private = true
+  assert.deepEqual(await search('orchid'), [])
+  rt.state.bots.b2.private = false
+  assert.deepEqual(await search('orchid'), expected)
+  const owner = rt.state.bots.b2
+  delete rt.state.bots.b2
+  assert.deepEqual(await search('orchid'), [])
+  rt.state.bots.b2 = owner
+  rt.state.privateArchives.push({ id: 'b2' })
+  assert.deepEqual(await search('orchid'), [])
+  rt.state.privateArchives.pop()
+  await env.tool('bot_remember', { scope: 'group', text: 'Orchid group-only marker.' }, 'g3')
+  assert.match(await env.tool('bot_recall', { scope: 'group', query: 'Orchid' }, 'g3'), /group-only marker/)
+  assert.deepEqual(JSON.parse(await env.tool('bot_artifact', { action: 'search', query: 'Orchid' }, 'g3')), expected)
+  assert.match(await save('orchid-safe', { content: 'An ordinary artifact update' }), /^Saved/)
+  assert.deepEqual(await search('orchid'), [])
+})
+
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 
 // The group memory message the memory's pre-step puts before a Session's step, given
@@ -2992,6 +3064,24 @@ test('a memory summary names the Bot chat on both of its tries', async (t) => {
   assert.equal(view.error, null)
   assert.equal(view.summary?.text, 'You like tea.')
   assert.deepEqual(requests.map(request => [request.sessionId, request.maxTokens, request.purpose]), [['b2', 16384, undefined], ['b2', 32768, undefined]])
+})
+
+test('subscription memory panel and review use separate warm keys without changing the usage owner', async t => {
+  const { rt, ctx, call, requests, stop } = start({ requireSession: true, config: { memoryReviewDelayMs: 0 }, replies: [JSON.stringify({ reply: 'None.', changes: [] }), JSON.stringify({ changes: [] })] })
+  t.after(() => stop())
+  rt.desiredModel = () => 'openai-chatgpt/test-model'
+  const scoped = []
+  const withKey = rt.withMemoryCacheKey
+  rt.withMemoryCacheKey = (sid, key, run) => { scoped.push([sid, key]); return withKey(sid, key, run) }
+  assert.equal((await call('memory-ask', { botId: 'b2', text: 'Anything saved?' })).ok, true)
+  ctx.emit('agent/status', { agent: { id: 'b2', session: idleSession }, status: 'idle' })
+  await reviewed(call)
+  assert.deepEqual(scoped, [['b2', 'mem-panel:b2'], ['b2', 'mem-review:b2']])
+  assert.deepEqual(requests.map(r => [r.provider, r.sessionId]), [['openai-chatgpt', 'b2'], ['openai-chatgpt', 'b2']])
+  const meter = ctx.listeners.get('llm/stream').find(listener => /tags\.get/.test(String(listener)))
+  for await (const chunk of meter(requests[0], async function* () { yield { type: 'usage', usage: { inputTokens: 5, outputTokens: 2 } } })) assert.equal(chunk.type, 'usage')
+  const usage = (await call('usage', { timeZone: 'UTC' })).value
+  assert.deepEqual(usage.rows.map(row => [usage.owners[row[1]].name, usage.kinds[row[3]]]), [['Writer', 'memory']])
 })
 
 test('a memory panel question names the Bot chat', async (t) => {
