@@ -220,6 +220,67 @@ export function install(rt) {
   const PAUSE_NOTE = 'DS Bot paused your turn for a context check. Go on with it now from where you stopped.'
   const lastKevDecisions = new Map()
 
+  // The group's own Session only relays, so its size says nothing; the shared transcript
+  // since the last part is what grows. Past `config.roomMoveTokens` the steward decides
+  // whether the room is at a stopping point; half as much again forces the move.
+  const ROOM_MOVE_TOKENS = 60_000
+  const ROOM_RECHECK_TOKENS = 10_000
+  const roomStewardChecks = new Map()
+  const roomRowName = row => row?.who ?? row?.name ?? (row?.kind === 'user' ? 'User' : 'unknown')
+  async function roomTranscript(room) {
+    const previous = room.parts?.at(-1)
+    const since = Number(previous?.endedAt ?? 0)
+    const afterSeq = Number.isInteger(previous?.sizeGroupSeq) ? previous.sizeGroupSeq
+      : Number.isInteger(previous?.groupSeq) ? previous.groupSeq : undefined
+    if (typeof rt.groupLinesAfter !== 'function') return { rows: [], tokens: 0, since }
+    const rows = []
+    let tokens = 0
+    for (const row of await rt.groupLinesAfter(room.id, afterSeq ?? 0)) {
+      if (typeof row?.text !== 'string' || row.text === '') continue
+      if (afterSeq === undefined && Number(row.time ?? row.at ?? 0) <= since) continue
+      rows.push(row)
+      tokens += estimateTokens(row.text)
+    }
+    return { rows, tokens, since }
+  }
+  function roomMoveLines() {
+    const check = Number(rt.config?.roomMoveTokens ?? ROOM_MOVE_TOKENS)
+    if (!(check > 0)) return undefined
+    return { check, hard: Math.ceil(check * 1.5) }
+  }
+  async function roomMoveDecision(room, sessionId, agent) {
+    if (room === undefined || typeof rt.groupLinesAfter !== 'function' || isRoomBusy(room, { excludeSessionId: sessionId })) return undefined
+    const lines = roomMoveLines()
+    if (lines === undefined) return undefined
+    const { rows, tokens, since } = await roomTranscript(room)
+    if (isRoomBusy(room, { excludeSessionId: sessionId })) return undefined
+    if (tokens < lines.check) return undefined
+    if (tokens >= lines.hard) return { action: 'switch', hard: true, tokens }
+    let checked = roomStewardChecks.get(room.id)
+    if (checked !== undefined && checked.since !== since) {
+      roomStewardChecks.delete(room.id)
+      checked = undefined
+    }
+    if (checked !== undefined && tokens < checked.tokens + ROOM_RECHECK_TOKENS) return undefined
+    roomStewardChecks.set(room.id, { since, tokens })
+    const transcript = rows.slice(-STEWARD_LINES).reverse().map((row) => {
+      const speaker = roomRowName(row)
+      const user = row.kind === 'user' || speaker === 'User' || speaker === 'user'
+      return { who: user ? 'user' : 'bot', text: user ? row.text : `${speaker}: ${row.text}` }
+    })
+    try {
+      const action = await askSteward(agent, { midTurn: false, lines: transcript, group: true, roomDecision: true, checkpoints: room.parts?.length ?? 0 })
+      if (isRoomBusy(room, { excludeSessionId: sessionId })) {
+        roomStewardChecks.delete(room.id)
+        return undefined
+      }
+      return action === 'switch' ? { action, hard: false, tokens } : undefined
+    } catch (error) {
+      rt.warn('ds-bot: the room size steward failed for %s; it is asked again as the transcript grows: %s', room.name, error)
+      return undefined
+    }
+  }
+
   // A group part may rotate only while the group itself is quiet: no open group task,
   // round, waiting handoff/card, live member turn, or member question/view is left
   // behind by archiving the session that still owns it.
@@ -1531,7 +1592,7 @@ export function install(rt) {
 
   // The steward's call: the latest messages of this part, and nothing of the Bot's
   // own prefix, so it stays small. Undefined when its answer names no action.
-  async function askSteward(agent, { midTurn, lines: givenLines, group: givenGroup, checkpoints: givenCheckpoints }) {
+  async function askSteward(agent, { midTurn, lines: givenLines, group: givenGroup, checkpoints: givenCheckpoints, roomDecision = false }) {
     const session = agent.session
     const local = localPart(session)
     const own = session.requestHeader()?.config
@@ -1553,7 +1614,9 @@ export function install(rt) {
     // A CLI's own compactions are this part's checkpoints.
     const checkpoints = givenCheckpoints ?? (local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(session.deriveMessages()))
     const kevUrl = rt.config?.kevUrl ?? process.env.DSBOT_KEV_URL ?? (process.env.NODE_TEST_CONTEXT ? undefined : DEFAULT_KEV_URL)
-    const kevResult = typeof rt.kevSteward === 'function'
+    // A room compaction decision never goes to Kev/SystemOne, Jec or a local CLI:
+    // the configured steward model (e.g. openai-metered) is the only decider.
+    const kevResult = roomDecision ? undefined : typeof rt.kevSteward === 'function'
       ? await rt.kevSteward({ lines, midTurn: effectiveMidTurn, checkpoints, group, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) }).catch(() => undefined)
       : await askKevSteward({
           lines,
@@ -1569,7 +1632,7 @@ export function install(rt) {
     if (kevResult?.action === 'switch' || kevResult?.action === 'compact') return kevResult.action
     const request = stewardRequest({ lines, midTurn: effectiveMidTurn, checkpoints, group })
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
-    if (local) return parseDecision(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) }))
+    if (local && !roomDecision) return parseDecision(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) }))
     // `stewardModel` (a ref such as openai-metered/gpt-6.2-sol) makes the fallback
     // decision on that model through DS Bot's provider setup; the Session's own route
     // stays the default.
