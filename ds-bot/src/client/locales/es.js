@@ -2984,7 +2984,23 @@ export const ES = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} trabajando · {waiting} en espera · {quota} cuota",
   "Incognito": "Incógnito",
   "On": "Activado",
-  "Silent": "Silencioso",}
+  "Silent": "Silencioso",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "Un mensaje de Bot puede ignorarse cuando este ajuste no permite a su remitente, cuando no nombra a este Bot, cuando es solo un agradecimiento o una actualización de estado, cuando devolvería trabajo a un Bot del que vino, o cuando el mismo arreglo ya se intentó dos veces. Tus propios mensajes nunca se ignoran.",
+  "Allowed Bots": "Bots permitidos",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "Cualquier Bot puede iniciar trabajo aquí, también el que usa herramientas. Los Bots pueden mantenerse ocupados entre sí; elígelo solo para Bots de confianza.",
+  "Apply responsibility": "Aplicar responsabilidades",
+  "Coordinator is suggested for Main Bots and group admins.": "Se recomienda Coordinador para bots principales y administradores de grupo.",
+  "In a group": "En un grupo",
+  "Not chosen yet: Bot messages work as they did before this setting.": "Aún sin elegir: los mensajes de Bots funcionan como antes de este ajuste.",
+  "Permitted automatic task categories": "Categorías de tareas automáticas permitidas",
+  "Pick at least one Bot, or no Bot message gets through.": "Elige al menos un Bot, o ningún mensaje de Bot pasará.",
+  "Responding to Bots": "Responder a Bots",
+  "Responsibility preset": "Perfil de responsabilidades",
+  "Role & Communication": "Rol y comunicación",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "La tarjeta del grupo usa las mismas reglas. Si este Bot y el grupo no coinciden, prevalece la regla más estricta. Desactivado sigue bloqueando a todos los Bots.",
+  "When @mentioned": "Cuando se le @menciona",
+  "When not @mentioned": "Cuando no se le @menciona",
+}
 
 export const HOST_ERRORS_ES = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Estos ajustes de apariencia solo se pueden cambiar en este ordenador: $1"],

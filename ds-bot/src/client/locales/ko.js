@@ -2984,7 +2984,23 @@ export const KO = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} 작업 중 · {waiting} 대기 중 · {quota} 할당량 제한",
   "Incognito": "시크릿",
   "On": "켜기",
-  "Silent": "무음",}
+  "Silent": "무음",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "다음 경우 Bot 메시지는 무시될 수 있습니다: 이 설정이 발신자를 허용하지 않을 때, 이 Bot을 지정하지 않았을 때, 감사나 상태 알림뿐일 때, 보낸 Bot에게 작업을 되돌려 보내게 될 때, 같은 수정을 이미 두 번 시도했을 때. 직접 보낸 메시지는 무시되지 않습니다.",
+  "Allowed Bots": "허용된 Bot",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "어떤 Bot이든 여기서 작업을 시작할 수 있으며 도구를 쓰는 작업도 포함됩니다. Bot끼리 서로를 계속 바쁘게 만들 수 있으니 신뢰하는 Bot에만 선택하세요.",
+  "Apply responsibility": "담당 업무 적용",
+  "Coordinator is suggested for Main Bots and group admins.": "메인 Bot과 그룹 관리자에게는 조정자를 권장합니다.",
+  "In a group": "그룹에서",
+  "Not chosen yet: Bot messages work as they did before this setting.": "아직 선택 안 함: Bot 메시지는 이 설정이 생기기 전처럼 동작합니다.",
+  "Permitted automatic task categories": "자동으로 받을 수 있는 작업 유형",
+  "Pick at least one Bot, or no Bot message gets through.": "Bot을 하나 이상 고르세요. 그렇지 않으면 Bot 메시지가 전달되지 않습니다.",
+  "Responding to Bots": "Bot에 응답",
+  "Responsibility preset": "담당 업무 프리셋",
+  "Role & Communication": "역할 및 소통",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "그룹 카드도 같은 규칙을 씁니다. 이 Bot과 그룹 설정이 다르면 더 엄격한 규칙이 적용됩니다. 끔은 여전히 모든 Bot을 차단합니다.",
+  "When @mentioned": "@로 호출될 때",
+  "When not @mentioned": "@로 호출되지 않을 때",
+}
 
 export const HOST_ERRORS_KO = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],

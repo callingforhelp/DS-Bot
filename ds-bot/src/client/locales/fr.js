@@ -2949,7 +2949,23 @@ export const FR = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} actifs · {waiting} en attente · {quota} quota",
   "Incognito": "Navigation privée",
   "On": "Activé",
-  "Silent": "Silencieux",}
+  "Silent": "Silencieux",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "Un message de Bot peut être ignoré quand ce réglage n’autorise pas son expéditeur, quand il ne nomme pas ce Bot, quand ce n’est qu’un remerciement ou un point d’état, quand il renverrait du travail à un Bot dont il vient, ou quand le même correctif a déjà été tenté deux fois. Vos propres messages ne sont jamais ignorés.",
+  "Allowed Bots": "Bots autorisés",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "Tout Bot peut démarrer du travail ici, y compris avec des outils. Les Bots peuvent alors s’occuper mutuellement ; ne choisissez ceci que pour des Bots de confiance.",
+  "Apply responsibility": "Appliquer les responsabilités",
+  "Coordinator is suggested for Main Bots and group admins.": "Le rôle de coordinateur est conseillé aux bots principaux et aux admins de groupe.",
+  "In a group": "Dans un groupe",
+  "Not chosen yet: Bot messages work as they did before this setting.": "Pas encore choisi : les messages de Bots fonctionnent comme avant ce réglage.",
+  "Permitted automatic task categories": "Catégories de tâches automatiques autorisées",
+  "Pick at least one Bot, or no Bot message gets through.": "Choisissez au moins un Bot, sinon aucun message de Bot ne passe.",
+  "Responding to Bots": "Répondre aux Bots",
+  "Responsibility preset": "Profil de responsabilités",
+  "Role & Communication": "Rôle et communication",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "La carte du groupe suit les mêmes règles. Quand ce Bot et le groupe divergent, la règle la plus stricte l'emporte. Désactivé bloque toujours tous les Bots.",
+  "When @mentioned": "Quand il est @mentionné",
+  "When not @mentioned": "Quand il n'est pas @mentionné",
+}
 
 export const HOST_ERRORS_FR = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Ces réglages d’apparence ne peuvent être modifiés que sur cet ordinateur : $1"],

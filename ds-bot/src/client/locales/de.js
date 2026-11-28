@@ -2984,7 +2984,23 @@ export const DE = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} aktiv · {waiting} wartend · {quota} Kontingent",
   "Incognito": "Inkognito",
   "On": "Ein",
-  "Silent": "Still",}
+  "Silent": "Still",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "Eine Bot-Nachricht kann ignoriert werden, wenn diese Einstellung den Absender nicht erlaubt, sie diesen Bot nicht nennt, sie nur Dank oder ein Statusupdate ist, sie Arbeit an einen Bot zurückschicken würde, von dem sie kam, oder dieselbe Korrektur schon zweimal versucht wurde. Deine eigenen Nachrichten werden nie ignoriert.",
+  "Allowed Bots": "Erlaubte Bots",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "Jeder Bot kann hier Arbeit starten, auch solche mit Werkzeugen. Bots können sich dann gegenseitig beschäftigen; wähle dies nur für Bots, denen du vertraust.",
+  "Apply responsibility": "Aufgaben anwenden",
+  "Coordinator is suggested for Main Bots and group admins.": "Für Hauptbots und Gruppenadmins wird „Koordination“ empfohlen.",
+  "In a group": "In einer Gruppe",
+  "Not chosen yet: Bot messages work as they did before this setting.": "Noch nicht gewählt: Bot-Nachrichten verhalten sich wie vor dieser Einstellung.",
+  "Permitted automatic task categories": "Erlaubte Kategorien für automatische Aufgaben",
+  "Pick at least one Bot, or no Bot message gets through.": "Wähle mindestens einen Bot, sonst kommt keine Bot-Nachricht durch.",
+  "Responding to Bots": "Auf Bots antworten",
+  "Responsibility preset": "Aufgabenvorlage",
+  "Role & Communication": "Rolle und Kommunikation",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "Die Gruppenkarte nutzt dieselben Regeln. Wo dieser Bot und die Gruppe sich unterscheiden, gilt die strengere Regel. Aus blockiert weiterhin jeden Bot.",
+  "When @mentioned": "Wenn @erwähnt",
+  "When not @mentioned": "Wenn nicht @erwähnt",
+}
 
 export const HOST_ERRORS_DE = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Diese Darstellungseinstellungen können nur auf diesem Computer geändert werden: $1"],

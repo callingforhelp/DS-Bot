@@ -2949,7 +2949,23 @@ export const JA = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} 作業中 · {waiting} 待機中 · {quota} クォータ制限",
   "Incognito": "シークレット",
   "On": "オン",
-  "Silent": "サイレント",}
+  "Silent": "サイレント",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "次の場合、Bot のメッセージは無視されることがあります：この設定が送信者を許可していない、この Bot を指名していない、お礼や状況報告だけである、送信元の Bot に作業を送り返すことになる、同じ修正をすでに 2 回試した。あなた自身のメッセージは無視されません。",
+  "Allowed Bots": "許可する Bot",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "どの Bot もここで作業を始められ、ツールを使う作業も含まれます。Bot 同士が互いを忙しくさせることがあるため、信頼できる Bot にだけ選んでください。",
+  "Apply responsibility": "担当を適用",
+  "Coordinator is suggested for Main Bots and group admins.": "メイン Bot とグループ管理者には調整役がおすすめです。",
+  "In a group": "グループ内",
+  "Not chosen yet: Bot messages work as they did before this setting.": "未選択：Bot のメッセージは、この設定ができる前と同じ動作です。",
+  "Permitted automatic task categories": "自動で受け付けるタスクの分類",
+  "Pick at least one Bot, or no Bot message gets through.": "Bot を 1 つ以上選んでください。選ばないと Bot のメッセージは通りません。",
+  "Responding to Bots": "Bot への応答",
+  "Responsibility preset": "担当プリセット",
+  "Role & Communication": "役割とコミュニケーション",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "グループのカードも同じルールです。この Bot とグループの設定が食い違う場合は、より厳しい方が優先されます。オフはすべての Bot を引き続きブロックします。",
+  "When @mentioned": "@ で呼ばれたとき",
+  "When not @mentioned": "@ で呼ばれていないとき",
+}
 
 export const HOST_ERRORS_JA = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "これらの外観設定はこのコンピューターでのみ変更できます: $1"],

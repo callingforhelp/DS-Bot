@@ -35,6 +35,7 @@ import { createRoomReports } from './room-reports.js'
 import { failureLine } from './turns.js'
 import { parseBook } from './ledger.js'
 import { addressedMembers, roomNote, roomRequest, roomResult } from './room-message.js'
+import { BotResponseRefusal, reviewFixOf } from './bot-response-policy.js'
 
 const ROOM_LOG_MAX = 60
 const ROOM_FIRST_LOOK = 12
@@ -810,6 +811,58 @@ export function install(rt) {
     say(room, { who: 'DS Bot', kind: 'notice', reason: 'failed', names: [member.name], about: member.id, detail: failureLine(failure), code, ...(status ? { status } : {}), message })
   }
 
+  // A call the responsibility preset refused for its category. "@Name" has no way to
+  // state one, so the group is told what the member takes and how to hand it the work.
+  const noteCategoryRefusal = (room, member, peer, reason, category) => {
+    say(room, {
+      who: 'DS Bot', kind: 'notice', reason: 'category', names: [peer.name], about: peer.id,
+      from: member.name, refused: reason, ...(category === undefined ? {} : { category }),
+      accepts: peer.responsibility?.categories ?? [],
+    })
+  }
+
+  // The admission preview of a post's calls (bot-response-policy.js). The delivery of
+  // each turn re-checks the policy and counts the admission; this filter is what keeps
+  // a refused member out of the round at all, and tells the group when a responsibility
+  // preset refused a call for its category. A call straight back up the task's trail is
+  // its result, not new work.
+  const admissionInput = (room, round, post, text, everyone) => {
+    const senderSlot = post.botId === undefined ? undefined : round.slots.find(slot => slot.id === post.botId)
+    const parent = post.parent ?? senderSlot?.routing ?? senderSlot?.parent
+    const trail = Array.isArray(parent?.trail) ? parent.trail : []
+    return {
+      parent,
+      trail,
+      upstream: trail.length > 0 ? trail[trail.length - 1] : undefined,
+      category: post.category ?? senderSlot?.category ?? senderSlot?.routing?.category,
+      reviewFix: post.reviewFix === true || reviewFixOf(text),
+      finding: post.finding,
+      idle: isIdleRelayText(text ?? '', everyone, []),
+      named: (mentionsOf(post, everyone) ?? mentionsIn(text ?? '', everyone)).found,
+      text,
+    }
+  }
+  const admitCallees = (room, sender, callees, input, { kind = 'call' } = {}) => {
+    const allowed = []
+    for (const peer of callees) {
+      const returning = input.upstream !== undefined && peer.id === input.upstream
+      const decision = rt.botResponse.check({
+        sender: sender.id, recipient: peer, room, result: returning,
+        named: input.named.includes(peer), idle: input.idle,
+        chain: input.trail, text: input.text, kind, parent: input.parent,
+        reviewFix: input.reviewFix, category: input.category, finding: input.finding,
+      })
+      if (decision.allow) {
+        allowed.push(peer)
+        continue
+      }
+      if (decision.reason === 'task-category-required' || decision.reason === 'task-category-not-permitted') {
+        noteCategoryRefusal(room, sender, peer, decision.reason, input.category)
+      }
+    }
+    return allowed
+  }
+
   // A failed background helper appends a structured notice directly to the group's
   // ledger; the latest open group_relay anchor and room-chat read it on the revision
   // bump without synthesizing an empty turn or marking the member's own turn failed.
@@ -1119,6 +1172,7 @@ export function install(rt) {
     set.add(targetId)
   }
   rt.markExplicitRoomCall = rememberExplicitCall
+  rt.isIdleRelayText = isIdleRelayText
 
   // Queued explicit `delegate_work` relays enqueued via `agent.followup` when no round
   // was running, tracked from enqueue until the target round registers the child batch
@@ -1614,6 +1668,8 @@ export function install(rt) {
   // `heard` takes each such line once it is posted.
   async function roomTurn(room, member, sessionId, { text, images = [], files = [], meta }, note, signal, round, slot, said = [], heard = () => {}, onWork = () => {}, onTurn = () => {}) {
     const by = slot.by
+    const routing = slot.routing
+    const parent = slot.parent ?? slot.routing
     if (signal.aborted) return null
     const exchangeId = randomUUID()
     const explicitCalls = new Set()
@@ -1668,7 +1724,7 @@ export function install(rt) {
       signal.addEventListener('abort', onAbort, { once: true })
     })
     try {
-      await rt.deliver({ fromId: undefined, toId: member.id, sessionId, role: 'room', roomId: room.id, exchangeId, note, text, images, files, steer: busy, ...(by ? { askedBy: by } : {}), ...(slot.resultRef ? { resultRef: slot.resultRef } : {}), ...(slot.batchKey ? { batchKey: slot.batchKey } : {}), ...(slot.resumedUpstream ? { resumedUpstream: true } : {}) })
+      await rt.deliver({ fromId: undefined, toId: member.id, sessionId, role: 'room', roomId: room.id, exchangeId, note, text, images, files, steer: busy, ...(by ? { askedBy: by } : {}), ...(slot.resultRef ? { resultRef: slot.resultRef } : {}), ...(slot.batchKey ? { batchKey: slot.batchKey } : {}), ...(slot.resumedUpstream ? { resumedUpstream: true } : {}), ...(routing !== undefined ? { routing } : {}), ...(parent !== undefined ? { taskContext: parent } : {}), ...(slot.category !== undefined ? { category: slot.category } : {}) })
       // The prompt reached the member: its read position and group header snapshot move on.
       // Persisted together at round end (`await rt.save()`), avoiding a mid-round fsync per member.
       room.seen[member.id] = seenAt
@@ -1679,6 +1735,12 @@ export function install(rt) {
       // Still at earlier work: the call steers it at its next step; the round goes on.
       else if (busy) rt.roomWaiters.get(exchangeId)?.resolve({ working: true })
     } catch (error) {
+      if (error instanceof BotResponseRefusal) {
+        // The policy refused this call between the round's preview and the delivery:
+        // the member never starts, and the round treats it as passed without a failure.
+        rt.roomWaiters.get(exchangeId)?.resolve({ suppressed: true })
+        return await done
+      }
       rt.warn('ds-bot: group delivery to %s failed: %s', member.name, error)
       // A delivery that failed is not a pass: the round shows it. Nothing here can
       // repair a lost Session, so the member's next turn in the group starts a new one.
@@ -1754,7 +1816,7 @@ export function install(rt) {
     return existing === undefined || !existing.pending.includes(slot.id)
   }
 
-  function callIn(round, callees, note, by, { ordered = false, resultOnly = false, returnRequested = false, parentBatchKey, resumeBatch } = {}) {
+  function callIn(round, callees, note, by, { ordered = false, resultOnly = false, returnRequested = false, parentBatchKey, resumeBatch, admitted, finding, reviewFix, category, parent } = {}) {
     if (callees.length === 0) return
     round.batches = (round.batches ?? 0) + 1
     const effectiveBy = resumeBatch !== undefined ? resumeBatch.by : by
@@ -1779,6 +1841,14 @@ export function install(rt) {
       if (moves && waiting !== -1) round.slots.splice(waiting, 1)
       slot.note = note
       slot.batch = round.batches
+      // The admission trail of this call: a delegate_work reservation rides with the
+      // member it named, and the category a responsibility preset needs travels to the
+      // delivery, which counts the admission when the turn starts.
+      slot.routing = admitted?.[peer.id]
+      slot.category = category
+      slot.finding = finding
+      slot.reviewFix = reviewFix
+      slot.parent = parent
       if (batchKey !== undefined) slot.batchKey = batchKey
       if (effectiveBy === undefined) delete slot.by
       else slot.by = effectiveBy
@@ -2749,8 +2819,14 @@ export function install(rt) {
         if (post.worked === true) clearIdleStreak(room)
         else if (!idlePost && !post.late && room.idlePaused === undefined && room.idleRelays !== undefined) delete room.idleRelays
       }
-      const speakers = opened.speakers
+      let speakers = opened.speakers
       const ordered = opened.ordered
+      // The response-policy preview: a member a Bot's post may not call is left out of
+      // the round, and a responsibility preset's category refusal is said in the group.
+      if (poster !== undefined && speakers.length > 0 && !event(post)) {
+        const input = admissionInput(room, round, post, post.text ?? '', room.members.map(rt.botOf).filter(Boolean))
+        speakers = admitCallees(room, poster, speakers, input, { kind: post.route?.kind === 'request' ? 'post' : 'call' })
+      }
       // A batch's last result wakes the Bot that asked, with the results of the whole batch.
       const wake = post.batch === undefined || post.askedBy === undefined ? undefined : wakeOf(post.batch)
       const wakeParentKey = effectiveParentKey ?? (post.batch === undefined ? undefined : batches()[post.batch]?.parentBatchKey)
@@ -2791,6 +2867,11 @@ export function install(rt) {
           if (moves && waiting !== -1) round.slots.splice(waiting, 1)
           slot.batch = round.batches
           if (memberNote !== undefined) slot.note = memberNote
+          slot.routing = post.admitted?.[member.id]
+          slot.category = post.category
+          slot.finding = post.finding
+          slot.reviewFix = post.reviewFix
+          slot.parent = post.parent ?? slot.routing
           if (upstream !== undefined) {
             slot.by = upstream.by
             slot.batchKey = upstream.key
@@ -3195,12 +3276,14 @@ export function install(rt) {
         return 'paused'
       }
     }
-    const by = speakers.filter(peer => named.includes(peer))
-    const rest = speakers.filter(peer => !named.includes(peer))
+    const input = admissionInput(room, round, extra, text, everyone)
+    const admittedSpeakers = admitCallees(room, sender, speakers, input, { kind: extra.route?.kind === 'request' ? 'post' : 'call' })
+    const by = admittedSpeakers.filter(peer => named.includes(peer))
+    const rest = admittedSpeakers.filter(peer => !named.includes(peer))
     const wake = extra.batch === undefined ? undefined : wakeOf(extra.batch)
     const wakeParentKey = extra.parentBatchKey ?? (extra.batch === undefined ? undefined : batches()[extra.batch]?.parentBatchKey)
     const note = extra.done ? `${sender.name} finished the work you asked for` : undefined
-    callIn(round, by, note ?? `${sender.name} mentioned you`, sender.id, { ordered, returnRequested: extra.route?.expectsResult, parentBatchKey: extra.parentBatchKey })
+    callIn(round, by, note ?? `${sender.name} mentioned you`, sender.id, { ordered, returnRequested: extra.route?.expectsResult, parentBatchKey: extra.parentBatchKey, admitted: extra.admitted, finding: extra.finding, reviewFix: extra.reviewFix === true ? true : undefined, category: input.category, parent: input.parent, text })
     const resultWake = extra.route?.kind === 'result' || wake !== undefined
     if (resultWake) {
       for (const peer of rest) {

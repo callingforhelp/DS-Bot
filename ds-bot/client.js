@@ -3078,7 +3078,22 @@ var JA = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} 作業中 · {waiting} 待機中 · {quota} クォータ制限",
   "Incognito": "シークレット",
   "On": "オン",
-  "Silent": "サイレント"
+  "Silent": "サイレント",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "次の場合、Bot のメッセージは無視されることがあります：この設定が送信者を許可していない、この Bot を指名していない、お礼や状況報告だけである、送信元の Bot に作業を送り返すことになる、同じ修正をすでに 2 回試した。あなた自身のメッセージは無視されません。",
+  "Allowed Bots": "許可する Bot",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "どの Bot もここで作業を始められ、ツールを使う作業も含まれます。Bot 同士が互いを忙しくさせることがあるため、信頼できる Bot にだけ選んでください。",
+  "Apply responsibility": "担当を適用",
+  "Coordinator is suggested for Main Bots and group admins.": "メイン Bot とグループ管理者には調整役がおすすめです。",
+  "In a group": "グループ内",
+  "Not chosen yet: Bot messages work as they did before this setting.": "未選択：Bot のメッセージは、この設定ができる前と同じ動作です。",
+  "Permitted automatic task categories": "自動で受け付けるタスクの分類",
+  "Pick at least one Bot, or no Bot message gets through.": "Bot を 1 つ以上選んでください。選ばないと Bot のメッセージは通りません。",
+  "Responding to Bots": "Bot への応答",
+  "Responsibility preset": "担当プリセット",
+  "Role & Communication": "役割とコミュニケーション",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "グループのカードも同じルールです。この Bot とグループの設定が食い違う場合は、より厳しい方が優先されます。オフはすべての Bot を引き続きブロックします。",
+  "When @mentioned": "@ で呼ばれたとき",
+  "When not @mentioned": "@ で呼ばれていないとき"
 };
 var HOST_ERRORS_JA = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "これらの外観設定はこのコンピューターでのみ変更できます: $1"],
@@ -6805,7 +6820,22 @@ var KO = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} 작업 중 · {waiting} 대기 중 · {quota} 할당량 제한",
   "Incognito": "시크릿",
   "On": "켜기",
-  "Silent": "무음"
+  "Silent": "무음",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "다음 경우 Bot 메시지는 무시될 수 있습니다: 이 설정이 발신자를 허용하지 않을 때, 이 Bot을 지정하지 않았을 때, 감사나 상태 알림뿐일 때, 보낸 Bot에게 작업을 되돌려 보내게 될 때, 같은 수정을 이미 두 번 시도했을 때. 직접 보낸 메시지는 무시되지 않습니다.",
+  "Allowed Bots": "허용된 Bot",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "어떤 Bot이든 여기서 작업을 시작할 수 있으며 도구를 쓰는 작업도 포함됩니다. Bot끼리 서로를 계속 바쁘게 만들 수 있으니 신뢰하는 Bot에만 선택하세요.",
+  "Apply responsibility": "담당 업무 적용",
+  "Coordinator is suggested for Main Bots and group admins.": "메인 Bot과 그룹 관리자에게는 조정자를 권장합니다.",
+  "In a group": "그룹에서",
+  "Not chosen yet: Bot messages work as they did before this setting.": "아직 선택 안 함: Bot 메시지는 이 설정이 생기기 전처럼 동작합니다.",
+  "Permitted automatic task categories": "자동으로 받을 수 있는 작업 유형",
+  "Pick at least one Bot, or no Bot message gets through.": "Bot을 하나 이상 고르세요. 그렇지 않으면 Bot 메시지가 전달되지 않습니다.",
+  "Responding to Bots": "Bot에 응답",
+  "Responsibility preset": "담당 업무 프리셋",
+  "Role & Communication": "역할 및 소통",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "그룹 카드도 같은 규칙을 씁니다. 이 Bot과 그룹 설정이 다르면 더 엄격한 규칙이 적용됩니다. 끔은 여전히 모든 Bot을 차단합니다.",
+  "When @mentioned": "@로 호출될 때",
+  "When not @mentioned": "@로 호출되지 않을 때"
 };
 var HOST_ERRORS_KO = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "이러한 모양 설정은 이 컴퓨터에서만 변경할 수 있습니다: $1"],
@@ -10533,7 +10563,22 @@ var ES = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} trabajando · {waiting} en espera · {quota} cuota",
   "Incognito": "Incógnito",
   "On": "Activado",
-  "Silent": "Silencioso"
+  "Silent": "Silencioso",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "Un mensaje de Bot puede ignorarse cuando este ajuste no permite a su remitente, cuando no nombra a este Bot, cuando es solo un agradecimiento o una actualización de estado, cuando devolvería trabajo a un Bot del que vino, o cuando el mismo arreglo ya se intentó dos veces. Tus propios mensajes nunca se ignoran.",
+  "Allowed Bots": "Bots permitidos",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "Cualquier Bot puede iniciar trabajo aquí, también el que usa herramientas. Los Bots pueden mantenerse ocupados entre sí; elígelo solo para Bots de confianza.",
+  "Apply responsibility": "Aplicar responsabilidades",
+  "Coordinator is suggested for Main Bots and group admins.": "Se recomienda Coordinador para bots principales y administradores de grupo.",
+  "In a group": "En un grupo",
+  "Not chosen yet: Bot messages work as they did before this setting.": "Aún sin elegir: los mensajes de Bots funcionan como antes de este ajuste.",
+  "Permitted automatic task categories": "Categorías de tareas automáticas permitidas",
+  "Pick at least one Bot, or no Bot message gets through.": "Elige al menos un Bot, o ningún mensaje de Bot pasará.",
+  "Responding to Bots": "Responder a Bots",
+  "Responsibility preset": "Perfil de responsabilidades",
+  "Role & Communication": "Rol y comunicación",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "La tarjeta del grupo usa las mismas reglas. Si este Bot y el grupo no coinciden, prevalece la regla más estricta. Desactivado sigue bloqueando a todos los Bots.",
+  "When @mentioned": "Cuando se le @menciona",
+  "When not @mentioned": "Cuando no se le @menciona"
 };
 var HOST_ERRORS_ES = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Estos ajustes de apariencia solo se pueden cambiar en este ordenador: $1"],
@@ -14217,7 +14262,22 @@ var FR = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} actifs · {waiting} en attente · {quota} quota",
   "Incognito": "Navigation privée",
   "On": "Activé",
-  "Silent": "Silencieux"
+  "Silent": "Silencieux",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "Un message de Bot peut être ignoré quand ce réglage n’autorise pas son expéditeur, quand il ne nomme pas ce Bot, quand ce n’est qu’un remerciement ou un point d’état, quand il renverrait du travail à un Bot dont il vient, ou quand le même correctif a déjà été tenté deux fois. Vos propres messages ne sont jamais ignorés.",
+  "Allowed Bots": "Bots autorisés",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "Tout Bot peut démarrer du travail ici, y compris avec des outils. Les Bots peuvent alors s’occuper mutuellement ; ne choisissez ceci que pour des Bots de confiance.",
+  "Apply responsibility": "Appliquer les responsabilités",
+  "Coordinator is suggested for Main Bots and group admins.": "Le rôle de coordinateur est conseillé aux bots principaux et aux admins de groupe.",
+  "In a group": "Dans un groupe",
+  "Not chosen yet: Bot messages work as they did before this setting.": "Pas encore choisi : les messages de Bots fonctionnent comme avant ce réglage.",
+  "Permitted automatic task categories": "Catégories de tâches automatiques autorisées",
+  "Pick at least one Bot, or no Bot message gets through.": "Choisissez au moins un Bot, sinon aucun message de Bot ne passe.",
+  "Responding to Bots": "Répondre aux Bots",
+  "Responsibility preset": "Profil de responsabilités",
+  "Role & Communication": "Rôle et communication",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "La carte du groupe suit les mêmes règles. Quand ce Bot et le groupe divergent, la règle la plus stricte l'emporte. Désactivé bloque toujours tous les Bots.",
+  "When @mentioned": "Quand il est @mentionné",
+  "When not @mentioned": "Quand il n'est pas @mentionné"
 };
 var HOST_ERRORS_FR = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Ces réglages d’apparence ne peuvent être modifiés que sur cet ordinateur : $1"],
@@ -17944,7 +18004,22 @@ var DE = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} aktiv · {waiting} wartend · {quota} Kontingent",
   "Incognito": "Inkognito",
   "On": "Ein",
-  "Silent": "Still"
+  "Silent": "Still",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "Eine Bot-Nachricht kann ignoriert werden, wenn diese Einstellung den Absender nicht erlaubt, sie diesen Bot nicht nennt, sie nur Dank oder ein Statusupdate ist, sie Arbeit an einen Bot zurückschicken würde, von dem sie kam, oder dieselbe Korrektur schon zweimal versucht wurde. Deine eigenen Nachrichten werden nie ignoriert.",
+  "Allowed Bots": "Erlaubte Bots",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "Jeder Bot kann hier Arbeit starten, auch solche mit Werkzeugen. Bots können sich dann gegenseitig beschäftigen; wähle dies nur für Bots, denen du vertraust.",
+  "Apply responsibility": "Aufgaben anwenden",
+  "Coordinator is suggested for Main Bots and group admins.": "Für Hauptbots und Gruppenadmins wird „Koordination“ empfohlen.",
+  "In a group": "In einer Gruppe",
+  "Not chosen yet: Bot messages work as they did before this setting.": "Noch nicht gewählt: Bot-Nachrichten verhalten sich wie vor dieser Einstellung.",
+  "Permitted automatic task categories": "Erlaubte Kategorien für automatische Aufgaben",
+  "Pick at least one Bot, or no Bot message gets through.": "Wähle mindestens einen Bot, sonst kommt keine Bot-Nachricht durch.",
+  "Responding to Bots": "Auf Bots antworten",
+  "Responsibility preset": "Aufgabenvorlage",
+  "Role & Communication": "Rolle und Kommunikation",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "Die Gruppenkarte nutzt dieselben Regeln. Wo dieser Bot und die Gruppe sich unterscheiden, gilt die strengere Regel. Aus blockiert weiterhin jeden Bot.",
+  "When @mentioned": "Wenn @erwähnt",
+  "When not @mentioned": "Wenn nicht @erwähnt"
 };
 var HOST_ERRORS_DE = [
   [/^These appearance fields can only be changed on this computer: (.+)$/, "Diese Darstellungseinstellungen können nur auf diesem Computer geändert werden: $1"],
@@ -21784,7 +21859,22 @@ var HOST_ZH = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} 工作中 · {waiting} 等待中 · {quota} 配额受限",
   "Incognito": "无痕",
   "On": "开启",
-  "Silent": "静默"
+  "Silent": "静默",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "出现这些情况时，Bot 的消息可能被忽略：这项设置不允许发送者；消息没有点名这个 Bot；内容只是感谢或状态更新；会把工作送回它的来源 Bot；或同一个修复已经试过两次。你自己的消息从不会被忽略。",
+  "Allowed Bots": "允许的 Bot",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "任何 Bot 都能在这里开始工作，包括使用工具的工作。Bot 之间可能互相占用对方；只对你信任的 Bot 选这一项。",
+  "Apply responsibility": "应用职责",
+  "Coordinator is suggested for Main Bots and group admins.": "建议主 Bot 和群管理员选择协调员。",
+  "In a group": "在群里",
+  "Not chosen yet: Bot messages work as they did before this setting.": "尚未选择：Bot 消息保持这项设置出现之前的行为。",
+  "Permitted automatic task categories": "允许自动接收的任务类别",
+  "Pick at least one Bot, or no Bot message gets through.": "至少选一个 Bot，否则没有 Bot 的消息能通过。",
+  "Responding to Bots": "回应其他 Bot",
+  "Responsibility preset": "职责预设",
+  "Role & Communication": "角色与沟通",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "群卡片使用同样的规则。这个 Bot 与群的设置不一致时，以更严格的为准。「关」仍会拦截所有 Bot。",
+  "When @mentioned": "被 @ 时",
+  "When not @mentioned": "未被 @ 时"
 };
 Object.assign(ZH, HOST_ZH);
 var ZH_TW = convertDict(ZH);
@@ -41373,6 +41463,66 @@ function MemoryDialog({ owner, actions, leaving = false }) {
   );
 }
 
+// src/shared/responsibilities.js
+var TASK_CATEGORIES = {
+  coordination: "Coordination",
+  coding: "Coding",
+  review: "Code review",
+  research: "Research",
+  general: "General"
+};
+var RESPONSIBILITY_PRESETS = {
+  coordinator: {
+    label: "Coordinator",
+    instructions: "Clarify the request, plan the work, delegate to the appropriate Bots, and report results and decisions to the user.",
+    categories: ["coordination", "research"]
+  },
+  coding: {
+    label: "Coding Agent",
+    instructions: "Implement the requested changes, run focused checks, and report the files changed and the verification results.",
+    categories: ["coding"]
+  },
+  reviewer: {
+    label: "Code Reviewer",
+    instructions: "Review changes for correctness and regressions. Report findings with severity, evidence, and stable IDs. Use the structured review-fix action only when a Bot has been asked to address a specific finding.",
+    categories: ["review"]
+  },
+  research_coding: {
+    label: "Research + Coding",
+    instructions: "Research the question using evidence, document sources and assumptions, and implement or verify code when requested.",
+    categories: ["research", "coding"]
+  },
+  custom: { label: "Custom" }
+};
+function cleanResponsibility(value) {
+  if (!Object.hasOwn(RESPONSIBILITY_PRESETS, value?.preset) || !Array.isArray(value.categories) || value.categories.some((category) => !Object.hasOwn(TASK_CATEGORIES, category))) {
+    throw new Error("Choose a valid responsibility preset and task categories");
+  }
+  return {
+    preset: value.preset,
+    categories: [...new Set(value.categories)],
+    ...value.custom !== void 0 ? {
+      custom: {
+        instructions: typeof value.custom?.instructions === "string" ? value.custom.instructions.trim() : "",
+        categories: Array.isArray(value.custom?.categories) ? [...new Set(value.custom.categories.filter((category) => Object.hasOwn(TASK_CATEGORIES, category)))] : []
+      }
+    } : {}
+  };
+}
+function responsibilityDraft(bot, current2, preset) {
+  const custom = current2.preset === "custom" ? { instructions: current2.instructions, categories: current2.categories } : current2.custom ?? bot.responsibility?.custom ?? { instructions: bot.instructions ?? "", categories: Object.keys(TASK_CATEGORIES) };
+  const template = RESPONSIBILITY_PRESETS[preset];
+  return { preset, custom, ...preset === "custom" ? custom : { instructions: template.instructions, categories: template.categories } };
+}
+function savedResponsibility(bot) {
+  return {
+    preset: bot.responsibility?.preset ?? "custom",
+    instructions: bot.instructions ?? "",
+    categories: bot.responsibility?.categories ?? Object.keys(TASK_CATEGORIES),
+    custom: bot.responsibility?.custom
+  };
+}
+
 // src/client/vscode-theme-import.js
 function walkJsonc(source, visit) {
   const n = source.length;
@@ -42659,6 +42809,178 @@ function executorLabel(entry) {
   const name = entry.name ?? entry.id;
   return provider && name ? `${provider} / ${name}` : entry.ref;
 }
+function ResponsibilityCard({ bot, coordinator, onSave }) {
+  const [draft, setDraft] = (0, import_react32.useState)(null);
+  const [saving, setSaving] = (0, import_react32.useState)(false);
+  const current2 = draft ?? savedResponsibility(bot);
+  const edit = (patch) => setDraft({ ...current2, ...patch });
+  const toggle = (category) => edit({ categories: current2.categories.includes(category) ? current2.categories.filter((item) => item !== category) : [...current2.categories, category] });
+  const apply2 = async () => {
+    const { preset, instructions, categories, custom } = current2;
+    setSaving(true);
+    try {
+      const saved = await onSave({ instructions, responsibility: {
+        preset,
+        categories,
+        custom: preset === "custom" ? { instructions, categories } : custom
+      } });
+      if (saved !== false) setDraft(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (0, import_react32.createElement)(
+    Card2,
+    { title: t("Role & Communication") },
+    (0, import_react32.createElement)(
+      Row,
+      { label: t("Responsibility preset"), hint: coordinator ? t("Coordinator is suggested for Main Bots and group admins.") : void 0 },
+      (0, import_react32.createElement)(
+        "select",
+        {
+          className: "bt-bs-input",
+          "aria-label": t("Responsibility preset"),
+          value: current2.preset,
+          disabled: saving,
+          onChange: (event) => setDraft(responsibilityDraft(bot, current2, event.target.value))
+        },
+        Object.entries(RESPONSIBILITY_PRESETS).map(([id, preset]) => (0, import_react32.createElement)("option", { key: id, value: id }, t(preset.label)))
+      )
+    ),
+    (0, import_react32.createElement)(
+      Row,
+      { label: t("Instructions"), stack: true },
+      (0, import_react32.createElement)("textarea", {
+        className: "bt-bs-input bt-bs-area",
+        "aria-label": t("Instructions"),
+        value: current2.instructions,
+        disabled: saving,
+        onChange: (event) => edit({ instructions: event.target.value })
+      })
+    ),
+    (0, import_react32.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row bt-bs-stack" },
+      (0, import_react32.createElement)("span", { className: "bt-bs-label" }, t("Permitted automatic task categories")),
+      (0, import_react32.createElement)(
+        "div",
+        { className: "bt-ng-picks", role: "group", "aria-label": t("Permitted automatic task categories") },
+        Object.entries(TASK_CATEGORIES).map(([id, label]) => (0, import_react32.createElement)("button", {
+          key: id,
+          type: "button",
+          role: "checkbox",
+          className: "bt-ng-chip",
+          "aria-checked": current2.categories.includes(id),
+          disabled: saving,
+          onClick: () => toggle(id)
+        }, t(label)))
+      )
+    ),
+    draft === null ? null : (0, import_react32.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row" },
+      (0, import_react32.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: () => setDraft(null) }, t("Cancel")),
+      (0, import_react32.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: apply2 }, t("Apply responsibility"))
+    )
+  );
+}
+var RESPONSE_MODES = [
+  ["off", "Off", "Messages from other Bots never start new work. Your own messages always do."],
+  ["selected", "Selected Bots", "The Bots you pick below are allowed to start new work. The group rules say when an @ is required."],
+  ["all", "All Bots", "Any Bot can start new work with a message. The loop limits still apply."]
+];
+var MENTION_CHOICES = [
+  ["allowed", "Only an allowed Bot"],
+  ["anyone", "Anyone in the group"]
+];
+var UNNAMED_CHOICES = [
+  ["ignore", "Ignore"],
+  ["selected", "Reply to a Selected Bot"],
+  ["allowed", "Reply to any allowed Bot"]
+];
+function BotResponseCard({ policy, candidates, onChange }) {
+  const mode = policy?.mode;
+  const allowed2 = policy?.allow ?? [];
+  const mention = policy?.mention ?? "allowed";
+  const unnamed = policy?.unnamed ?? "ignore";
+  const hint = mode === void 0 ? t("Not chosen yet: Bot messages work as they did before this setting.") : t(RESPONSE_MODES.find(([id]) => id === mode)?.[2] ?? "");
+  const kept = {
+    ...policy?.mention ? { mention: policy.mention } : {},
+    ...policy?.unnamed ? { unnamed: policy.unnamed } : {}
+  };
+  const base = () => ({ mode, ...mode === "selected" ? { allow: allowed2 } : {}, mention, unnamed });
+  const toggle = (id) => onChange({ mode: "selected", ...kept, allow: allowed2.includes(id) ? allowed2.filter((item) => item !== id) : [...allowed2, id] });
+  return (0, import_react32.createElement)(
+    Card2,
+    { title: t("Responding to Bots") },
+    (0, import_react32.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row bt-bs-stack" },
+      (0, import_react32.createElement)(Segmented, { label: t("Responding to Bots"), value: mode ?? "" }, RESPONSE_MODES.map(([id, label]) => (0, import_react32.createElement)("button", {
+        key: id,
+        type: "button",
+        "aria-pressed": mode === id,
+        onClick: () => {
+          if (mode !== id) onChange({ mode: id, ...kept, ...id === "selected" ? { allow: allowed2 } : {} });
+        }
+      }, t(label)))),
+      (0, import_react32.createElement)("span", { key: mode ?? "unset", className: "bt-set-hint bt-veil" }, hint)
+    ),
+    mode === "all" ? (0, import_react32.createElement)(
+      "div",
+      { className: "bt-set-row bt-br-warn", role: "note" },
+      (0, import_react32.createElement)("span", { className: "bt-set-hint" }, t("Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust."))
+    ) : null,
+    mode === "selected" ? (0, import_react32.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row bt-bs-stack" },
+      (0, import_react32.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react32.createElement)("span", { className: "bt-bs-label" }, t("Allowed Bots")),
+        allowed2.length === 0 ? (0, import_react32.createElement)("span", { className: "bt-set-hint" }, t("Pick at least one Bot, or no Bot message gets through.")) : null
+      ),
+      (0, import_react32.createElement)(
+        "div",
+        { className: "bt-ng-picks", role: "group", "aria-label": t("Allowed Bots") },
+        candidates.map((bot) => (0, import_react32.createElement)(
+          "button",
+          { key: bot.id, type: "button", role: "checkbox", className: "bt-ng-chip", "aria-checked": allowed2.includes(bot.id), onClick: () => toggle(bot.id) },
+          (0, import_react32.createElement)(BotMark, { bot, size: 22 }),
+          (0, import_react32.createElement)("span", { className: "bt-ng-name" }, bot.name)
+        ))
+      )
+    ) : null,
+    mode === "off" || mode === void 0 ? null : (0, import_react32.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row bt-bs-stack" },
+      (0, import_react32.createElement)("span", { className: "bt-bs-label" }, t("In a group")),
+      (0, import_react32.createElement)(Segmented, { label: t("When @mentioned"), value: mention }, MENTION_CHOICES.map(([id, label]) => (0, import_react32.createElement)("button", {
+        key: id,
+        type: "button",
+        "aria-pressed": mention === id,
+        onClick: () => {
+          if (mention !== id) onChange({ ...base(), mention: id });
+        }
+      }, t(label)))),
+      (0, import_react32.createElement)(Segmented, { label: t("When not @mentioned"), value: unnamed }, UNNAMED_CHOICES.map(([id, label]) => (0, import_react32.createElement)("button", {
+        key: id,
+        type: "button",
+        "aria-pressed": unnamed === id,
+        onClick: () => {
+          if (unnamed !== id) onChange({ ...base(), unnamed: id });
+        }
+      }, t(label)))),
+      (0, import_react32.createElement)("span", { className: "bt-set-hint" }, t("The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot."))
+    ),
+    mode === void 0 ? null : (0, import_react32.createElement)(
+      "div",
+      { className: "bt-set-row bt-br-foot" },
+      (0, import_react32.createElement)("span", { className: "bt-set-hint" }, t("A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.")),
+      (0, import_react32.createElement)("button", { type: "button", className: "bt-mini", onClick: () => onChange(null) }, t("Reset"))
+    )
+  );
+}
 function modelHint(bot, roster) {
   const shown = modelOf(bot, roster);
   if (shown === void 0) return t("Pick the model this Bot runs on.");
@@ -42951,15 +43273,8 @@ function BotSettingsForm({ bot, roster, actions, run: run2 }) {
         onChange: (value) => save({ private: value })
       })
     ),
-    (0, import_react32.createElement)(
-      Card2,
-      { title: t("Instructions") },
-      (0, import_react32.createElement)(
-        Row,
-        { label: t("What this Bot does"), hint: t("Its job on the team. Part of the Bot's system prompt."), stack: true },
-        (0, import_react32.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, placeholder: t("What this Bot is responsible for…"), onSave: (instructions) => save({ instructions }) })
-      )
-    ),
+    (0, import_react32.createElement)(ResponsibilityCard, { key: bot.id, bot, coordinator: isMainBot || (roster.rooms ?? []).some((room2) => room2.admin === bot.id), onSave: save }),
+    (0, import_react32.createElement)(BotResponseCard, { policy: bot.botResponse, candidates: (roster.bots ?? []).filter((other) => other.id !== bot.id), onChange: (botResponse) => save({ botResponse }) }),
     (0, import_react32.createElement)(BotCapabilitiesCard, { bot, roster, actions, run: run2, Card: Card2 }),
     (0, import_react32.createElement)(BotComputerCard, { bot, roster, actions, run: run2, Card: Card2, Row }),
     roster.memory === false ? null : (0, import_react32.createElement)(MemoryCard, { bot, actions }),
@@ -51591,6 +51906,7 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
         (0, import_react49.createElement)("span", { key: mode, className: "bt-set-hint bt-veil" }, `${t(modeHint)} ${t("@mentions always pick who answers.")}`)
       )
     ),
+    (0, import_react49.createElement)(BotResponseCard, { policy: room2.botResponse, candidates: roster.bots ?? [], onChange: (botResponse) => update({ botResponse }) }),
     (0, import_react49.createElement)(
       Card2,
       { title: t("Working folder") },

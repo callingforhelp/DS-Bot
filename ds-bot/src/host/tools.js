@@ -12,6 +12,8 @@ import { roomRequest, roomNote, waitsOnMember } from './room-message.js'
 import { unquote } from './text.js'
 import { ownChatSessions, returnAddress, threadCurrentOfPart } from './threads.js'
 import { mentionSpans } from '../shared/mentions.js'
+import { TASK_CATEGORIES } from '../shared/responsibilities.js'
+import { BotResponseRefusal, findingOf, reviewFixOf } from './bot-response-policy.js'
 import { plainToolSchema } from './tool-schema.js'
 import { viewCardText } from './parts.js'
 import { checkShownView, showViewDescription, showViewParameters } from 'deep-view/core'
@@ -212,7 +214,7 @@ export function install(rt) {
     return `Not sent: ${target.name} is not in "${room.name}", and work for this group stays in it. Ask the user to add ${target.name} to the group${add}.`
   }
 
-  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey } = {}) => {
+  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, routing, category, finding, reviewFix } = {}) => {
     if (waitsOnMember(state.roomBatches, room.id, sender.id, target.id)) refuse(`Not sent: ${target.name} is already waiting for your result. Write the result or blocking question in your reply.`)
     const call = `@${target.name}`
     const everyone = room.members.map(rt.botOf).filter(Boolean)
@@ -224,6 +226,10 @@ export function install(rt) {
       ...(callerExchangeId ? { callerExchangeId } : {}),
       ...(callerId ? { callerId } : {}),
       ...(parentBatchKey ? { parentBatchKey } : {}),
+      ...(routing !== undefined ? { admitted: { [target.id]: routing } } : {}),
+      ...(category !== undefined ? { category } : {}),
+      ...(finding !== undefined ? { finding } : {}),
+      ...(reviewFix === true ? { reviewFix: true } : {}),
       route: { ...roomRequest([target.id]), expectsResult: true, ...(follows ? { follows } : {}) },
     })
     if (posted?.paused === true) {
@@ -238,6 +244,47 @@ export function install(rt) {
   // The refused messages each Session's current turn kept for its work.
   const keptUp = new Map()
   const turnOf = exec => rt.live.get(exec.agent?.id)?.turn
+
+  // The structured review-fix and category fields of delegate_work and post_to_group.
+  // A responsibility preset names the work its Bot takes; the sender states the category,
+  // and a review fix carries the finding's stable identity so repeat attempts are bounded.
+  const findingParameters = {
+    task_category: { type: 'string', enum: Object.keys(TASK_CATEGORIES), description: 'Category of work requested. Required when the recipient has a responsibility preset; use one of the categories it accepts. Review fixes use coding.' },
+    action: { type: 'string', enum: ['task', 'review_fix'], description: 'Use review_fix for an automatic request to fix a review finding. The three finding fields are required for that action.' },
+    finding_pr: { type: 'string', description: 'The pull request the finding is about. Use its stable repository-qualified identifier.' },
+    finding_commit: { type: 'string', description: 'The commit SHA the finding was made on.' },
+    finding_id: { type: 'string', description: 'The stable ID assigned to the finding in the review.' },
+  }
+
+  const reviewRequest = (args, text) => {
+    const finding = findingOf({ pr: args.finding_pr, commit: args.finding_commit, id: args.finding_id })
+    const partial = [args.finding_pr, args.finding_commit, args.finding_id].some(value => value !== undefined)
+    const reviewFix = partial || reviewFixOf(text, args.action, finding)
+    return { finding, reviewFix, category: reviewFix ? 'coding' : args.task_category }
+  }
+
+  // The admission options of one delegation: the task it continues is the caller turn's
+  // own context, and a call straight back up its trail is that task's result, not new work.
+  const responseRequest = (exec, sender, target, room, args, text) => {
+    const taskContext = rt.live.get(exec.agent?.id)?.taskContext
+    const trail = Array.isArray(taskContext?.trail) ? taskContext.trail : []
+    const deliverTo = args.deliver_to === 'user' || args.reply_to === 'user' ? 'user' : 'me'
+    return {
+      sender: sender.id, recipient: target, room, text, parent: taskContext,
+      result: room !== undefined && deliverTo !== 'user' && args.when !== 'queue' && trail.length > 0 && trail[trail.length - 1] === target.id,
+      ...reviewRequest(args, text),
+      event: typeof args.request_id === 'string' && args.request_id.trim() ? `request:${args.request_id.trim()}` : undefined,
+      idle: rt.isIdleRelayText?.(text, [sender, target], []) === true,
+      ...(room ? { roomMember: true, chain: trail } : {}),
+      kind: 'request',
+    }
+  }
+
+  const reserveResponse = async (options) => {
+    const decision = await rt.botResponse.reserve(options)
+    if (!decision.allow) throw new BotResponseRefusal(decision.reason, options.recipient, rt.botOf(options.sender), options.room, { reviewFix: options.reviewFix === true })
+    return decision.routing
+  }
 
   // The refusal of a message to a Bot that waits for the caller's work. The model has
   // written the message by now, so when it can stand as the answer to the turn's own
@@ -295,7 +342,8 @@ export function install(rt) {
 
   // Each admission is a distinct assignment even when the target already has unread work;
   // only an explicit request_id retry or resumption reuses an existing assignment.
-  async function dispatchDelegation({ sender, target, text, files = [], length, fromPart, parentWork, imOrigin, follows, toUser = false, when = 'now', request, existingWork, callerWorked = false }) {
+  async function dispatchDelegation({ sender, target, text, files = [], length, fromPart, parentWork, imOrigin, follows, toUser = false, when = 'now', request, existingWork, callerWorked = false, routing }) {
+    routing ??= existingWork?.work?.routing
     const chat = rt.chatOf(target.id)
     const agent = await rt.resolveAgent(chat)
     const status = rt.statusOf(target.id)
@@ -329,6 +377,7 @@ export function install(rt) {
             files: long.files,
             length: long.length,
             exchangeId,
+            ...(routing !== undefined ? { routing } : {}),
             ...(existingWork !== undefined ? { reuseWork: true } : {}),
           })
         } catch (error) {
@@ -355,7 +404,7 @@ export function install(rt) {
         delete existingWork.work.paused
         void rt.save().catch(() => {})
       } else if (!toUser) {
-        const opened = rt.openWork(exchangeId, { from: sender.id, to: target.id, parent: parentWork, ...(fromPart ? { fromPart } : {}), ...(imOrigin ? { imOrigin } : {}), goal: text })
+        const opened = rt.openWork(exchangeId, { from: sender.id, to: target.id, parent: parentWork, ...(fromPart ? { fromPart } : {}), ...(imOrigin ? { imOrigin } : {}), goal: text, ...(routing !== undefined ? { routing } : {}) })
         workRef = opened?.ref
       }
       try {
@@ -371,6 +420,7 @@ export function install(rt) {
           steer: !working && when !== 'queue' && !toUser,
           exchangeId,
           ...(workRef ? { workRef } : {}),
+          ...(routing !== undefined ? { routing } : {}),
           ...(toUser ? { audience: 'user' } : {}),
         })
       } catch (error) {
@@ -590,6 +640,7 @@ export function install(rt) {
         enum: ['now', 'queue'],
         description: '"now" (default): a busy Bot handles this in a background task or reads it at its next step. "queue": waits until its current work finishes. With deliver_to "user" the request always queues.',
       },
+      ...findingParameters,
       request_id: {
         type: 'string',
         description: `Your own name for this request, up to ${NAME_MAX} characters, so a repeat with the same goal is not sent twice. A request_id names one request: with other content it is refused.`,
@@ -628,6 +679,11 @@ export function install(rt) {
           deliver_to: deliverTo,
           when,
           ...(followUp ? { followUp } : {}),
+          ...(args.action === undefined ? {} : { action: args.action }),
+          ...(args.task_category === undefined ? {} : { task_category: args.task_category }),
+          ...(args.finding_pr === undefined ? {} : { finding_pr: args.finding_pr }),
+          ...(args.finding_commit === undefined ? {} : { finding_commit: args.finding_commit }),
+          ...(args.finding_id === undefined ? {} : { finding_id: args.finding_id }),
         },
       })
       const answer = (outcome) => {
@@ -664,11 +720,17 @@ export function install(rt) {
         const callerWorked = (rt.live.get(exec.agent?.id)?.workToolCount ?? 0) > 0
         const parentBatchKey = rt.activeRoomBatchKey?.(exec.agent?.id, trigger)
         const send = async () => {
+          const options = responseRequest(exec, sender, target, room, args, text.trim())
+          const routing = await reserveResponse(options)
           const receipt = await callInGroup(room, sender, target, text.trim(), followUp, {
             worked: callerWorked,
             callerExchangeId: trigger?.exchangeId,
             callerId: trigger?.askedBy,
             ...(parentBatchKey ? { parentBatchKey } : {}),
+            routing,
+            ...(options.category !== undefined ? { category: options.category } : {}),
+            ...(options.finding !== undefined ? { finding: options.finding } : {}),
+            ...(options.reviewFix === true ? { reviewFix: true } : {}),
           })
           rt.markExplicitRoomCall?.(trigger?.exchangeId, target.id)
           return receipt
@@ -686,6 +748,8 @@ export function install(rt) {
         const imOrigin = !toUser && work === undefined ? callerImOrigin(exec) : undefined
         const fromPart = callerPart(exec).fromPart
         const callerWorked = (rt.live.get(exec.agent?.id)?.workToolCount ?? 0) > 0
+        const options = responseRequest(exec, sender, target, undefined, args, text.trim())
+        const routing = await reserveResponse(options)
         const loop = rt.checkPairLoop?.(sender.id, target.id, { callerWorked, text, followUp: !!followUp }) ?? { ok: true }
         if (loop.blocked === 'already_paused') {
           if (request !== undefined) request.unsent = true
@@ -702,6 +766,7 @@ export function install(rt) {
             ...(fromPart ? { fromPart } : {}),
             ...(imOrigin ? { imOrigin } : {}),
             goal: text,
+            routing,
             state: 'paused',
             paused: {
               reason: loop.pause,
@@ -722,7 +787,7 @@ export function install(rt) {
           }
           return `Paused work${ref} before waking ${target.name}: the same assignment returned the same result ${loop.bounces} times. The user can click Continue on the pause card if that repetition is intentional.`
         }
-        return dispatchDelegation({ sender, target, text, fromPart, parentWork: work, imOrigin, follows: followUp || undefined, toUser, when, request, callerWorked })
+        return dispatchDelegation({ sender, target, text, fromPart, parentWork: work, imOrigin, follows: followUp || undefined, toUser, when, request, callerWorked, routing })
       }
       return request === undefined ? await send() : answer(await rt.admitRequest(request, send))
     },
@@ -1087,7 +1152,7 @@ export function install(rt) {
         const served = new Set((await rt.catalog()).filter(entry => entry.needsKey !== true && rt.isLocalAgentRef?.(entry.ref) !== true).map(entry => entry.ref))
         const fallback = [state.prefs.defaultBotModel, creator?.model].find(ref => ref && served.has(ref))
         const model = args.model || fallback
-        const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model, executorModel: args.executor_model, workDir, effort: args.effort, section: args.section, createdBy: creator?.id })
+        const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model, executorModel: args.executor_model, workDir, effort: args.effort, section: args.section, createdBy: creator?.id, taskContext: rt.live.get(exec.agent?.id)?.taskContext })
         return `Created ${bot.name}${workDir ? `, working in ${workDir}` : ''}. It is greeting the user now.`
       } catch (error) {
         return `Could not create the Bot: ${error.message}`
@@ -1497,6 +1562,7 @@ export function install(rt) {
       message: { type: 'string', required: true, description: 'What to say; write "@Name" to choose who answers, and a name without "@" to only mention a member' },
       intent: { type: 'string', enum: ['notice', 'request'], description: 'A notice is visible but never calls members, even if the body contains @names. A request invites answers. Without named members, explicitly use request to open a discussion.' },
       report_back: { type: 'boolean', description: 'Send the group\'s final replies back to you as a new message once its work finishes (default true when your post calls members; set false for a one-way notice)' },
+      ...findingParameters,
     },
     output,
     async execute(args, exec) {
@@ -1545,10 +1611,11 @@ export function install(rt) {
       if (sub !== undefined) rt.openWork(sub, { from: self, room: room.id, ...(work !== undefined ? { parent: work } : {}), ...callerPart(exec), ...(imOrigin ? { imOrigin } : {}) })
       const missingFiles = folder === undefined ? [] : missingFileRefs(text, folder)
       const claims = missingFiles.length > 0 ? { missingFiles } : undefined
+      const review = reviewRequest(args, text)
       try {
         // A post that wants the replies names the conversation it was written
         // from, so the report comes back there instead of the own chat.
-        await rt.postToRoom(room, sender, long.text, { mentions, ...(notice ? { route: roomNote(), quiet: true } : {}), ...(claims ? { claims } : {}), ...(callerOrigin ? { callerOrigin } : {}), ...(reportBack ? { reportBack: true, reportId, ...(fromTaskId ? { fromTaskId } : {}), ...(imOrigin ? { imOrigin } : {}), ...callerRoom(exec), ...callerPart(exec) } : {}), ...(member ? { member: true } : {}), ...(sub ? { sub } : {}), ...(long.length ? { length: long.length } : {}) }, long.files)
+        await rt.postToRoom(room, sender, long.text, { mentions, ...(notice ? { route: roomNote(), quiet: true } : {}), ...(claims ? { claims } : {}), ...(callerOrigin ? { callerOrigin } : {}), ...(reportBack ? { reportBack: true, reportId, ...(fromTaskId ? { fromTaskId } : {}), ...(imOrigin ? { imOrigin } : {}), ...callerRoom(exec), ...callerPart(exec) } : {}), ...(member ? { member: true } : {}), ...(sub ? { sub } : {}), ...(long.length ? { length: long.length } : {}), parent: rt.live.get(exec.agent?.id)?.taskContext, ...(review.category !== undefined ? { category: review.category } : {}), ...(review.finding !== undefined ? { finding: review.finding } : {}), ...(review.reviewFix === true ? { reviewFix: true } : {}) }, long.files)
       } catch (failure) {
         if (failure?.delivered !== true) {
           if (sub !== undefined) rt.dropWork(sub)

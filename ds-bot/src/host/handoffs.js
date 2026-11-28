@@ -217,7 +217,7 @@ export function install(rt) {
   // `fromPart`: the part of the sender's own chat it wrote from, which its answer goes
   // back to when that is a background part. `imOrigin`: the IM chat that asked the
   // sender for this work, kept out of public views and Session logs.
-  function openWork(id, { from, to, parent, fromRoom, room, name, child, fromPart, toSession, toTaskId, imOrigin, goal, state: initialState = 'open', paused }) {
+  function openWork(id, { from, to, parent, fromRoom, room, name, child, fromPart, toSession, toTaskId, imOrigin, goal, state: initialState = 'open', paused, routing }) {
     if (!safeKey(id)) return undefined
     const above = parent === undefined ? undefined : own(works(), parent)
     const cleanOrigin = normalizeImOrigin(imOrigin)
@@ -240,6 +240,7 @@ export function install(rt) {
       ...(cleanOrigin ? { imOrigin: cleanOrigin } : {}),
       ...(typeof goal === 'string' && goal.trim() !== '' ? { goal: headOf(goal.trim().replace(/\s+/g, ' '), 80), goalKey: contentKey(goal) } : {}),
       ...(paused !== undefined ? { paused } : {}),
+      ...(routing !== undefined ? { routing } : {}),
       rounds: 0,
       worked: false,
       open: [],

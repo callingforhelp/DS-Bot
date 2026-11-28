@@ -274,13 +274,13 @@ test('a Planner coding handoff and a Coder review handoff reach separate Session
   const read = [{ role: 'user' }, toolCall('read', 'read'), toolResult('read')]
   await drain(ctx.llm.stream({ sessionId: 'p1', provider: 'liftgate', model: 'gemini-pro-orchestrator-g1-pro', messages: read }))
   assert.equal(deliveries.length, 0)
-  const task = { to: 'Coder', message: 'Change the exact line reviewed in input.txt.', task_category: 'coding', request_id: 'change-input' }
-  await assert.rejects(tool('message_bot', task, 'm1'), /recipient-not-selected/)
-  assert.match(await tool('message_bot', task, 'p1'), /Delivered to Coder/)
+  const task = { to: 'Coder', goal: 'Change the exact line reviewed in input.txt.', task_category: 'coding', request_id: 'change-input' }
+  await assert.rejects(tool('delegate_work', task, 'm1'), /recipient-not-selected/)
+  assert.match(await tool('delegate_work', task, 'p1'), /(?:Delegated|Queued).*Coder/)
   assert.equal(deliveries[0].message.source.routing.category, 'coding')
   await drain(ctx.llm.stream({ sessionId: deliveries[0].sessionId, provider: 'liftgate', model: 'gemini-pro-orchestrator-neon', messages: [deliveries[0].message] }))
 
-  assert.match(await tool('message_bot', { to: 'Reviewer', message: 'Review the input.txt diff and check the recorded result.', task_category: 'review' }, 'c1'), /Delivered to Reviewer/)
+  assert.match(await tool('delegate_work', { to: 'Reviewer', goal: 'Review the input.txt diff and check the recorded result.', task_category: 'review' }, 'c1'), /(?:Delegated|Queued).*Reviewer/)
   assert.equal(deliveries[1].message.source.routing.category, 'review')
   await drain(ctx.llm.stream({ sessionId: deliveries[1].sessionId, provider: 'review', model: 'gpt-6.2-sol', messages: [deliveries[1].message] }))
   assert.deepEqual(deliveries.map(({ sessionId }) => sessionId), ['c1', 'r1'])

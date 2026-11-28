@@ -3110,7 +3110,23 @@ const HOST_ZH = {
   "{working} working · {waiting} waiting · {quota} quota": "{working} 工作中 · {waiting} 等待中 · {quota} 配额受限",
   "Incognito": "无痕",
   "On": "开启",
-  "Silent": "静默",}
+  "Silent": "静默",
+  "A Bot message can be ignored when this setting does not allow its sender, when it does not name this Bot, when it is only thanks or a status update, when it would send work back to a Bot it came from, or when the same fix was already tried twice. Your own messages are never ignored.": "出现这些情况时，Bot 的消息可能被忽略：这项设置不允许发送者；消息没有点名这个 Bot；内容只是感谢或状态更新；会把工作送回它的来源 Bot；或同一个修复已经试过两次。你自己的消息从不会被忽略。",
+  "Allowed Bots": "允许的 Bot",
+  "Any Bot can start work here, including work that uses tools. Bots can then keep each other busy; choose this only for Bots you trust.": "任何 Bot 都能在这里开始工作，包括使用工具的工作。Bot 之间可能互相占用对方；只对你信任的 Bot 选这一项。",
+  "Apply responsibility": "应用职责",
+  "Coordinator is suggested for Main Bots and group admins.": "建议主 Bot 和群管理员选择协调员。",
+  "In a group": "在群里",
+  "Not chosen yet: Bot messages work as they did before this setting.": "尚未选择：Bot 消息保持这项设置出现之前的行为。",
+  "Permitted automatic task categories": "允许自动接收的任务类别",
+  "Pick at least one Bot, or no Bot message gets through.": "至少选一个 Bot，否则没有 Bot 的消息能通过。",
+  "Responding to Bots": "回应其他 Bot",
+  "Responsibility preset": "职责预设",
+  "Role & Communication": "角色与沟通",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "群卡片使用同样的规则。这个 Bot 与群的设置不一致时，以更严格的为准。「关」仍会拦截所有 Bot。",
+  "When @mentioned": "被 @ 时",
+  "When not @mentioned": "未被 @ 时",
+}
 Object.assign(ZH, HOST_ZH)
 
 const ZH_TW = convertDict(ZH)
