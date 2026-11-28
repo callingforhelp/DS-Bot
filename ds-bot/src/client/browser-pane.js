@@ -15,6 +15,7 @@ import { FLIGHT_ENDS, INTENT_MS, createFlight, flightEnd, flightStart, planFligh
 import { DetailsDrawer } from './details-drawer.js'
 import { SideChatView } from './side-chat.js'
 import { TaskReaderView } from './bot-tasks.js'
+import { SwarmBoardPanel } from './swarm-panel.js'
 import { panelHasStrip, sideChatsOf, stripMenuKeys } from './side-model.js'
 import { FolderIcon, SideIcon, TerminalIcon } from './icons.js'
 import { ImportCard, ImportMenu, PreviewCard, RemoteDebugCard, SafariPermissionCard, orderImportSources, siteMatchesHost, useCookieImportFlow } from './cookie-import-ui.js'
@@ -662,7 +663,9 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
   const sideChat = sideChats.find(chat => chat?.id === pane.side)
   const taskBot = pane.task?.botId ? roster.byId?.[pane.task.botId] : undefined
   const taskEntry = taskBot && pane.task?.taskId ? (taskBot.tasks ?? []).find(item => item?.id === pane.task.taskId) : undefined
-  const view = pane.view === 'browser' && canBrowse ? 'browser'
+  const swarmEntry = pane.swarm ? roster.swarms?.[pane.swarm] : undefined
+  const view = pane.view === 'swarm' && swarmEntry !== undefined ? 'swarm'
+    : pane.view === 'browser' && canBrowse ? 'browser'
     : pane.view === 'side' && sideChat !== undefined ? 'side'
       : pane.view === 'task' && taskEntry !== undefined ? 'task'
         : pane.view === 'workspace' && (hasWs || leaving) ? 'workspace'
@@ -903,7 +906,7 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
     for (const name of ends) grip.addEventListener(name, onEnd)
   }
 
-  const hasStrip = panelHasStrip(canBrowse, tabState.ids.length, sideChats.length, taskEntry !== undefined, wsTabs.length)
+  const hasStrip = panelHasStrip(canBrowse, tabState.ids.length, sideChats.length, taskEntry !== undefined, wsTabs.length) || swarmEntry !== undefined
     || (workspace !== undefined && (!hasSubjectDetails || (leaving && (pane.view === 'workspace' || pane.view === 'browser'))))
   return h('aside', {
     ref: root, className: 'bt-panel', 'data-view': view,
@@ -911,7 +914,8 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
       : view === 'side' ? t('Side chat')
         : view === 'task' && taskEntry ? taskEntry.title
           : view === 'workspace' ? (activeWsTab?.label || t('Workspace'))
-            : t('Conversation details'),
+            : view === 'swarm' && swarmEntry ? (swarmEntry.title || t('Swarm'))
+              : t('Conversation details'),
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || undefined, 'data-settling': settling || undefined,
     'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': overlay || undefined, style: { '--bt-panel-w': `${panelWidth}px` },
     onAnimationEnd: (event) => { if (event.target === event.currentTarget) setLanded(true) },
@@ -937,7 +941,9 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
           ? h('div', { key: `side:${sideChat.id}`, className: 'bt-panel-view' }, h(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions }))
           : view === 'task' && taskEntry && taskBot
             ? h('div', { key: `task:${taskEntry.id}`, className: 'bt-panel-view' }, h(TaskReaderView, { bot: taskBot, task: taskEntry, actions: panelActions }))
-            : (hasSubjectDetails || workspace === undefined)
+            : view === 'swarm' && swarmEntry
+              ? h('div', { key: `swarm:${swarmEntry.id}`, className: 'bt-panel-view' }, h(SwarmBoardPanel, { swarmId: swarmEntry.id, roster, actions: panelActions }))
+              : (hasSubjectDetails || workspace === undefined)
               ? h('div', { key: `details:${subjectId}:${pane.renaming ? 'rename' : ''}:${pane.tab ?? ''}`, className: 'bt-panel-view' },
                   h(DetailsDrawer, {
                     sessionId: pane.id, startRenaming: pane.renaming, startTab: pane.tab, hasStrip,

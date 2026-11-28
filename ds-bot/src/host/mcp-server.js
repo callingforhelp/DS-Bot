@@ -651,6 +651,7 @@ export function install(rt) {
   // Only the dsh that owns the team serves it, like the phone link. One pass at a
   // time: the view asks again on every read, so a lock that moved is noticed.
   let chain = Promise.resolve()
+  let booting = false
   const reconcile = () => (chain = chain.then(settle, settle))
   const settle = async () => {
     read()
@@ -661,7 +662,20 @@ export function install(rt) {
       error = data.on ? blocked : null
       return
     }
+    // A legacy mcp.json is migrated into the unified external API on startup. When
+    // that gateway owns the configured port, MCP access is on there; this legacy
+    // listener must not fight it for the socket.
+    const api = rt.apiView?.()
+    if (data.on && api?.status === 'running' && api.boundPort === data.port) {
+      await stop()
+      listening = data.port
+      status = 'on'
+      error = null
+      return
+    }
     if (server !== null && listening === data.port) return
+    if (booting) return
+    booting = true
     await stop()
     const next = mcpHttpServer({ authorize, callFor, version: rt.version ?? '0' })
     try {
@@ -673,6 +687,8 @@ export function install(rt) {
     } catch (failure) {
       status = 'off'
       error = failure?.code === 'EADDRINUSE' ? `Port ${data.port} is in use` : failure?.message ?? String(failure)
+    } finally {
+      booting = false
     }
   }
 

@@ -161,7 +161,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       if (view !== 'details' && view !== 'browser' && view !== 'side' && view !== 'task' && view !== 'workspace' && view !== 'swarm') return
       ui.set(state => (state.details && state.view !== view ? { ...state, view, ...(view === 'details' ? { tab: null } : {}), panelYield: yieldTo(state, view) } : state))
     },
-    // The swarm board in the panel: `view: 'swarm'` names it by id, like a task reader.
+    // The swarm board in the side panel: `view: 'swarm'` names it by id, like a task reader.
     openSwarm: (sessionId, swarmId) => {
       if (!sessionId || !swarmId) return
       ui.set(state => ({ ...state, details: sessionId, view: 'swarm', swarm: swarmId, renaming: false, tab: null, panelYield: yieldTo(state, 'details') }))
@@ -446,6 +446,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     phonePair: () => after(call('phone-pair')),
     phonePairCancel: () => after(call('phone-pair-cancel')),
     phoneRemove: id => after(call('phone-remove', { id })),
+    mcpSet: settings => after(call('mcp-set', settings)),
+    mcpClientAdd: payload => after(call('mcp-client-add', payload)),
+    mcpClientUpdate: (id, patch) => after(call('mcp-client-update', { id, ...patch })),
+    mcpClientRemove: id => after(call('mcp-client-remove', { id })),
     apiSet: settings => after(call('api-set', settings)),
     apiTokenCreate: payload => after(call('api-token-create', payload)),
     apiTokenUpdate: (keyId, patch) => after(call('api-token-update', { keyId, ...patch })),
@@ -508,10 +512,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setMemoryMode: (sessionId, mode) => after(call('memory-mode', { sessionId, mode })),
     memoryImport: (id, source) => after(call('memory-import', { ...memoryOf(id), ...source })),
     memoryTakeover: (id, source) => after(call('memory-takeover', { ...memoryOf(id), ...source })),
-    artifactSave: (artifact) => after(call('artifact-save', artifact)),
-    artifactDelete: (id) => after(call('artifact-delete', { id })),
+    artifactSave: artifact => after(call('artifact-save', artifact)),
+    artifactDelete: id => after(call('artifact-delete', { id })),
     artifactList: (flags = {}) => call('artifact-list', flags),
-    swarmCreate: (payload) => after(call('swarm-create', payload)),
+    swarmCreate: payload => after(call('swarm-create', payload)),
     swarmRead: (swarmId, flags = {}) => call('swarm-read', { swarmId, ...flags }),
     swarmPost: (swarmId, post) => after(call('swarm-post', { swarmId, ...post })),
     swarmModels: swarmId => call('swarm-models', { swarmId }),
