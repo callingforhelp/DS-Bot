@@ -390,6 +390,7 @@ export function install(rt) {
         if (retryRouting !== undefined && error instanceof BotResponseRefusal) failed.delete(key)
         throw error
       }
+      if (authorized === undefined) throw new BotResponseRefusal('duplicate-event', rt.botOf(noted.toId), rt.botOf(noted.fromId ?? noted.askedBy), rt.roomOf(noted.roomId ?? noted.fromRoomId))
       if (authorized.passive === true) {
         forgetQueued(noted.exchangeId, noted.routing?.key)
         if (repeat) failed.delete(key)
