@@ -1977,6 +1977,19 @@ export function install(rt) {
     void ctx.workspaceRegistry.unarchiveSession(sessionId)
       .catch(error => rt.warn('ds-bot: current Session %s is archived in DSH and could not be taken out: %s', sessionId, error))
   }
+  // Input inserted into a part that already moved on belongs to its successor: hand
+  // it on at once instead of stranding it in an archived inbox.
+  ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+    if (switches.has(agent.id) || rt.isBotSession(agent.id)) return
+    const past = rt.pastOwners.get(agent.id)
+    if (past === undefined) return
+    const target = threadTargetOf(agent.id, past)
+    if (target === undefined || target === agent.id) return
+    void forward(past, [message], target)
+      .then(() => agent.inbox.remove(message.id))
+      .catch(error => rt.warn('ds-bot: late input for earlier part %s was not handed on: %s', agent.id, error))
+  })
+
   ctx.on('workspace/session-stop', keepCurrent)
   ctx.on('workspace/session-activity', (request, next) => {
     keepCurrent(request)
