@@ -330,10 +330,23 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
     }
   }, [expanded, panelShown, panelOverlay, paneRight])
   const submit = (text) => {
-    setHeard(text)
+    const raw = text.trim()
+    setHeard(raw)
     setPhase('thinking')
     waiting.current = reply.current.split('|')[0]
-    void actions.send(sessionId, text.trim()).catch(() => setPhase('listening'))
+    void (async () => {
+      let finalText = raw
+      if (raw !== '' && typeof actions.voiceRefine === 'function') {
+        try {
+          const refined = await actions.voiceRefine(sessionId, raw)
+          if (typeof refined?.text === 'string' && refined.text.trim() !== '') finalText = refined.text.trim()
+          if (finalText !== raw) setHeard(finalText)
+        } catch {
+          void actions.voiceDiag?.(sessionId, 'voice refinement failed; raw transcript used', 'error')
+        }
+      }
+      await actions.send(sessionId, finalText)
+    })().catch(() => setPhase('listening'))
   }
   const dictation = useDictation((text, final) => {
     setHeard(text)

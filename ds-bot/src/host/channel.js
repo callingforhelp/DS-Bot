@@ -941,6 +941,7 @@ export function install(rt) {
         case 'voice-session-close':
         case 'voice-transcript-append':
         case 'voice-diag':
+        case 'voice-refine':
           await rt.load()
           return ok(await rt.voiceEndpoint(endpoint, body))
         case 'bot-stop-task': {

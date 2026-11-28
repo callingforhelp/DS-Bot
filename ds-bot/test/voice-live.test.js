@@ -64,7 +64,7 @@ function seedState({ cloudRuntime } = {}) {
   }
 }
 
-async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConfigured = true, controllerOnline = true, controllerMissingVoiceRoutes = false, directKey, credentialsKey, secretKey } = {}) {
+async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConfigured = true, controllerOnline = true, controllerMissingVoiceRoutes = false, directKey, credentialsKey, secretKey, refineReply } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-voice-live-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(seedState({ cloudRuntime })))
   const operatorFile = join(home, 'operator.json')
@@ -177,7 +177,7 @@ async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConf
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => { route = options; return register(options) }
 
-  createRuntime(ctx, {
+  const rt = createRuntime(ctx, {
     home,
     cloudOperatorFile: operatorFile,
     cloudCacheFile: join(home, 'cloud-cache', 'latest.json'),
@@ -186,6 +186,12 @@ async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConf
     openaiApiKey: directKey,
     disableCloudPoll: true,
   })
+  if (refineReply !== undefined) {
+    rt.botShot = async (bot, system, text) => {
+      rt.refineCalls = [...(rt.refineCalls ?? []), { bot: bot?.id, system, text }]
+      return typeof refineReply === 'function' ? refineReply(text) : refineReply
+    }
+  }
 
   t.after(async () => {
     await ctx.dispose()
@@ -197,8 +203,30 @@ async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConf
     return res.json()
   }
 
-  return { home, call, controllerCalls, openaiCalls }
+  return { home, call, controllerCalls, openaiCalls, rt }
 }
+
+
+test('voice-refine repairs a prompt transcript with team terms and falls back safely', async (t) => {
+  const host = await setupVoiceHost(t, {
+    refineReply: (text) => {
+      assert.match(text, /Known names and technical terms: Chief/)
+      assert.match(text, /<transcript>\nfix the devin manager voice featur\n<\/transcript>/)
+      return 'fix the Devin Manager voice feature'
+    },
+  })
+  const refined = await host.call('voice-refine', { sessionId: 'a', text: 'fix the devin manager voice featur' })
+  assert.equal(refined.ok, true)
+  assert.equal(refined.value.text, 'fix the Devin Manager voice feature')
+  assert.equal(refined.value.refined, true)
+  assert.equal(host.rt.refineCalls.length, 1)
+  assert.match(host.rt.refineCalls[0].system, /Prompt\/Coding mode/)
+
+  const unavailable = await setupVoiceHost(t, { refineReply: () => { throw new Error('model unavailable') } })
+  const fallback = await unavailable.call('voice-refine', { sessionId: 'a', text: 'ship it' })
+  assert.equal(fallback.ok, true)
+  assert.deepEqual(fallback.value, { text: 'ship it', raw: 'ship it', refined: false })
+})
 
 test('both Local and Cloud bots call the same signed /v1/voice/* controller API with gpt-live-1.1 and Standby', async (t) => {
   const localHost = await setupVoiceHost(t)
@@ -219,6 +247,9 @@ test('both Local and Cloud bots call the same signed /v1/voice/* controller API 
   assert.equal(localPost.body.model, 'gpt-live-1.1')
   assert.equal(localPost.body.idleTimeoutS, 5)
   assert.match(localPost.body.instructions, /Active runtime: Local machine/)
+  assert.match(localPost.body.instructions, /canonical written answer/)
+  assert.match(localPost.body.instructions, /Team terminology to recognize in speech: Chief/)
+  assert.match(localPost.body.instructions, /cleaned prompt the user meant, not a raw transcript/)
   assert.equal(localPost.body.machineId, undefined)
 
   const localClosed = await localHost.call('voice-session-close', { liveSessionId: localCreated.value.liveSessionId })

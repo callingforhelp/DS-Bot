@@ -17361,6 +17361,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     voiceSessionClose: (liveSessionId) => call2("voice-session-close", { liveSessionId }).catch(() => ({ closed: false })),
     voiceTranscriptAppend: (sessionId, role, text) => call2("voice-transcript-append", { sessionId, role, text }).catch(() => ({ saved: false })),
     voiceDiag: (sessionId, text, level = "info") => call2("voice-diag", { sessionId, text, level }).catch(() => ({ logged: false })),
+    voiceRefine: (sessionId, text) => call2("voice-refine", { sessionId, text }),
     // A failed action away from any form (a menu, the palette) shows as a toast.
     reportError: (error, where = "action") => {
       noteClientError(where, error);
@@ -50574,10 +50575,23 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
     };
   }, [expanded, panelShown, panelOverlay, paneRight]);
   const submit = (text) => {
-    setHeard(text);
+    const raw = text.trim();
+    setHeard(raw);
     setPhase("thinking");
     waiting.current = reply.current.split("|")[0];
-    void actions.send(sessionId, text.trim()).catch(() => setPhase("listening"));
+    void (async () => {
+      let finalText = raw;
+      if (raw !== "" && typeof actions.voiceRefine === "function") {
+        try {
+          const refined = await actions.voiceRefine(sessionId, raw);
+          if (typeof refined?.text === "string" && refined.text.trim() !== "") finalText = refined.text.trim();
+          if (finalText !== raw) setHeard(finalText);
+        } catch {
+          void actions.voiceDiag?.(sessionId, "voice refinement failed; raw transcript used", "error");
+        }
+      }
+      await actions.send(sessionId, finalText);
+    })().catch(() => setPhase("listening"));
   };
   const dictation = useDictation((text, final) => {
     setHeard(text);
