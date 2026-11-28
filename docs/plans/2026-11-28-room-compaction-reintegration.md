@@ -143,3 +143,15 @@ Validated 2026-11-28 by their compatibility run at `4bcb75ff` (scratch copy, nei
 2. Whether the OpenAI-only rule stays scoped to room compaction or extends to all steward decisions — default scoped to rooms.
 3. Whether `handoffPending` is redundant for rooms given flush-before-commit ordering — keep for uniformity unless verification shows otherwise.
 4. Whether to merge the 15 newest upstream commits before or after this port — the port targets the current integration state either way.
+
+## Implementation outcome (2026-11-28)
+
+Implemented in commits up to `a0c06ea0`. Both contract suites pass: group-trace.test.js 23/23, room-compaction.test.js 9/9; focused regression (switch-keeps-input, room-races, delivery-dedup, store) 88/88; lint clean.
+
+Divergences from the plan as written:
+
+- The drain is one loop (`drainSwitchInput`) that re-reads both the carry queue and the old inbox until neither holds input through a successful forward; it runs at the end of moveOn, after schedules move, and after archival.
+- Late input inserted into a retired part is handed on by an `agent/inbox/inserted` hook keyed on `pastOwners` — upstream never had one; the backup did.
+- Room rotations record their decision in the trace as steward provenance (`{ action, steward: true, model }` in the kevDecision slot) because a room decision never consults Kev.
+- Room handoff notes are readable through `read_group_chat` with `part N`, and the latest-messages read names the newest one.
+- Harness adaptations where upstream genuinely diverged from the backup: mock agents carry `status: 'idle'`; the steward decision arrives through `assembleLlm` purpose `compaction`; notes are read through `readSegmentNote` (upstream externalizes them); folder functions are mocked consistently because upstream's `followFolder` re-rotates a mismatched fresh part; the mock session records admitted prompts in its event log before flush, as a real session does.
