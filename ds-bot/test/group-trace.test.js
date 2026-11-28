@@ -238,6 +238,11 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   rt.selectSessionModel = async () => {}
   rt.ensureCapabilities = async () => {}
   rt.applyPermission = async () => {}
+  rt.isFolder = async () => true
+  rt.workDirOf = () => '/tmp/team'
+  rt.teamFolder = () => '/tmp/team'
+  rt.selectRoomSession = async () => {}
+  rt.moveSchedules = rt.moveSchedules ?? (async () => {})
   const fullNote = [
     '## Goals\nFix bug in group room',
     '## Constraints and preferences\nNone',

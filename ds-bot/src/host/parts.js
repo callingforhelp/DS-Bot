@@ -2472,6 +2472,32 @@ export function install(rt) {
   const removeForMove = (agent, messages) => {
     for (const message of messages) removeMessageForMove(agent, message)
   }
+
+  // Keep the old inbox until each batch is durable in its successor. Input can
+  // arrive while forwarding awaits, so both the carry queue and the inbox are
+  // re-read until they stay empty through a successful forward; inbox copies give
+  // way only after their batch is in the successor, and carry goes back on failure.
+  async function drainSwitchInput(agent, job, target) {
+    for (;;) {
+      const late = job.carry.splice(0)
+      const inboxHeld = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+      const batch = [...late, ...inboxHeld.filter(message => !late.some(claimed => claimed?.id !== undefined && claimed.id === message?.id))]
+      if (batch.length === 0) return
+      if (target === undefined) {
+        job.kept = true
+        try { restore(agent, late) } catch {}
+        throw new Error('the successor part is unavailable')
+      }
+      try {
+        await forward(job, batch, target)
+      } catch (error) {
+        job.kept = true
+        try { restore(agent, late) } catch {}
+        throw error
+      }
+      removeForMove(agent, inboxHeld)
+    }
+  }
   const wake = (agent, priorityIds) => {
     const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
     removeForMove(agent, pending)
@@ -3203,6 +3229,7 @@ export function install(rt) {
       let finishMove
       try {
         finishMove = await rt.moveSchedules(agent.id, job.next ?? currentOf(job), { stopActivity: true })
+        await drainSwitchInput(agent, job, threadTargetOf(agent.id, job))
       } catch (error) {
         // Keep the restart marker: stopping this part would delete unmoved tasks.
         job.kept = true
@@ -3221,6 +3248,12 @@ export function install(rt) {
         .catch(error => {
           if (finishMove !== undefined) job.kept = true
           rt.warn('ds-bot: earlier part %s not archived: %s', agent.id, error)
+        })
+      // Input the archived part claimed in its last moment still belongs to the successor.
+      if (job.moved) await drainSwitchInput(agent, job, threadTargetOf(agent.id, job))
+        .catch(error => {
+          job.kept = true
+          rt.warn('ds-bot: last input of earlier part %s was not handed on: %s', agent.id, error)
         })
     }
   }
@@ -3641,14 +3674,9 @@ export function install(rt) {
     }
     removeForMove(agent, held)
     job.carriedIds.clear()
-    // Input the old part claimed while the rest moved goes on after it.
-    for (let late = job.carry.splice(0); late.length > 0; late = job.carry.splice(0)) {
-      await forward(job, late, threadTargetOf(agent.id, job)).catch((error) => {
-        job.kept = true
-        try { restore(agent, late) } catch {}
-        throw error
-      })
-    }
+    // Input the old part claimed while the rest moved goes on after it; input that
+    // arrives while forwarding awaits is caught by the drain's re-read of the inbox.
+    await drainSwitchInput(agent, job, threadTargetOf(agent.id, job))
     ctx.logger.info('ds-bot: %s%s moved on to part %d at %d tokens (check line %d, hard line %d); %s; %d latest and %d earlier messages carried%s', name, bot !== undefined && room !== undefined ? ` in ${room.name}` : '', number + 1, tokens ?? -1, lines?.check ?? -1, lines?.hard ?? -1,
       written !== undefined ? `note written in ${written.attempts} attempt(s)` : `note put together by DS Bot (${segment.fallback}${noteBody !== undefined ? `, carries part ${noted.noteFrom}'s` : ', nothing to carry'})`,
       budgeted.recent.length, budgeted.earlier.length, folder === undefined ? '' : `; now works in ${folder}`)
