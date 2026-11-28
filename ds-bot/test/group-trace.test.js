@@ -179,6 +179,7 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   const makeAgent = (id) => {
     const agent = {
       id,
+      status: 'idle',
       session: makeSession(id),
       inbox: { nextStep: [], nextTurn: [] },
       whenIdle: async () => {},
@@ -247,9 +248,9 @@ async function roomTraceScenario(t, scenario = 'baseline') {
     '## Next step\n(none)',
     '## Where to look\n(none)',
   ].join('\n\n')
-  rt.assembleLlm = async () => ({
+  rt.assembleLlm = async (options) => ({
     finish: { kind: 'stop' },
-    blocks: () => [{ type: 'text', text: fullNote }],
+    blocks: () => [{ type: 'text', text: options?.purpose === 'compaction' ? '{"action":"switch","reason":"sweep says so"}' : fullNote }],
   })
   rt.ledger.append(pairBookName('b_code', 'b_plan'), {
     at: 125,
