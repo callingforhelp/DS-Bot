@@ -1883,7 +1883,7 @@ export function install(rt) {
           if (hiddenScoped.has(name)) disposeScopedTool(held, name)
         }
       }
-      for (const def of [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]) {
+      for (const def of [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : []), ...(owns ? (rt.swarmToolsForSession?.(id) ?? []) : [])]) {
         if (relayOnly && def.name !== 'group_relay') continue
         if (!relayOnly && hiddenScoped.has(def.name)) continue
         const deniedByPlugin = !relayOnly && scopedDenied.has(def.name)
@@ -1912,7 +1912,7 @@ export function install(rt) {
           rt.warn('ds-bot: team tool %s not added to %s: %s', def.name, id, error)
         }
       }
-      if ([...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])].some(def => (!relayOnly || def.name === 'group_relay') && (relayOnly || !hiddenScoped.has(def.name)) && !scopedDenied.has(def.name) && (relayOnly || !connectorDenied(def.name)) && !held.added?.has(def.name))) {
+      if ([...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : []), ...(owns ? (rt.swarmToolsForSession?.(id) ?? []) : [])].some(def => (!relayOnly || def.name === 'group_relay') && (relayOnly || !hiddenScoped.has(def.name)) && !scopedDenied.has(def.name) && (relayOnly || !connectorDenied(def.name)) && !held.added?.has(def.name))) {
         retryBotTools(agent, held)
       } else {
         clearTimeout(held.retryTimer)
