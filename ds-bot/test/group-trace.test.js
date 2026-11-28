@@ -186,8 +186,11 @@ async function roomTraceScenario(t, scenario = 'baseline') {
       runMaintenance: async fn => fn(new AbortController().signal),
       followups: [],
     }
-    agent.followup = message => { agent.followups.push(message); agent.inbox.nextTurn.push(message) }
-    agent.inject = message => agent.inbox.nextStep.push(message)
+    // A real session records an admitted prompt in its event log before any flush,
+    // so a part-switch retry can still see input a turn already claimed.
+    const admit = message => dshEvents.push({ type: 'user/message', data: { id: message.id, source: message.source, message } })
+    agent.followup = message => { admit(message); agent.followups.push(message); agent.inbox.nextTurn.push(message) }
+    agent.inject = message => { admit(message); agent.inbox.nextStep.push(message) }
     agent.inbox.remove = id => {
       for (const list of [agent.inbox.nextStep, agent.inbox.nextTurn]) {
         const index = list.findIndex(message => message.id === id)
@@ -521,18 +524,19 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   assert.equal(savedTrace.reason, 'daily-sweep')
   assert.equal(savedTrace.interBotTrace.length, 0, 'unscoped pair ledgers must not enter a group trace')
   assert.equal(savedTrace.project.completedTasks.length, 1)
-  assert.equal(savedTrace.kevDecision.pSwitch, 0.88)
+  assert.equal(savedTrace.kevDecision.action, 'switch', 'the trace records the room rotation decision')
+  assert.equal(savedTrace.kevDecision.steward, true, 'a room decision comes from the configured steward model, never Kev')
   // A second runtime loads the saved state, rather than relying on the in-memory room.
   assert.ok(room.parts?.length >= 1, 'the room part was recorded')
   assert.equal(room.parts.at(-1).fallback, undefined, 'no fallback when a note was written')
-  assert.equal(room.parts.at(-1).note, fullNote)
+  assert.equal(rt.readSegmentNote(room.parts.at(-1)), fullNote)
   assert.equal(asked[0]?.keeper, 'Planner', 'the room admin wrote the note')
   assert.ok(warnings.some(line => line.includes('not added to a memory index') && line.includes('unavailable')), 'missing index was not warned')
   const reloadCtx = fakeContext({ services: { agents: agentsMap, sessions: sessionsSvc, llm: { resolveModelInfo: async () => undefined } } })
   reloadCtx.workspaceRegistry = registry
   const reloaded = createRuntime(reloadCtx, { home })
   await reloaded.load()
-  assert.equal(reloaded.roomOf(room.id).parts.at(-1).note, fullNote, 'full note must survive a reload')
+  assert.equal(rt.readSegmentNote(reloaded.roomOf(room.id).parts.at(-1)), fullNote, 'full note must survive a reload')
   await reloadCtx.dispose()
 
   const freshRoom = await rt.resolveAgent(room.sessionId)
@@ -583,7 +587,7 @@ async function roomTraceScenario(t, scenario = 'baseline') {
   assert.notEqual(room.sessionId, firstFreshId)
   assert.equal(room.parts.at(-1).fallback, 'failed', 'an empty room moves on with the honest fallback')
   assert.equal(asked.length, notesBefore, 'the empty room never reaches the note writer')
-  assert.equal(room.parts.at(-1).note, fullNote, 'the earlier full note remains available on fallback')
+  assert.equal(rt.readSegmentNote(room.parts.at(-1)), fullNote, 'the earlier full note remains available on fallback')
   assert.ok(warnings.some(line => line.includes('handoff note') && line.includes('failed')), 'note failure was not warned')
 
   rt.config.kevUrl = 'off'

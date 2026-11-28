@@ -188,6 +188,7 @@ export function buildGroupTrace({
           action: kevDecision.action ?? null,
           pSwitch: Number.isFinite(kevDecision.pSwitch) ? kevDecision.pSwitch : null,
           confident: Boolean(kevDecision.confident),
+          ...(kevDecision.steward === true ? { steward: true, model: kevDecision.model } : {}),
           factors: kevDecision.factors ?? null,
         }
       : null,

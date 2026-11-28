@@ -3111,6 +3111,7 @@ export function install(rt) {
       group: GROUP_REF,
       seq: { type: 'integer', description: 'Read one message whole: the seq that a cut message or a memory source names, however old' },
       before_seq: { type: 'integer', description: 'Paginate backwards through the group ledger: read up to 30 earlier messages before this seq (oldest first), with #seq prefixes' },
+      part: { type: 'integer', description: 'Read the shared handoff note that closed this part of the group' },
       query: { type: 'string', description: 'Words to find in everything said in this group, newest first' },
     },
     output,
@@ -3131,6 +3132,10 @@ export function install(rt) {
           kept = await rt.groupLine(room.id, seq).catch(() => undefined)
         }
         return kept === undefined ? `"${room.name}" has no message ${args.seq}.` : lineText(kept, headOf(kept.text ?? '', GROUP_LINE_READ))
+      }
+      if (args.part !== undefined) {
+        const handoff = room.parts?.[Number(args.part) - 1]?.handoff
+        return typeof handoff === 'string' && handoff !== '' ? handoff : `"${room.name}" has no saved handoff for part ${args.part}.`
       }
       if (typeof args.query === 'string' && args.query.trim() !== '') {
         const terms = args.query.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -3192,7 +3197,8 @@ export function install(rt) {
           }
         }
       }
-      const footer = hasEarlier ? `\n(Showing messages #${lines[0].seq}–#${lines.at(-1).seq}; pass before_seq: ${lines[0].seq} to read earlier.)` : ''
+      const footer = (hasEarlier ? `\n(Showing messages #${lines[0].seq}–#${lines.at(-1).seq}; pass before_seq: ${lines[0].seq} to read earlier.)` : '')
+        + (typeof room.parts?.at(-1)?.handoff === 'string' && room.parts.at(-1).handoff !== '' ? `\n\nThe latest shared group handoff is available with read_group_chat using part ${room.parts.length}.` : '')
       return `Latest in "${room.name}" (oldest first):\n${transcript(lines, short)}${footer}`
     },
   }))

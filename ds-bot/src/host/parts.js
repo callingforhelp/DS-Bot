@@ -1724,7 +1724,11 @@ export function install(rt) {
     const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
     const finish = assembler.finish
     if (finish.kind === 'error' || finish.kind === 'aborted') throw new Error(finish.failure?.message ?? finish.kind)
-    return parseDecision(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n'))
+    const decision = parseDecision(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n'))
+    // A room decision never consults Kev, so the trace records the steward model's
+    // own answer as the rotation's provenance instead.
+    if (roomDecision && decision !== undefined) lastKevDecisions.set(agent.id, { action: decision, steward: true, model: `${route.provider}/${route.model}` })
+    return decision
   }
 
   // Structured live signals proving work is still under way on this part. Checking
@@ -3650,6 +3654,7 @@ export function install(rt) {
         await rt.commitRoomPart(room, agent.id, freshId, segment, () => !isRoomBusy(room, { excludeSessionId: agent.id }))
         job.moved = true
         roomStewardChecks.delete(room.id)
+        rt.warn('ds-bot: room handoff for %s is stored in room parts, but was not added to a memory index: unavailable on this version', room.name)
       }
       const heldIds = new Set(held.map(m => m?.id).filter(Boolean))
       for (const message of job.carry.splice(0)) {
