@@ -2,7 +2,7 @@
 // host on the same data from writing it, and the indexes that map a Session to the Bot
 // or group chat it belongs to.
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_MAX, TEXT_KEPT } from './constants.js'
@@ -988,6 +988,61 @@ export function install(rt) {
     return job
   }
 
+  // Publish the room's successor only after its complete handoff is durable. Unlike a
+  // normal save, this writes a copy: unrelated room updates may continue meanwhile.
+  const commitRoomPart = (room, oldId, freshId, segment, valid = () => true) => {
+    if (stopped || !writable()) return Promise.reject(new Error('The Bot team cannot be saved for the room switch.'))
+    const run = writing.then(async () => {
+      const epoch = lockEpoch
+      const temp = `${statePath}.${process.pid}.tmp`
+      const check = () => {
+        const changed = !lockBroken && lock.owns() && stamp() !== '' && stamp() !== seen
+        if (changed) void adoptAfterReclaim().catch(() => {})
+        if (stopped || stuck !== undefined || holder !== undefined || lockEpoch !== epoch || (!lockBroken && !lock.owns()) || changed) throw new Error('The Bot team lock changed during the room switch.')
+        if (state.rooms[room.id] !== room || sessionOfRoom(room) !== oldId || !valid()) throw new Error('The room changed or became busy during the switch.')
+      }
+      try {
+        await mkdir(home, { recursive: true })
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          check()
+          const before = JSON.stringify(state)
+          const copy = JSON.parse(before)
+          const savedRoom = copy.rooms[room.id]
+          ;(savedRoom.parts ??= []).push(segment)
+          savedRoom.sessionId = freshId
+          copy.revision += 1
+          await writeFile(temp, JSON.stringify(copy), { encoding: 'utf8', flush: true })
+          check()
+          // No asynchronous operation may separate the final comparison, rename,
+          // and in-memory publication. Otherwise a concurrent save can be lost.
+          if (JSON.stringify(state) !== before) continue
+          try {
+            renameSync(temp, statePath)
+          } catch (error) {
+            if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) || attempt === 19) throw error
+            await new Promise(resolve => setTimeout(resolve, 40 * (attempt + 1)))
+            continue
+          }
+          ;(room.parts ??= []).push(segment)
+          room.sessionId = freshId
+          state.revision = copy.revision
+          seen = stamp()
+          try { indexSessions() } catch (error) { warn('ds-bot: indexing the saved room switch failed: %s', error) }
+          try { rt.capabilitiesStateSaved?.() } catch (error) { warn('ds-bot: saved capability notification failed: %s', error) }
+          for (const listener of savedListeners) {
+            try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+          }
+          return
+        }
+        throw new Error('The room switch could not save while the team was changing.')
+      } finally {
+        await unlink(temp).catch(() => {})
+      }
+    })
+    writing = run.catch(() => {})
+    return run
+  }
+
   const teamWriteAccess = () => {
     if (stopped || readOnly() !== undefined) return undefined
     if (lockBroken) return 'unlocked'
@@ -1216,7 +1271,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    state, load, save, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
+    state, load, save, commitRoomPart, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
     readSegmentNote, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
