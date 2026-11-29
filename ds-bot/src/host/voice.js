@@ -42,9 +42,8 @@ export function installVoice(rt) {
       await replaceFile(temp, voicePath)
     }).catch(error => rt.warn('ds-bot: voice transcript cache write failed: %s', error))
   }
-  // Transcribes one audio payload through the host speech service; the usage
-  // counts on the Session the reading is for, like image OCR does.
-  async function transcribeAttachment(attachment, sessionId) {
+  // Transcribes one audio payload through the host speech service.
+  async function transcribeAttachment(attachment) {
     if (rt.speech?.transcribe === undefined) throw new Error('no speech service is available')
     const result = await rt.speech.transcribe({
       audioBase64: attachment.data ?? attachment.audioBase64,
@@ -56,7 +55,7 @@ export function installVoice(rt) {
   }
   // Resolves to the cached transcription, or to null when the audio cannot be
   // transcribed now. Same pending/failed discipline as the OCR cache.
-  async function voiceReading(attachment, sessionId) {
+  async function voiceReading(attachment) {
     await loadCache()
     const id = String(attachment.attachmentId)
     if (cache.has(id)) return cache.get(id)
@@ -66,7 +65,7 @@ export function installVoice(rt) {
       failed.delete(id)
     }
     if (!pending.has(id)) {
-      pending.set(id, transcribeAttachment(attachment, sessionId).then((reading) => {
+      pending.set(id, transcribeAttachment(attachment).then((reading) => {
         cache.set(id, reading)
         failed.delete(id)
         saveCache()

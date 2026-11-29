@@ -67833,6 +67833,17 @@ function turnDetector({ loud = 0.12, quiet = 0.06, quietMs = 1200 } = {}) {
   };
 }
 
+// src/client/voice-draft.js
+function attachVoiceDraft({ wave: wave2, sessionId, actions, inputActions }) {
+  if (!(wave2?.byteLength > 0)) return false;
+  if (typeof actions?.restoreDraftFiles !== "function" || typeof inputActions?.addAttachments !== "function") return false;
+  const file = new File([wave2], `voice-message-${Date.now()}.wav`, { type: "audio/wav" });
+  const ids = actions.restoreDraftFiles(sessionId, [{ kind: "file", file }]);
+  if (!Array.isArray(ids) || ids.length === 0) return false;
+  inputActions.addAttachments(ids);
+  return true;
+}
+
 // src/client/composer.js
 var import_react83 = require("react");
 var import_react_dom14 = require("react-dom");
@@ -68033,6 +68044,7 @@ function ComposerVoice({ sessionId, inputActions, useInput, actions, useUi, useR
       if (!wave2 || ctl.signal.aborted || !mounted2.current) return;
       const text = await transcribeWave(speech, cat, wave2, ctl.signal);
       if (text && inputActions && !ctl.signal.aborted && mounted2.current) {
+        attachVoiceDraft({ wave: wave2, sessionId, actions, inputActions });
         const at2 = inputActions.captureInsertion();
         const area = composerRoot.current?.closest?.("[data-composer-card]")?.querySelector?.("textarea");
         const value = typeof area?.value === "string" ? area.value : "";
