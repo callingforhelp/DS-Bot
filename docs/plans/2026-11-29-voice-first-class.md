@@ -138,3 +138,27 @@ enter the session JSONL in the first place. Admission stores the audio as an
 attachment (reusing the staged-upload machinery); the content block carries the
 attachmentId reference and no inline bytes from birth. Increments 2 (admission)
 and 4 (offload) collapse into one: there is no post-hoc offload pass for voice.
+
+## Design pivot: DSH's content taxonomy is exactly three types — voice composes them
+
+Evidence: dsh-attachment/lib/index.js admitPromptContent is the funnel every Host
+prompt passes through. Text parts pass through, file parts pass through, and ANY
+other part carrying an attachment is coerced to type image — "{type:'audio'}"
+blocks would reach the session mangled as images. Hard rule 1 forbids patching
+DSH, so voice cannot exist as a fourth block type. This invalidates the first
+substitution design (audio blocks replaced before the model) — its unit tests
+passed against invented seams, never against the real funnel.
+
+The pivot is the fallback this document anticipated, and it is simpler than the
+original design: the unified voice message is file-typed audio (audio/wav, the
+existing file lane carries it end-to-end, content-addressed and offloaded at
+birth by DSH's own machinery) plus the transcription as the message's text —
+both natively searchable, rotation-safe, and readable by every model with zero
+substitution. The composer transcribes first (existing speech endpoint), stages
+the wav as a file (existing lane), and sends transcript-as-line with the file
+attached: the unified object is automatic, needing no new host admission path
+for the base case. What survives of the host module: the voiceReading
+transcription cache (backstop for API clients that send audio without text,
+and for retries) and the composition helper. Deleted as dead-premise: the
+llm/stream substitution wiring, audioAsText, substituteVoice, the invented
+rt.attachments seam, and the offload scan. Their tests deleted with them.

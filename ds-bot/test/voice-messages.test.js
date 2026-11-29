@@ -1,83 +1,77 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { installVoice, voiceOffloadTargets } from '../src/host/voice.js'
+import { installVoice } from '../src/host/voice.js'
 
 const fixture = (transcribe) => {
-  const home = mkdtempSync(join(tmpdir(), 'dsbot-voice-'))
-  const warnings = []
-  const rt = {
-    home,
-    ctx: {},
-    warn: (...args) => warnings.push(args.join(' ')),
-    speech: { transcribe },
-  }
-  return { api: installVoice(rt), rt, warnings, home }
+  const home = mkdtempSync(join(tmpdir(), 'dsbot-voice-msg-'))
+  const rt = { home, ctx: {}, warn: () => {}, speech: { transcribe } }
+  return { api: installVoice(rt), rt }
 }
 
-const attachment = { attachmentId: 'att-1', data: 'QUJD', language: 'en' }
-
-test('a voice message is audio and transcription in one content array', () => {
-  const { api } = fixture(async () => ({ text: 'hello there', providerId: 'sensevoice' }))
-  const content = api.voiceMessageContent(attachment, 'hello there')
+test('the unified voice message is file-typed audio plus canonical transcription', () => {
+  const { api } = fixture(async () => ({ text: 'x' }))
+  const attachment = { receiptId: 'rcpt-9', mediaType: 'audio/wav', name: 'voice.wav' }
+  const content = api.voiceMessageContent(attachment, 'the spoken words')
   assert.equal(content.length, 2)
-  assert.equal(content[0].type, 'audio')
-  assert.equal(content[0].attachment.attachmentId, 'att-1')
+  assert.equal(content[0].type, 'file', 'the audio rides the file lane — the only binary type DSH carries end-to-end')
+  assert.deepEqual(content[0].attachment, attachment, 'the file reference passes through unchanged')
   assert.equal(content[1].type, 'text')
-  assert.equal(content[1].text, 'hello there')
+  assert.equal(content[1].text, 'the spoken words', 'the transcription is the canonical text')
   assert.equal(content[1].role, 'transcription')
 })
 
-test('transcription is cached per attachment: the service is called once', async () => {
+test('isVoiceFile recognises audio media types and nothing else', () => {
+  const { api } = fixture(async () => ({ text: 'x' }))
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: { mediaType: 'audio/wav' } }), true)
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: { mediaType: 'audio/mpeg' } }), true)
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: { mediaType: 'image/png' } }), false)
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: { mediaType: 'text/plain' } }), false)
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: {} }), false)
+  assert.equal(api.isVoiceFile({ type: 'text', text: 'audio/wav' }), false)
+  assert.equal(api.isVoiceFile(undefined), false)
+})
+
+test('the transcription cache still serves the composer-side backstop', async () => {
   let calls = 0
-  const { api } = fixture(async () => { calls += 1; return { text: 'fix the bug', providerId: 'sensevoice' } })
+  const { api } = fixture(async () => { calls += 1; return { text: 'backstop words', providerId: 'sensevoice' } })
+  const attachment = { attachmentId: 'att-voice', data: 'QUJD' }
   const first = await api.voiceReading(attachment, 's1')
   const second = await api.voiceReading(attachment, 's1')
-  assert.equal(first.text, 'fix the bug')
-  assert.equal(second.text, 'fix the bug')
-  assert.equal(calls, 1, 'the second read is served from cache')
+  assert.equal(first.text, 'backstop words')
+  assert.equal(second.text, 'backstop words')
+  assert.equal(calls, 1, 'the service is hit once per audio, then the cache serves')
 })
 
 test('a failed transcription does not retry within the cooldown', async () => {
   let calls = 0
-  const { api, warnings } = fixture(async () => { calls += 1; throw new Error('service down') })
+  const { api } = fixture(async () => { calls += 1; throw new Error('service down') })
+  const attachment = { attachmentId: 'att-fail', data: 'QUJD' }
   assert.equal(await api.voiceReading(attachment, 's1'), null)
   assert.equal(await api.voiceReading(attachment, 's1'), null)
-  assert.equal(calls, 1, 'failure is not retried inside the cooldown window')
-  assert.ok(warnings.some(line => line.includes('could not transcribe')))
+  assert.equal(calls, 1, 'the failure is remembered — no hot retry loop')
 })
 
 test('an empty transcription is treated as failure, not cached', async () => {
-  const { api } = fixture(async () => ({ text: '   ', providerId: 'sensevoice' }))
+  let calls = 0
+  const { api } = fixture(async () => { calls += 1; return { text: '   ' } })
+  const attachment = { attachmentId: 'att-empty', data: 'QUJD' }
   assert.equal(await api.voiceReading(attachment, 's1'), null)
-})
-
-test('offload targets find non-offloaded audio blocks before the cutoff only', () => {
-  const events = [
-    { type: 'user/message', data: { content: [{ type: 'audio', attachment }, { type: 'text', text: 'x' }] } },
-    { type: 'user/message', data: { content: [{ type: 'audio', attachment, offloaded: true }] } },
-    { type: 'user/message', data: { content: [{ type: 'audio', attachment }] } },
-  ]
-  const session = {
-    surface: { nodes: [0, 1, 2] },
-    eventAt: seq => events[seq],
-    deriveEventMessage: event => ({ content: event.data.content }),
-  }
-  const targets = voiceOffloadTargets(session, 2)
-  assert.equal(targets.length, 1, 'only the live, non-offloaded audio before seq 2 is a target')
-  assert.equal(targets[0].seq, 0)
-  assert.deepEqual(targets[0].audioIndexes, [0])
+  assert.equal(await api.voiceReading(attachment, 's1'), null)
+  assert.equal(calls, 1, 'empty text is a failure — silence is never cached as words')
 })
 
 test('the transcript cache persists to disk and reloads', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsbot-voice-persist-'))
-  const transcribe = async () => ({ text: 'persisted words', providerId: 'sensevoice' })
-  const mk = () => installVoice({ home, ctx: {}, warn: () => {}, speech: { transcribe } })
-  await mk().voiceReading(attachment, 's1')
-  await new Promise(resolve => setTimeout(resolve, 30))
-  assert.ok(existsSync(join(home, 'voice-transcripts.json')), 'cache file written')
-  const reloaded = await mk().voiceReading(attachment, 's1')
-  assert.equal(reloaded.text, 'persisted words', 'transcription survives a host restart')
+  let calls = 0
+  const transcribe = async () => { calls += 1; return { text: 'durable words', providerId: 'sensevoice' } }
+  const first = installVoice({ home, ctx: {}, warn: () => {}, speech: { transcribe } })
+  await first.voiceReading({ attachmentId: 'att-durable', data: 'QUJD' }, 's1')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  const second = installVoice({ home, ctx: {}, warn: () => {}, speech: { transcribe } })
+  const reading = await second.voiceReading({ attachmentId: 'att-durable' }, 's1')
+  assert.equal(reading.text, 'durable words', 'a host restart loses no transcription')
+  assert.equal(calls, 1, 'the service is never re-hit after a restart')
 })
