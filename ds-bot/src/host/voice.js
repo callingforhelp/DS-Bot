@@ -108,7 +108,46 @@ export function installVoice(rt) {
     { type: 'text', text: transcription, role: 'transcription' },
   ]
 
-  const api = { voiceReading, voiceMessageContent, voiceOffloadTargets }
+  // Admission: raw audio becomes a unified voice message. A failed transcription
+  // never drops the message — the canonical text marks the failure honestly so
+  // rotation, notes and search never treat fabricated words as spoken ones.
+  async function admitVoice(attachment, sessionId) {
+    const reading = await voiceReading(attachment, sessionId)
+    if (reading !== null) return voiceMessageContent(attachment, reading.text)
+    return [
+      { type: 'audio', attachment },
+      { type: 'text', text: '[transcription unavailable]', role: 'transcription' },
+    ]
+  }
+
+  const audioLabel = attachment => (attachment.name
+    ? `${JSON.stringify(attachment.name)}`
+    : `#${String(attachment.attachmentId)}`)
+
+  // What a hearing-incapable model reads in place of the audio block, mirroring
+  // imageAsText: framed, attributed, closed, and honest when there are no words.
+  function audioAsText(attachment, reading) {
+    const label = audioLabel(attachment)
+    return {
+      type: 'text',
+      text: reading === null
+        ? `[Voice message ${label}: you cannot hear audio and it could not be transcribed right now. Ask the user what they said if it matters.]`
+        : `[Voice message ${label}. You cannot hear audio, so it was transcribed for you:]\n${reading.text}\n[End of voice message ${label}]`,
+    }
+  }
+
+  // Replaces audio blocks with their transcription framing before a request
+  // reaches a model that cannot hear, preserving position and every other block.
+  function substituteVoice(content, readings) {
+    if (!Array.isArray(content) || !content.some(block => block?.type === 'audio')) return content
+    return content.map((block) => {
+      if (block?.type !== 'audio') return block
+      const reading = readings.get(String(block.attachment?.attachmentId)) ?? null
+      return audioAsText(block.attachment ?? {}, reading)
+    })
+  }
+
+  const api = { voiceReading, voiceMessageContent, voiceOffloadTargets, admitVoice, audioAsText, substituteVoice }
   if (typeof ctx.onDispose === 'function') ctx.onDispose(() => writing.catch(() => {}))
   return api
 }
