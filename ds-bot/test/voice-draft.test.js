@@ -21,10 +21,9 @@ test('the wave becomes a wav draft attachment through the existing file lane', (
   assert.equal(restored.length, 1)
   assert.equal(restored[0].sessionId, 's1')
   const item = restored[0].files[0]
-  assert.equal(item.kind, 'file')
-  assert.ok(item.file instanceof File, 'the wave is packaged as a browser File for the draft intake')
-  assert.equal(item.file.type, 'audio/wav')
-  assert.match(item.file.name, /\.wav$/)
+  assert.ok(item instanceof File, 'the draft intake takes raw Files — the same shape the draft-keeper restore flow passes (createDrafts reads .type on the item itself)')
+  assert.equal(item.type, 'audio/wav')
+  assert.match(item.name, /\.wav$/)
   assert.deepEqual(added, [['draft-1']], 'the draft attachment id lands on the composer draft')
 })
 

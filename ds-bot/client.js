@@ -67838,7 +67838,7 @@ function attachVoiceDraft({ wave: wave2, sessionId, actions, inputActions }) {
   if (!(wave2?.byteLength > 0)) return false;
   if (typeof actions?.restoreDraftFiles !== "function" || typeof inputActions?.addAttachments !== "function") return false;
   const file = new File([wave2], `voice-message-${Date.now()}.wav`, { type: "audio/wav" });
-  const ids = actions.restoreDraftFiles(sessionId, [{ kind: "file", file }]);
+  const ids = actions.restoreDraftFiles(sessionId, [file]);
   if (!Array.isArray(ids) || ids.length === 0) return false;
   inputActions.addAttachments(ids);
   return true;

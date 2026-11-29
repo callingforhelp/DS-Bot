@@ -184,8 +184,12 @@ Open investigations for the next session, in order:
    (AssistantCell, ToolCell, ...). Next question: can a node renderer shadow
    file-attachment nodes for audio media types, rendering player+transcript?
    Verify in the DSH client lib how chat.node keys resolve.
-2. Whether restoreDraftFiles' item kind for audio should be 'file' (as wired)
-   or a media-specific kind — verify createDrafts' treatment live.
+2. RESOLVED: createDrafts reads .type on the item itself — the intake takes
+   raw Files, not {kind, file} wrappers (the draft-keeper restore flow passes
+   item.file for the same reason). The first wiring passed wrappers and its
+   unit tests pinned the wrong contract; caught by reading the real intake
+   and corrected in the test before the fix. Lesson recorded: pin the seam's
+   contract from the implementation's evidence, not from assumptions.
 3. End-to-end: dictate in a Bot chat, confirm the sent message carries the wav
    attachment with the transcription, survives restart, rides rotation/search.
 4. Spokenness behavior (design levels 2-3): the model sees transcription text
