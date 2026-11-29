@@ -79,3 +79,22 @@ delivery, crash recovery are proven — a voice turn is still a turn. Test
 contract: ds-bot/test/group-trace.test.js 23/23, room-compaction.test.js 9/9
 were green at the branch point. Harness invocation needs the resolver:
 node --import ./test/harness-resolve.mjs --test ...
+
+## Spike result (2026-11-29): YES — the pipeline carries non-text blocks, by precedent
+
+The decisive unknown is resolved without new probing: images already travel
+the exact pipeline voice needs, in production. Evidence in ds-bot/src/host/images.js:
+
+- `{ type: 'image', attachment }` blocks ride messages end to end, with an
+  `offloaded` flag once the binary moves to blob storage (line 265).
+- Multi-block composition of payload-plus-text in ONE message is the
+  established pattern: `[{ type: 'image', attachment }, { type: 'text', ... }]`
+  is sent through the model pipeline for OCR (line 128).
+- Even the canonical-text concept has precedent: images get OCR text as
+  their textual representation — the exact analogue of transcription for audio.
+
+Consequences: voice is not a feasibility question but a replication exercise
+on the image pattern: audio block + transcription block in one message, blob
+offload with the same offloaded-flag lifecycle, attachment refs into
+blob storage. The implementation study starts at images.js — its lifecycle
+(admission, offload, persistence, model assembly, rendering) is the template.
