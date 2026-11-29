@@ -162,3 +162,37 @@ transcription cache (backstop for API clients that send audio without text,
 and for retries) and the composition helper. Deleted as dead-premise: the
 llm/stream substitution wiring, audioAsText, substituteVoice, the invented
 rt.attachments seam, and the offload scan. Their tests deleted with them.
+
+## Implementation state after the first build session (branch feat/voice-first-class)
+
+Done and green:
+- voice.js host module: transcription cache (restart-proof, failure-cooldown,
+  single-flight) + voiceMessageContent composition + isVoiceFile media check. 6/6.
+- voice-draft.js client seam: the wave is packaged as a File and ridden through
+  the existing draft-attachment intake (actions.restoreDraftFiles ->
+  inputActions.addAttachments — both pre-existing). 4/4.
+- composer.js wiring: finishHostDictation attaches the wave before inserting
+  the transcription. Pre-existing client voice suite still 16/16; lint exit 0;
+  client.js staleness check passes. The unified voice message now happens with
+  ZERO new host surface — the file lane carries everything.
+
+Open investigations for the next session, in order:
+1. RENDERING — the remaining first-class half. DSH has no native audio player
+   (grep of the conversation/attachment client libs finds only MIME tables).
+   File attachments render as generic chips. The precedent seam exists though:
+   ds-bot already injects conversation.chat.node renderers keyed by node type
+   (AssistantCell, ToolCell, ...). Next question: can a node renderer shadow
+   file-attachment nodes for audio media types, rendering player+transcript?
+   Verify in the DSH client lib how chat.node keys resolve.
+2. Whether restoreDraftFiles' item kind for audio should be 'file' (as wired)
+   or a media-specific kind — verify createDrafts' treatment live.
+3. End-to-end: dictate in a Bot chat, confirm the sent message carries the wav
+   attachment with the transcription, survives restart, rides rotation/search.
+4. Spokenness behavior (design levels 2-3): the model sees transcription text
+   plus a file block; whether it needs explicit spokenness framing is a
+   behavior experiment, not yet scoped.
+
+Environment notes for this worktree: npm's shared cache at ~/.npm/_cacache has
+permission damage (EACCES, pre-existing, not ours to fix) — use
+--cache /tmp/npm-cache-voice-worktree for all installs. npm ci, npm ci --prefix
+../link and npm ci --prefix dev/harness are all required before build/test.
