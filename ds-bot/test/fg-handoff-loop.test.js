@@ -20,11 +20,11 @@ const settle = async (check, ms = 4000, label = 'condition not reached') => {
 
 const textOf = message => (message?.content ?? []).map(block => block.text ?? '').join('\n')
 
-async function createRealLoopRig(t, { prefs = {}, failFork = false, failForkAndCreate = false, holdFirstModel = false, holdFork = false, delayResolveMs = 0, enableFlushPersistence = true, durable = false, slowSessionId = 'dm-a' } = {}) {
+async function createRealLoopRig(t, { restoreState, prefs = {}, failFork = false, failForkAndCreate = false, holdFirstModel = false, holdFork = false, delayResolveMs = 0, enableFlushPersistence = true, durable = false, slowSessionId = 'dm-a', profileEditSession } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-fg-loop-'))
   const workDir = join(home, 'team')
   mkdirSync(workDir, { recursive: true })
-  writeFileSync(join(home, 'state.json'), JSON.stringify({
+  writeFileSync(join(home, 'state.json'), JSON.stringify(restoreState ?? {
     version: 1,
     mainBotIds: ['a'],
     workspaceId: 'w1',
@@ -113,6 +113,18 @@ async function createRealLoopRig(t, { prefs = {}, failFork = false, failForkAndC
         }
       }
 
+      if ((profileEditSession === options.sessionId || (profileEditSession && options.sessionId === 'r')) && !options.messages.some(m => m.role === 'tool')) {
+        const id = `call_${++callSeq}`
+        const relay = options.sessionId === 'r'
+        const name = relay ? 'group_relay' : 'update_bot'
+        const args = JSON.stringify(relay ? { roundId: 'test-round' } : { instructions: 'Confirmed group change' })
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+
       if (options.sessionId === slowSessionId && !options.messages.some(m => m.role === 'tool') && lastText.includes('run slow work')) {
         const id = `call_${++callSeq}`
         yield { type: 'block-start', index: 0, blockType: 'tool-call' }
@@ -124,7 +136,7 @@ async function createRealLoopRig(t, { prefs = {}, failFork = false, failForkAndC
 
       const reply = options.sessionId === 'dm-a' && options.messages.some(m => m.role === 'tool')
         ? 'Background slow work finished.'
-        : `Answered on ${options.sessionId}: ${lastText}`
+        : options.sessionId === profileEditSession ? '[pass]' : `Answered on ${options.sessionId}: ${lastText}`
       const list = repliesBySession.get(options.sessionId) ?? []
       list.push(reply)
       repliesBySession.set(options.sessionId, list)
@@ -1741,4 +1753,166 @@ test('real DSH ReactLoopAgent: confirmSessionFlushed waits through idle inbox.cl
 
   rig.firstModelGate.resolve()
   await dmA.whenIdle()
+})
+
+async function setupProfileCase(t, options = {}) {
+  const rig = await createRealLoopRig(t, { durable: true, ...options })
+  const room = { id: 'r', name: 'R', named: true, members: ['a'], sessions: { a: 'group-a' }, seq: 0, log: [] }
+  rig.rt.state.rooms.r = room
+  rig.rt.groupOwners.set('group-a', { botId: 'a', roomId: 'r' })
+  await rig.makeRealAgent('group-a')
+  rig.rt.live.set('group-a', { taskContext: { task: 'profile-test-task', hops: 0 } })
+  const tool = rig.rt.teamTools.find(x => x.name === 'update_bot')
+  const edit = text => tool.execute({ instructions: text }, { agent: { id: 'group-a' } })
+  return { ...rig, edit }
+}
+
+test('profile event: a real own-chat model turn preserves host, actor and original budget', async t => {
+  const rig = await setupProfileCase(t, { holdFirstModel: true })
+  assert.equal(await rig.edit('Checked change'), 'Updated Chief.')
+  await settle(() => rig.modelCallsBySession.get('dm-a') === 1)
+  assert.equal(rig.rt.live.get('dm-a')?.taskContext?.task, 'profile-test-task')
+  rig.firstModelGate.resolve()
+  await rig.agents.get('dm-a').whenIdle()
+  const messages = rig.agents.get('dm-a').session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.source.role === 'profile-change')
+  assert.equal(messages.length, 1)
+  const s = messages[0].data.source
+  assert.equal(s.senderName, 'DS Bot'); assert.equal(s.senderSessionId, 'a')
+  assert.equal(s.taskContext.task, 'profile-test-task'); assert.equal(s.taskContext.hops, 1)
+  assert.equal(rig.rt.state.botRouting.tasks['profile-test-task'], 1)
+  assert.equal(await rig.edit('Checked change'), 'Updated Chief.')
+  await rig.rt.recoverProfileNotices()
+  assert.equal(rig.rt.state.profileNotices.a, undefined)
+  assert.equal(rig.modelCallsBySession.get('dm-a'), 1)
+})
+
+for (const reason of ['off','selected','group-off','category','budget','hops','cycle','missing-parent','held','group-selected','local-agent']) test(`profile event: ${reason} saves profile but creates no waking obligation`, async t => {
+  const rig = await setupProfileCase(t)
+  const b = rig.rt.botOf('a'); const parent = rig.rt.live.get('group-a').taskContext
+  if (reason === 'off' || reason === 'selected') b.botResponse = { mode: reason }
+  if (reason === 'group-off') rig.rt.state.rooms.r.botResponse = { mode: 'off' }
+  if (reason === 'group-selected') rig.rt.state.rooms.r.botResponse = { mode: 'selected', allow: [] }
+  if (reason === 'local-agent') rig.rt.onLocalAgent = () => true
+  if (reason === 'category') b.responsibility = { preset: 'coder', categories: ['coding'] }
+  if (reason === 'budget') rig.rt.state.botRouting = { events: {}, tasks: { 'profile-test-task': 8 }, findings: {} }
+  if (reason === 'hops') parent.hops = 6
+  if (reason === 'cycle') parent.trail = ['a']
+  if (reason === 'missing-parent') rig.rt.live.delete('group-a')
+  if (reason === 'held') b.kickoff = { text: 'Greet the user.', from: null }
+  await rig.edit('Checked change'); await rig.rt.recoverProfileNotices()
+  assert.equal(rig.rt.botOf('a').instructions, 'Checked change')
+  assert.equal(rig.rt.state.profileNotices?.a, undefined)
+  assert.equal(rig.modelCallsBySession.get('dm-a') ?? 0, 0)
+})
+
+test('profile event: a pending mutation recovers into the current part, a consumed one does not', async t => {
+  const first = await setupProfileCase(t)
+  const gate = Promise.withResolvers(); const orig = first.rt.ensureCapabilities
+  first.rt.ensureCapabilities = async sid => { if (sid === 'dm-a') await gate.promise; return orig(sid) }
+  t.after(() => gate.resolve())
+  await first.edit('Durable change'); const pending = JSON.parse(readFileSync(join(first.home, 'state.json')))
+  assert.ok(pending.profileNotices.a); assert.equal(pending.botRouting.tasks['profile-test-task'], 1)
+  // New runtime from an on-disk snapshot; simulate the foreground part already having rotated.
+  pending.bots.a.sessionId = 'dm-new'; const second = await createRealLoopRig(t, { restoreState: pending, durable: true })
+  await second.makeRealAgent('dm-new'); await second.makeRealAgent('group-a')
+  await settle(() => second.modelCallsBySession.get('dm-new') === 1)
+  await second.agents.get('dm-new').whenIdle()
+  assert.equal(second.modelCallsBySession.get('dm-a') ?? 0, 0)
+  const consumed = JSON.parse(readFileSync(join(second.home, 'state.json')))
+  const third = await createRealLoopRig(t, { restoreState: consumed, durable: true }); await third.makeRealAgent('dm-new')
+  await third.rt.recoverProfileNotices()
+  assert.equal(third.modelCallsBySession.get('dm-new') ?? 0, 0); assert.equal(third.rt.state.botRouting.tasks['profile-test-task'], 1)
+  // Simulated first process must not dispatch when its gate is released during cleanup.
+  first.rt.state.profileNotices = {}; gate.resolve()
+})
+
+
+test('profile event: policy tightened after issuance stops an idle model before it runs', async t => {
+  const rig = await setupProfileCase(t)
+  const agent = rig.agents.get('dm-a'); const orig = agent.followup.bind(agent)
+  const queued = Promise.withResolvers()
+  agent.followup = message => { queued.resolve(message) }
+  await rig.edit('Pending change')
+  const notice = await queued.promise
+  rig.rt.botOf('a').botResponse = { mode: 'off' }
+  orig(notice); await agent.whenIdle()
+  assert.equal(rig.modelCallsBySession.get('dm-a') ?? 0, 0)
+  assert.equal(agent.session.snapshotEvents().some(e => e.type === 'user/message' && e.data.source?.role === 'profile-change'), false)
+})
+
+
+test('profile event: an admitted group turn executes update_bot and wakes the current own chat once', async t => {
+  const rig = await setupProfileCase(t, { profileEditSession: 'group-a' })
+  rig.rt.live.delete('group-a') // no injected task context; admission supplies it
+  const room = rig.rt.state.rooms.r
+  Object.assign(room, { mode: 'admin', admin: 'a', seen: {} })
+  const relay = await rig.makeRealAgent('r')
+  await rig.rt.resolveAgent('r') // install the relay's scoped tool on the real Agent
+  relay.followup(createUserMessage({ content: [{ type: 'text', text: 'Update your instructions' }], source: { kind: 'user' } }))
+  await relay.whenIdle()
+  await settle(() => rig.rt.botOf('a').instructions === 'Confirmed group change', 4000, 'real room round must execute the edit')
+  await rig.agents.get('group-a').whenIdle()
+  assert.equal(rig.rt.botOf('a').instructions, 'Confirmed group change')
+  await settle(() => rig.modelCallsBySession.get('dm-a') === 1, 4000, 'saved group edit must wake own chat')
+  await rig.agents.get('dm-a').whenIdle()
+  const own = rig.agents.get('dm-a').session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.source?.role === 'profile-change')
+  assert.equal(own.length, 1)
+  const source = own[0].data.source
+  assert.equal(source.role, 'profile-change'); assert.equal(source.senderName, 'DS Bot'); assert.equal(source.senderSessionId, 'a')
+  const parent = rig.agents.get('group-a').session.snapshotEvents().find(e => e.type === 'user/message' && e.data.source?.role === 'room').data.source.taskContext
+  assert.equal(parent.hops, 0); assert.ok(parent.task)
+  assert.deepEqual(source.taskContext, { task: parent.task, hops: 1, trail: ['a'] })
+  assert.equal(rig.rt.state.botRouting.tasks[parent.task], 1)
+  assert.equal(rig.modelCallsBySession.get('dm-a'), 1)
+  await settle(() => !rig.rt.roomActive('r'))
+})
+
+test('profile event: a pending notice follows a foreground switch before enqueue', async t => {
+  const rig = await setupProfileCase(t)
+  const dm = rig.agents.get('dm-a')
+  dm.followup(createUserMessage({ content: [{ type: 'text', text: 'Please run slow work' }], source: { kind: 'user' } }))
+  await rig.toolStarted.promise
+  const gate = Promise.withResolvers(), entered = Promise.withResolvers()
+  const resolve = rig.rt.resolveAgent
+  let trapped = false
+  rig.rt.resolveAgent = async (sid, ...args) => {
+    if (!trapped && sid === 'dm-a') { trapped = true; entered.resolve(); await gate.promise }
+    return resolve(sid, ...args)
+  }
+  t.after(() => gate.resolve())
+  await rig.edit('Change during rotation'); await entered.promise
+  const moved = await rig.rt.moveForegroundToBackground({ botId: 'a', expectedSessionId: 'dm-a' })
+  assert.equal(moved.moved, true); assert.notEqual(moved.sessionId, 'dm-a')
+  gate.resolve()
+  await settle(() => rig.modelCallsBySession.get(moved.sessionId) === 1)
+  await rig.agents.get(moved.sessionId).whenIdle()
+  const notices = a => a.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.source?.role === 'profile-change')
+  assert.equal(notices(dm).length, 0); assert.equal(notices(rig.agents.get(moved.sessionId)).length, 1)
+  assert.equal(rig.rt.state.profileNotices.a, undefined)
+  rig.toolGate.resolve(); await dm.whenIdle()
+})
+
+test('profile event: update_bot executed in its own chat gets a tool result, not a second turn', async t => {
+  const rig = await createRealLoopRig(t, { durable: true, profileEditSession: 'dm-a' })
+  await rig.rt.ensureCapabilities('dm-a')
+  const dm = rig.agents.get('dm-a')
+  dm.followup(createUserMessage({ content: [{ type: 'text', text: 'Update your instructions' }], source: { kind: 'user' } }))
+  await dm.whenIdle()
+  assert.equal(rig.rt.botOf('a').instructions, 'Confirmed group change')
+  assert.equal(rig.modelCallsBySession.get('dm-a'), 2) // tool call then answer in the original turn
+  const inputs = dm.session.snapshotEvents().filter(e => e.type === 'user/message')
+  assert.equal(inputs.filter(e => e.data.source?.kind === 'user').length, 1)
+  assert.equal(inputs.some(e => e.data.source?.role === 'profile-change'), false)
+  assert.equal(dm.session.snapshotEvents().filter(e => e.type === 'turn/start').length, 1)
+  assert.equal(rig.rt.state.profileNotices?.a, undefined)
+})
+
+test('profile event: a superseded notification cannot start a turn', async t => {
+  const rig = await setupProfileCase(t)
+  const dm = rig.agents.get('dm-a'), deliver = dm.followup.bind(dm), queued = []
+  dm.followup = m => { queued.push(m) }
+  await rig.edit('Earlier'); await settle(() => queued.length === 1)
+  await rig.edit('Current'); await settle(() => queued.length === 2)
+  deliver(queued[0]); await dm.whenIdle(); assert.equal(rig.modelCallsBySession.get('dm-a') ?? 0, 0)
+  deliver(queued[1]); await dm.whenIdle(); assert.equal(rig.modelCallsBySession.get('dm-a'), 1)
 })

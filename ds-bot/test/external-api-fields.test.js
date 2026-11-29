@@ -36,7 +36,7 @@ test('team management accepts only safe fields and always supplies a non-user ac
     body => routes.service.updateBot(principal, bot.id, body),
     body => routes.service.updateGroup(principal, room.id, body),
   ]
-  for (const field of ['permission', 'browserGrants', 'workDir', 'changeEngine', 'engine', 'computer', 'private', 'admin', 'unknown', 'section', 'sectionId']) {
+  for (const field of ['permission', 'browserGrants', 'workDir', 'changeEngine', 'engine', 'computer', 'private', 'admin', 'unknown', 'section', 'sectionId', 'profileNoticeVersion', 'profileNotices']) {
     for (const operation of operations) {
       await assert.rejects(() => operation({ [field]: false }), error => error.status === 400 && error.message.includes(field))
     }

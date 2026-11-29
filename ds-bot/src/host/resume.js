@@ -547,7 +547,7 @@ export function install(rt) {
       })
       return true
     }
-    if (record.resumed) return false
+    if (record.resumed || record.trigger?.role === 'profile-change') return false
     // Resolve by logical address: a closed/retired background task never falls back to
     // the Bot's private foreground chat.
     const address = returnAddress(bot, sessionId)
@@ -1765,6 +1765,9 @@ export function install(rt) {
     await rt.load()
     if (rt.readOnly() !== undefined) return
     ensureRecoveredBeforeReplay()
+    if (Object.keys(rt.state.profileNotices ?? {}).length) {
+      await rt.recoverProfileNotices().catch(error => rt.warn('ds-bot: recovering profile notices failed: %s', error))
+    }
     recoveredSnapshotPending = false
     if ((coord?.listTerminalMarkers?.().length ?? 0) > 0) {
       await reconcileTerminalMarkers().catch(error => rt.warn('ds-bot: reconciling terminal markers failed: %s', error))
@@ -1926,7 +1929,7 @@ export function install(rt) {
           .then(() => {
             if (rt.readOnly() === undefined) {
               ensureRecoveredBeforeReplay()
-              if (recoveredSnapshotPending) {
+              if (recoveredSnapshotPending || Object.keys(rt.state.profileNotices ?? {}).length) {
                 recoveredSnapshotPending = false
                 return resumeAll()
               }

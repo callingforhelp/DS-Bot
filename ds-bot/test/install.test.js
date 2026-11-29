@@ -77,6 +77,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: lost hand-offs',
     'on agent/pre-step',
     'on agent/pre-step',
+    'on agent/pre-step', // consume the host-issued profile notice before model entry
     'effect ds-bot: privacy cache',
     'on tools/execute',
     'on session-manager/session-deleted',

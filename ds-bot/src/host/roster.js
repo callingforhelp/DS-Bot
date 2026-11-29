@@ -1,6 +1,7 @@
 // Roster: creating, changing, and deleting Bots and group chats, the Main Bot role, and
 // the first Main Bot of a new team.
 import { isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds } from './threads.js'
+import { installProfileNotices } from './profile-notice.js'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
@@ -60,6 +61,7 @@ function cleanBrowserGrants(input) {
 
 export function install(rt) {
   const { ctx, defaults, state } = rt
+  const profileNotices = installProfileNotices(rt)
 
   let bootstrapping = null
 
@@ -686,6 +688,7 @@ export function install(rt) {
   }
 
   async function updateBot(id, patch, actorId, fromSessionId) {
+    const parent = rt.live.get(fromSessionId)?.taskContext
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     if (patch.permission !== undefined && actorId !== undefined) throw new Error('Only the user can change approval and sandbox settings')
@@ -853,7 +856,6 @@ export function install(rt) {
       if (extraDirs.length === 0) delete bot.extraDirs
       else bot.extraDirs = extraDirs
     }
-    await rt.save()
     // The system prompt reads the live profile every turn, but a Session with
     // several rounds behind it follows the old kickoff's pull until a message
     // lands; notify the Bot's chat so the next turn honors the new profile.
@@ -866,8 +868,12 @@ export function install(rt) {
     // that made the edit; a notice there would only buy it a second, unsolicited
     // reply. The same edit made from a group Session reaches no own-chat turn, so
     // the notice still goes out.
-    const selfEditInChat = actorId === bot.id && fromSessionId === rt.chatOf(bot.id)
-    if (notes.length > 0 && bot.kickoff === undefined && !selfEditInChat) {
+    const changed = notes.length > 0
+    const event = changed ? profileNotices.stage(bot, actorId, fromSessionId, parent, notes.join('\n')) : undefined
+    await rt.save({ required: event !== undefined })
+    if (event) {
+      void profileNotices.send(event).catch(error => rt.warn('ds-bot: profile notice pending: %s', error.message))
+    } else if (changed && bot.kickoff === undefined && actorId !== bot.id) {
       void rt.deliver({ fromId: actorId, toId: bot.id, text: notes.join('\n'), role: 'update',
         parent: rt.live.get(fromSessionId)?.taskContext })
         .catch(error => rt.warn('ds-bot: profile update for %s not delivered: %s', bot.name, error?.message ?? error))

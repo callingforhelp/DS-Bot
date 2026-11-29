@@ -35,7 +35,7 @@ import { createRoomReports } from './room-reports.js'
 import { failureLine } from './turns.js'
 import { parseBook } from './ledger.js'
 import { addressedMembers, roomNote, roomRequest, roomResult } from './room-message.js'
-import { BotResponseRefusal, reviewFixOf } from './bot-response-policy.js'
+import { BotResponseRefusal, newTaskContext, reviewFixOf } from './bot-response-policy.js'
 
 const ROOM_LOG_MAX = 60
 const ROOM_FIRST_LOOK = 12
@@ -1974,7 +1974,7 @@ export function install(rt) {
       const { all, found } = mentionsIn(line.text, members)
       const note = all || found.length > 0 ? 'the user mentioned you' : 'new message from the user'
       const { speakers, ordered } = openingCall(room, { text: line.text })
-      callIn(round, speakers, note, undefined, { ordered })
+      callIn(round, speakers, note, undefined, { ordered, parent: newTaskContext() })
     }
     releaseParked(room, round)
     void rt.save().catch(() => {})
@@ -2534,7 +2534,7 @@ export function install(rt) {
       rt.goalUserMessage?.(room.id)
       const { all, found } = mentionsIn(post.text ?? '', members)
       const { speakers, ordered } = openingCall(room, { text: post.text ?? '' })
-      callIn(round, speakers, all || found.length > 0 ? 'the user mentioned you' : 'new message from the user', undefined, { ordered })
+      callIn(round, speakers, all || found.length > 0 ? 'the user mentioned you' : 'new message from the user', undefined, { ordered, parent: post.parent })
     }
     releaseParked(room, round)
     round.nudge?.()

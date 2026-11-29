@@ -124,6 +124,8 @@ test('an instructions change lands as a message in the Bot chat', async (t) => {
   assert.equal(await tool('update_bot', { instructions: 'Own fix' }, 'b2'), 'Updated Writer.')
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(sent.length, 1)
+  // The tool belongs to an active group turn; the wake must use that same budget.
+  rt.live.set('g3', { taskContext: { task: 'group-profile-test', hops: 0 } })
   assert.equal(await tool('update_bot', { instructions: 'From the group' }, 'g3'), 'Updated Coder.')
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(sent.length, 2)
@@ -139,4 +141,16 @@ test('a Bot whose greeting is still held gets no notice before its model pick', 
   assert.equal((await call('update-bot', { id: 'b3', instructions: 'Ship the fix' })).ok, true)
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(sent.length, 0)
+})
+
+
+test('profile notices preserve actual user and Main Bot authorities', async t => {
+  const { call, tool, sent, stop } = start(); t.after(stop)
+  await call('update-bot', { id: 'b2', instructions: 'User edit' })
+  await tool('update_bot', { bot: 'Writer', instructions: 'Main edit' }, 'm1')
+  for (let i = 0; i < 100 && sent.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5))
+  const [user, peer] = sent.map(x => x.message.source)
+  assert.equal(user.role, 'update'); assert.equal(user.senderName, 'You'); assert.equal(user.senderSessionId, undefined)
+  assert.equal(peer.role, 'update'); assert.equal(peer.senderSessionId, 'm1'); assert.equal(peer.routing.sender, 'm1')
+  assert.equal(peer.routing.recipient, 'b2')
 })
