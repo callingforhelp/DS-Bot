@@ -126,3 +126,15 @@ Remaining increments in order: (2) admission lane + unified message creation,
 (3) model-assembly substitution of transcription for audio blocks (mirror the
 image-to-OCR substitution point), (4) blob offload lifecycle, (5) client
 composer + bubble rendering, (6) spokenness metadata + modality stickiness.
+
+## Architectural finding: offload-at-birth replaces the image offload lifecycle
+
+DSH hardcodes MESSAGE_PROJECTION_EVENT_TYPES = ["image/offload"] in
+dsh-session/lib/index.js — plugins cannot register a voice/offload projection,
+and hard rule 1 forbids patching DSH. This constraint forces the better design:
+images need post-hoc offload because users paste them inline and sessions grow,
+but voice messages are created by the system itself, so the audio bytes never
+enter the session JSONL in the first place. Admission stores the audio as an
+attachment (reusing the staged-upload machinery); the content block carries the
+attachmentId reference and no inline bytes from birth. Increments 2 (admission)
+and 4 (offload) collapse into one: there is no post-hoc offload pass for voice.

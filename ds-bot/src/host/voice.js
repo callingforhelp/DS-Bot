@@ -108,16 +108,39 @@ export function installVoice(rt) {
     { type: 'text', text: transcription, role: 'transcription' },
   ]
 
-  // Admission: raw audio becomes a unified voice message. A failed transcription
-  // never drops the message — the canonical text marks the failure honestly so
-  // rotation, notes and search never treat fabricated words as spoken ones.
-  async function admitVoice(attachment, sessionId) {
-    const reading = await voiceReading(attachment, sessionId)
+  // Admission: raw audio becomes a unified voice message. The bytes are stored
+  // as an attachment at birth — the block carries only the reference, so the
+  // session record never holds audio (the image offload lifecycle is unneeded
+  // and unavailable to plugins). The transcription cache keys on the storage id.
+  // A failed transcription never drops the message: the canonical text marks
+  // the failure honestly so rotation, notes and search never treat fabricated
+  // words as spoken ones.
+  async function admitVoice(input, sessionId) {
+    if (typeof rt.attachments?.store !== 'function') throw new Error('no attachment storage is available')
+    const storedRef = await rt.attachments.store(input.data ?? input.audioBase64, {
+      kind: 'voice',
+      ...(input.language === undefined ? {} : { language: input.language }),
+      ...(input.durationMs === undefined ? {} : { durationMs: input.durationMs }),
+      ...(input.name === undefined ? {} : { name: input.name }),
+    })
+    const attachment = {
+      attachmentId: storedRef.attachmentId,
+      ...(input.language === undefined ? {} : { language: input.language }),
+      ...(input.durationMs === undefined ? {} : { durationMs: input.durationMs }),
+      ...(input.name === undefined ? {} : { name: input.name }),
+    }
+    const reading = await voiceReading({ ...attachment, data: input.data ?? input.audioBase64 }, sessionId)
     if (reading !== null) return voiceMessageContent(attachment, reading.text)
     return [
       { type: 'audio', attachment },
       { type: 'text', text: '[transcription unavailable]', role: 'transcription' },
     ]
+  }
+
+  // Playback resolution: the bytes behind a stored voice attachment.
+  async function resolveVoiceAudio(attachmentId) {
+    if (typeof rt.attachments?.resolve !== 'function') return undefined
+    return rt.attachments.resolve(attachmentId)
   }
 
   const audioLabel = attachment => (attachment.name
@@ -190,7 +213,7 @@ export function installVoice(rt) {
     })
   }
 
-  const api = { voiceReading, voiceMessageContent, voiceOffloadTargets, admitVoice, audioAsText, substituteVoice, hearsAudio }
+  const api = { voiceReading, voiceMessageContent, voiceOffloadTargets, admitVoice, audioAsText, substituteVoice, hearsAudio, resolveVoiceAudio }
   if (typeof ctx.onDispose === 'function') ctx.onDispose(() => writing.catch(() => {}))
   return api
 }

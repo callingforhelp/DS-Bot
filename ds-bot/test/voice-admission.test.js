@@ -7,17 +7,28 @@ import { installVoice } from '../src/host/voice.js'
 
 const fixture = (transcribe) => {
   const home = mkdtempSync(join(tmpdir(), 'dsbot-voice-admit-'))
-  const rt = { home, ctx: {}, warn: () => {}, speech: { transcribe } }
+  let seq = 0
+  const rt = {
+    home,
+    ctx: {},
+    warn: () => {},
+    speech: { transcribe },
+    attachments: {
+      store: async (bytes, meta) => ({ attachmentId: `att-${++seq}` }),
+      resolve: async () => 'QUJD',
+    },
+  }
   return { api: installVoice(rt), rt }
 }
 const attachment = { attachmentId: 'att-9', data: 'QUJD', language: 'en' }
+const input = { data: 'QUJD', language: 'en' }
 
 test('admitVoice returns audio payload and transcription as one content array', async () => {
   const { api } = fixture(async () => ({ text: 'ship it', providerId: 'sensevoice' }))
-  const content = await api.admitVoice(attachment, 's1')
+  const content = await api.admitVoice(input, 's1')
   assert.equal(content.length, 2)
   assert.equal(content[0].type, 'audio')
-  assert.equal(content[0].attachment.attachmentId, 'att-9')
+  assert.ok(content[0].attachment.attachmentId, 'the block carries the storage reference')
   assert.equal(content[1].type, 'text')
   assert.equal(content[1].text, 'ship it')
   assert.equal(content[1].role, 'transcription')
@@ -25,7 +36,7 @@ test('admitVoice returns audio payload and transcription as one content array', 
 
 test('admitVoice with a failed transcription still delivers, honestly marked', async () => {
   const { api } = fixture(async () => { throw new Error('service down') })
-  const content = await api.admitVoice(attachment, 's1')
+  const content = await api.admitVoice(input, 's1')
   assert.equal(content.length, 2, 'the voice message is not dropped when transcription fails')
   assert.equal(content[0].type, 'audio')
   assert.equal(content[1].type, 'text')
