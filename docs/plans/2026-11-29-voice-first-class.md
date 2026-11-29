@@ -1,0 +1,81 @@
+# Voice as a first-class message citizen
+
+Status: design, unverified. Spike not yet run. Branch: feat/voice-first-class.
+
+## The problem, grounded in the current build
+
+Voice today is two disconnected surfaces, neither first-class
+(composer.js: "dictation mic and the voice-chat button. The shell's send
+button stays the submit path"):
+
+1. The dictation mic — transcribeWave() turns speech into composer text.
+   The sent message is plain text; no trace it was ever spoken. Voice is a
+   keyboard alternative.
+2. The voice-chat button — a separate mode beside the conversation,
+   disconnected from the normal stream.
+
+What users mean by first-class: a voice message exists as ONE object that is
+both playable audio and its transcription — in the same conversation stream,
+searchable, referenceable, survivable across compaction, with Bots able to
+respond in kind. Voice is a property of the message, not a separate mode and
+not a disposable input method.
+
+## The core design move
+
+Messages are already multi-block (content is an array of typed blocks).
+First-class voice adds a block type, not a new message kind:
+
+    content: [
+      { type: 'audio', ref: <blob>, duration, ... },
+      { type: 'text',  text: <transcription>, role: 'transcription' }
+    ]
+
+Division of labor: THE TRANSCRIPTION IS THE CANONICAL TEXT; the audio is the
+payload. Everything rebuilt in the room-compaction chapter — ledger, rotation
+sizing, notes, search — operates on text. If transcription is canonical,
+voice messages survive compaction, appear in room notes, stay searchable, and
+count correctly in token accounting WITH ZERO CHANGES to that machinery.
+Audio lives in blob storage (attachments/, blob_storage/ already exist in the
+data home), never enters token accounting, playback only.
+
+## Behavior levels, in build order
+
+1. Unified voice message: speak, transcribe, send one object; one bubble with
+   player plus transcript.
+2. Spokenness as metadata: the Bot receives the transcription marked as
+   spoken input. Spoken input changes what a good reply is — conversational,
+   short, no markdown read aloud.
+3. Modality stickiness: voice in, voice out; in a spoken thread the Bot's
+   replies get TTS by default. Modality attaches to the conversation, not a
+   mode switch.
+4. Search and memory: transcription indexed; mostly free if 1-3 are right.
+
+Explicit non-goals for this design: streaming transcription, barge-in,
+real-time interaction. Those are a separate, harder project on top.
+
+## The decisive unknown (read, never patch — hard rule 1)
+
+Does the DSH session pipeline carry non-text content blocks end to end —
+admission, JSONL persistence, model-request assembly, rendering?
+
+- If yes: clean implementation.
+- If no: fallback is audio-as-attachment-reference inside a text block —
+  uglier internally, still unified at the user-visible level.
+
+## Execution plan
+
+1. SPIKE (hours): trace one {type:'audio'} content block through the harness
+   DSH pipeline. Needs the deepseek-harness checkout restored (it was missing
+   at ../deepseek-harness as of 2026-11-28). The answer shapes everything.
+2. This design doc, critiqued by a multi-model panel before implementation.
+3. Thinnest proof slice: one voice message in a Bot's own chat — audio plus
+   transcription as one object, rendering both, surviving a restart. Prove
+   the schema before building levels 2-4.
+
+## Context from the parent chapter
+
+Built on fix/upstream-reintegration-20261128 @ 8b53c6de: rotation, exactly-once
+delivery, crash recovery are proven — a voice turn is still a turn. Test
+contract: ds-bot/test/group-trace.test.js 23/23, room-compaction.test.js 9/9
+were green at the branch point. Harness invocation needs the resolver:
+node --import ./test/harness-resolve.mjs --test ...
