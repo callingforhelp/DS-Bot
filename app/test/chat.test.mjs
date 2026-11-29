@@ -60,6 +60,7 @@ const effect = (make, deps) => {
 const field = {
   style: {}, scrollHeight: 0, selectionStart: 0, selectionEnd: 0,
   focus() {}, closest: () => null, contains: () => false,
+  getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
   addEventListener() {}, removeEventListener() {}, abort() {},
 }
 class TestComponent {
@@ -213,11 +214,11 @@ const plain = value => JSON.parse(JSON.stringify(value))
 
 // Mounts a Bot's chat with `prefs` in the roster, types a draft, and returns the
 // send log plus the rendered tree accessor.
-const view = (prefs, ready = true, question, { ui = {} } = {}) => {
+const view = (prefs, ready = true, question, { ui = {}, roster: rosterExtras = {}, actions: actionExtras = {} } = {}) => {
   const listeners = new Set()
   const sent = []
   const answered = []
-  const roster = { ready, prefs, byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {}, questions: question ? { b1: question } : {} }
+  const roster = { ready, prefs, byId: { b1: { id: 'b1', name: 'Bot' } }, roomsById: {}, questions: question ? { b1: question } : {}, ...rosterExtras }
   const team = {
     actions: {
       noteSent() {},
@@ -228,6 +229,7 @@ const view = (prefs, ready = true, question, { ui = {} } = {}) => {
       canReferenceChat: () => false,
       answerQuestion: async (sessionId, id, answer) => { answered.push([sessionId, id, answer]) },
       dismissQuestion() {},
+      ...actionExtras,
     },
     hooks: {
       useRoster: select => select(roster),
@@ -954,4 +956,61 @@ test('adaptRoomItem preserves presented files on group Bot messages for ChatRows
   const adapted = adaptRoomItem({ id: 'r1:0', kind: 'bot', botId: 'b1', name: 'Writer', text: 'Ready.', time: 100, files: [file] })
   assert.equal(adapted.kind, 'post')
   assert.deepEqual(adapted.presented, [file])
+})
+
+// The composer's execution-environment chip and the Cloud handoff dock are the
+// plugin's own components (ds-bot/src/client/runtime-pill.js); the native window
+// composes them into its chat from the same roster. These tests fail if the
+// window stops drawing them, or if their buttons stop reaching the plugin actions.
+test('the composer shows the execution-environment chip and hands the session off to Cloud', async () => {
+  const calls = []
+  const chat = view({}, true, undefined, {
+    roster: { cloudRuntime: { configured: true, controllerOnline: true, sessions: { b1: { location: 'local', phase: 'idle' } } } },
+    actions: {
+      cloudStatus: async () => { calls.push(['status']) },
+      cloudPreflight: async sessionId => { calls.push(['preflight', sessionId]); return { isGitRepo: true, defaultScope: 'branch', dirtyCount: 0 } },
+      handoffToCloud: async payload => { calls.push(['to-cloud', payload]) },
+      handoffToLocal: async payload => { calls.push(['to-local', payload]) },
+    },
+  })
+  const chip = all(chat.tree(), n => n.props?.className === 'bt-rt-chip')[0]
+  assert.ok(chip, 'the composer draws the execution-environment chip')
+  assert.deepEqual(plain(all(chip, n => n.props?.className === 'bt-rt-chip-label')[0]?.props.children), ['Local'])
+  chip.props.onClick()
+  const segments = all(chat.tree(), n => n.props?.className === 'bt-rt-seg-btn')
+  assert.equal(segments.length, 2, 'the chip opens the Local/Cloud switcher')
+  segments[1].props.onClick()
+  const go = all(chat.tree(), n => n.props?.className === 'bt-mini bt-rt-go')[0]
+  assert.ok(go, 'switching the target offers Hand off to Cloud')
+  assert.equal(go.props.disabled, false)
+  go.props.onClick()
+  await tick()
+  await tick()
+  assert.deepEqual(plain(calls.filter(([kind]) => kind === 'to-cloud')), [
+    ['to-cloud', { sessionId: 'b1', scope: 'branch', pushWip: true, note: '' }],
+  ])
+  assert.deepEqual(plain(calls.filter(([kind]) => kind === 'preflight')), [['preflight', 'b1']])
+  chat.unmount()
+})
+
+test('a Cloud handoff transition shows in the composer dock and dismisses through the plugin action', () => {
+  const dismissed = []
+  const chat = view({}, true, undefined, {
+    roster: {
+      cloudRuntime: {
+        configured: true,
+        controllerOnline: true,
+        sessions: { b1: { location: 'cloud', phase: 'idle', lastTransition: { id: 't1', direction: 'to-cloud', machineName: 'ds-bot-dsh', branch: 'main', summary: 'Ready on Cloud' } } },
+      },
+    },
+    actions: { dismissCloudHandoff: async sessionId => { dismissed.push(sessionId) } },
+  })
+  const dock = all(chat.tree(), n => n.props?.className === 'bt-rt-dock')[0]
+  assert.ok(dock, 'a handoff transition draws the Cloud handoff dock')
+  assert.deepEqual(plain(all(dock, n => n.props?.className === 'bt-rt-card-title')[0]?.props.children), ['Handed off to Cloud'])
+  const close = all(dock, n => n.props?.className === 'bt-icon-btn bt-rt-close')[0]
+  assert.ok(close, 'the dock can be dismissed')
+  close.props.onClick()
+  assert.deepEqual(dismissed, ['b1'])
+  chat.unmount()
 })

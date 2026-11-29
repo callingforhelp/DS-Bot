@@ -377,6 +377,9 @@ export function createTeam() {
     const current = roster.getSnapshot()
     const changed = {}
     if (value.readOnly !== undefined && (value.readOnly ?? null) !== (current.readOnly ?? null)) changed.readOnly = value.readOnly
+    // Handoff progress arrives on the live feed without a new revision; the Bot
+    // views' runtime chip and Cloud handoff dock read it from the roster.
+    if (value.cloudRuntime !== undefined && JSON.stringify(value.cloudRuntime) !== JSON.stringify(current.cloudRuntime ?? null)) changed.cloudRuntime = value.cloudRuntime
     if (value.connectors !== undefined && JSON.stringify(value.connectors) !== JSON.stringify(current.connectors ?? [])) changed.connectors = value.connectors
     if (value.capabilityStatuses !== undefined && JSON.stringify(value.capabilityStatuses) !== JSON.stringify(current.capabilityStatuses ?? {})) changed.capabilityStatuses = value.capabilityStatuses
     if (value.learning !== undefined && JSON.stringify(value.learning) !== JSON.stringify(current.learning ?? {})) changed.learning = value.learning

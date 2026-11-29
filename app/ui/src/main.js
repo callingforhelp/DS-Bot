@@ -27,6 +27,7 @@ import { PASTE_CSS } from '../../../ds-bot/src/client/paste-card.js'
 import { PRIVACY_CSS } from '../../../ds-bot/src/client/privacy-page.js'
 import { PROVIDERS_CSS } from '../../../ds-bot/src/client/providers-page.js'
 import { QUEUE_CSS } from '../../../ds-bot/src/client/queue-dock.js'
+import { RUNTIME_CSS } from '../../../ds-bot/src/client/runtime-pill.js'
 import { SCHEDULE_CSS } from '../../../ds-bot/src/client/schedules.js'
 import { APPEARANCE_PAGE_CSS } from '../../../ds-bot/src/client/appearance-page.js'
 import { SHORTCUTS_PAGE_CSS } from '../../../ds-bot/src/client/shortcuts-page.js'
@@ -76,7 +77,7 @@ for (const [tag, text] of [
   ['conversation', CONVERSATION_CSS + PASTE_CSS + OPENING_CSS + USER_MESSAGE_CSS + WIDGET_CSS + CHANGES_CSS + HANDOFF_CSS + TURN_ERROR_CSS + QUEUE_CSS + ANNOTATION_CSS],
   ['secrets', SECRET_CSS], ['providers', PROVIDERS_CSS + SERVICES_CSS], ['connectors', CONNECTOR_CSS + CONNECTORS_PAGE_CSS + IM_CSS],
   ['models', MODEL_CSS + FOLDER_CSS + BOT_SETTINGS_CSS + BOT_MODELS_CSS + AGENT_CARDS_CSS + AVATAR_LIBRARY_CSS + GROUP_SETTINGS_CSS],
-  ['panel', BROWSER_CSS + COMPUTER_CSS + SIDE_CSS + GOAL_CSS + TASK_CSS + TASKS_CSS + LEARNING_CSS],
+  ['panel', BROWSER_CSS + COMPUTER_CSS + SIDE_CSS + GOAL_CSS + TASK_CSS + TASKS_CSS + LEARNING_CSS + RUNTIME_CSS],
   ['usage', USAGE_CSS], ['schedules', SCHEDULE_CSS], ['appearance', APPEARANCE_PAGE_CSS], ['shortcuts', SHORTCUTS_PAGE_CSS],
   ['feedback', FEEDBACK_CSS], ['privacy', PRIVACY_CSS], ['about', ABOUT_CSS], ['members', MEMBER_CSS],
 ]) installStyles(text, tag)
