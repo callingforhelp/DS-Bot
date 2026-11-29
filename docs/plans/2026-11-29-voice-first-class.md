@@ -98,3 +98,31 @@ on the image pattern: audio block + transcription block in one message, blob
 offload with the same offloaded-flag lifecycle, attachment refs into
 blob storage. The implementation study starts at images.js — its lifecycle
 (admission, offload, persistence, model assembly, rendering) is the template.
+
+## Implementation findings: the admission path (2026-11-29, increment 1 done)
+
+Increment 1 committed (6701a7c3): voice.js transcription cache, unified
+message shape, offload scan — 6/6 tests green. NOT yet wired anywhere.
+
+Admission-path architecture, mapped for increment 2 (channel.js ~1395-1445):
+
+- Sending goes through session-command-run. Attachments arrive as ids into
+  TWO separate staging maps: `staged` (images) and `stagedFiles` (generic
+  files), claimed and uploaded to DSH only after validation.
+- The lanes are type-specific, not generic: voice needs either a third
+  `stagedAudio` lane mirroring the image lane, or a deliberate decision to
+  generalize the file lane. Design decision required here — the audio lane
+  is cleaner (keeps type:'audio' semantics end-to-end) but touches more code.
+- body.images / body.files are id arrays validated for duplicates; voice adds
+  body.audio in the same shape.
+- The transcription timing question: transcribe BEFORE send (composer already
+  does transcribeWave for dictation — reuse) vs after admission (host-side,
+  asynchronous, message says "transcribing…" briefly). Composer-side is
+  simpler and gives the user edit-before-send for free; host-side is more
+  robust for API/IM-originated voice. Recommend: composer-side for the
+  composer, host-side voiceReading cache as the backstop for everything else.
+
+Remaining increments in order: (2) admission lane + unified message creation,
+(3) model-assembly substitution of transcription for audio blocks (mirror the
+image-to-OCR substitution point), (4) blob offload lifecycle, (5) client
+composer + bubble rendering, (6) spokenness metadata + modality stickiness.
