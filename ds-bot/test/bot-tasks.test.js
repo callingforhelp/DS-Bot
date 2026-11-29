@@ -700,10 +700,12 @@ test('nested task_* tools and interactive cards (ask_user/show_view/request_secr
   const task = env.rt.botOf('a').tasks[0]
   const taskAgent = env.agentMap.get(task.sessionId)
 
-  for (const name of ['task_start', 'task_send', 'task_stop', 'task_list', 'task_read', 'task_accept']) {
+  for (const name of ['task_start', 'task_send', 'task_stop', 'task_list', 'task_read', 'task_accept', 'task_dismiss']) {
     const args = name === 'task_accept'
       ? { task: task.id, resultNotice: 'a'.repeat(24), evidence: 'Checked the result.' }
-      : { title: 'Sub', brief: 'Nested', task: task.id, text: 'hi' }
+      : name === 'task_dismiss'
+        ? { task: task.id, resultNotice: 'a'.repeat(24), reason: 'No result to accept.' }
+        : { title: 'Sub', brief: 'Nested', task: task.id, text: 'hi' }
     const res = await env.tool(name).execute(args, execOf(taskAgent))
     assert.match(res, /cannot manage other background tasks/i, `${name} must be refused inside a background task`)
   }
@@ -1011,11 +1013,86 @@ test('an opted-in normal run without a reply cannot be accepted', async (t) => {
   await endDraft(env, task, '   ', 'completed')
   const report = env.deliveries.find(d => d.role === 'task-report' && d.taskId === task.id)
   assert.match(report.text, /No result was recorded to accept/)
+  assert.match(report.text, /task_dismiss/)
+  assert.doesNotMatch(report.text, /use task_accept/)
   assert.equal(task.needsFollowUp, true)
   assert.equal(task.resultNoReply, true)
-  assert.doesNotMatch(await env.tool('task_list').execute({}, owner), /result notice/)
+  const listed = await env.tool('task_list').execute({}, owner)
+  assert.match(listed, /close with task_dismiss/)
+  assert.match(listed, new RegExp(`result notice ${task.resultNotice}`))
   assert.match(await env.tool('task_accept').execute({ task: task.id, resultNotice: task.resultNotice, evidence: 'Checked the run.' }, owner), /No matching reviewable result/)
   assert.equal(savedTeam(env).bots.b.tasks[0].needsFollowUp, true)
+})
+
+test('dismiss closes an empty follow-up without accepting it, and a real result cannot be dismissed', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  const owner = execOf(env.agentMap.get('dm-b'))
+  const other = execOf(env.agentMap.get('dm-a'))
+  await env.tool('task_start').execute({ title: 'Return a draft', brief: 'Return the full draft.', review_result: true }, owner)
+  const [empty] = env.rt.botOf('b').tasks
+  await endDraft(env, empty, '   ', 'completed')
+  const reason = 'The run ended before it wrote the draft, so there is nothing to accept.'
+  assert.match(await env.tool('task_dismiss').execute({ task: empty.id, resultNotice: empty.resultNotice, reason: '   ' }, owner), /1–300 characters/)
+  assert.match(await env.tool('task_dismiss').execute({ task: empty.id, resultNotice: empty.resultNotice, reason }, other), /No matching empty follow-up/)
+  assert.equal(savedTeam(env).bots.b.tasks[0].needsFollowUp, true)
+  assert.match(await env.tool('task_dismiss').execute({ task: empty.id, resultNotice: empty.resultNotice, reason }, owner), /was not accepted/)
+  const closed = savedTeam(env).bots.b.tasks[0]
+  assert.equal(closed.needsFollowUp, undefined)
+  assert.equal(closed.ownerAcceptance, undefined)
+  assert.equal(closed.resultUnread, false)
+  assert.equal(closed.resultNoReply, true)
+  assert.equal(closed.followUpDisposition.kind, 'dismissed')
+  assert.equal(closed.followUpDisposition.reason, reason)
+  assert.equal(closed.followUpDisposition.resultNotice, empty.resultNotice)
+  assert.ok(Number.isInteger(closed.followUpDisposition.dismissedAt))
+  assert.match(await env.tool('task_accept').execute({ task: empty.id, resultNotice: empty.resultNotice, evidence: 'Checked the run.' }, owner), /No matching reviewable result/)
+  assert.match(await env.tool('task_dismiss').execute({ task: empty.id, resultNotice: empty.resultNotice, reason: 'A later reason must not replace the first.' }, owner), /was not accepted/)
+  assert.equal(savedTeam(env).bots.b.tasks[0].followUpDisposition.reason, reason)
+  const reloaded = await startEnv({ team: savedTeam(env) })
+  t.after(reloaded.stop)
+  assert.deepEqual(reloaded.rt.botOf('b').tasks[0].followUpDisposition, closed.followUpDisposition)
+  assert.equal(reloaded.rt.taskViewOf(reloaded.rt.botOf('b'))[0].needsFollowUp, undefined)
+  assert.equal(reloaded.rt.taskViewOf(reloaded.rt.botOf('b'))[0].resultNoReply, true)
+
+  await env.tool('task_start').execute({ title: 'Keep the draft', brief: 'Return the full draft.', review_result: true }, owner)
+  const written = env.rt.botOf('b').tasks.at(-1)
+  await endDraft(env, written, 'The library reopens on Tuesday.', 'completed')
+  assert.equal(written.needsFollowUp, true)
+  assert.match(await env.tool('task_dismiss').execute({ task: written.id, resultNotice: written.resultNotice, reason }, owner), /No matching empty follow-up/)
+  assert.equal(savedTeam(env).bots.b.tasks.find(task => task.id === written.id).needsFollowUp, true)
+  assert.equal(savedTeam(env).bots.b.tasks.find(task => task.id === written.id).ownerAcceptance, undefined)
+  assert.equal(savedTeam(env).bots.b.tasks.find(task => task.id === written.id).followUpDisposition, undefined)
+})
+
+test('the task list can dismiss an empty follow-up, and that item can then be pruned', async (t) => {
+  const notice = 'ab'.repeat(12)
+  const settled = n => ({ id: `legacy-${n}`, sessionId: `old-${n}`, title: 'Old draft', status: 'completed', startedAt: n, endedAt: n })
+  const stuck = {
+    id: 'k_stuck', sessionId: 'old-stuck', title: 'Empty draft', status: 'completed', startedAt: 0, endedAt: 0,
+    needsFollowUp: true, resultNoReply: true, resultNotice: notice, resultUnread: true,
+  }
+  const team = makeTeam()
+  team.bots.b.tasks = [stuck, ...Array.from({ length: 50 }, (_, i) => settled(i + 1))]
+  const env = await startEnv({ team })
+  t.after(env.stop)
+  const opened = await env.callApi('bot-task-opened', { botId: 'b', taskId: stuck.id, resultNotice: notice })
+  assert.equal(opened.ok, true)
+  assert.equal(env.rt.botOf('b').tasks[0].needsFollowUp, true)
+  const missing = await env.callApi('bot-task-dismiss', { botId: 'b', taskId: stuck.id, resultNotice: notice, reason: '   ' })
+  assert.equal(missing.ok, false)
+  const dismissed = await env.callApi('bot-task-dismiss', {
+    botId: 'b', taskId: stuck.id, resultNotice: notice, reason: 'Closed from the task list with no result to accept.',
+  })
+  assert.equal(dismissed.ok, true)
+  const saved = savedTeam(env).bots.b.tasks
+  assert.equal(saved.some(task => task.id === stuck.id), false)
+  assert.equal(saved.some(task => task.ownerAcceptance !== undefined), false)
+  assert.equal(saved.some(task => task.needsFollowUp === true), false)
+  const refused = await env.callApi('bot-task-dismiss', {
+    botId: 'b', taskId: 'legacy-1', resultNotice: notice, reason: 'This one has no empty follow-up.',
+  })
+  assert.equal(refused.ok, false)
 })
 
 test('a group task ignores the owner review opt-in and reports normally', async (t) => {

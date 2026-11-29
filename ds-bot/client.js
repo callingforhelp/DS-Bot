@@ -23651,6 +23651,12 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     })),
     steerQueueBatch: (sessionId, ids) => call2("bot-steer-queue", { sessionId, ids }),
     openedTask: (botId, taskId, roomId, resultNotice) => after(call2("bot-task-opened", { botId, taskId, roomId: roomId ?? null, resultNotice })),
+    dismissTaskFollowUp: (botId, taskId, resultNotice) => after(call2("bot-task-dismiss", {
+      botId,
+      taskId,
+      resultNotice,
+      reason: "Closed from the task list with no result to accept."
+    })),
     // A side chat on the panel's own view, opened from the strip, the `···`
     // menus or `/side`. Closing the panel keeps the chats; only a tab's × deletes.
     openSideChat,
@@ -47979,6 +47985,13 @@ function TaskReaderView({ bot, task, actions, visible = false, roomId }) {
         (0, import_react40.createElement)(
           "div",
           { className: "bt-tread-controls" },
+          task?.needsFollowUp === true && task.resultNoReply === true && task.resultNotice ? (0, import_react40.createElement)("button", {
+            type: "button",
+            className: "bt-tread-pill",
+            onClick: () => {
+              void Promise.resolve(actions.dismissTaskFollowUp?.(bot?.id, task.id, task.resultNotice));
+            }
+          }, t("Dismiss follow-up")) : null,
           (0, import_react40.createElement)("button", {
             type: "button",
             className: `bt-tread-pill${showSteps ? " is-on" : ""}`,
@@ -48120,7 +48133,19 @@ function DetailsTaskList({ tasks, sessionId, showBot = false, actions, run: run2
               className: "bt-task-row-stop",
               disabled: stoppingId === task.id,
               onClick: (event) => stop(event, ownerId, task.id)
-            }, t("Stop")) : (0, import_react40.createElement)("span", { className: "bt-tlist-go", "aria-hidden": true }, (0, import_react40.createElement)(ChevronRightIcon))
+            }, t("Stop")) : (0, import_react40.createElement)(
+              import_react40.Fragment,
+              null,
+              task.needsFollowUp === true && task.resultNoReply === true && task.resultNotice ? (0, import_react40.createElement)("button", {
+                type: "button",
+                className: "bt-task-row-dismiss",
+                onClick: (event) => {
+                  event.stopPropagation();
+                  void Promise.resolve(actions.dismissTaskFollowUp?.(ownerId, task.id, task.resultNotice));
+                }
+              }, t("Dismiss follow-up")) : null,
+              (0, import_react40.createElement)("span", { className: "bt-tlist-go", "aria-hidden": true }, (0, import_react40.createElement)(ChevronRightIcon))
+            )
           );
         })
       )
@@ -48290,6 +48315,8 @@ body[data-ds-dark-theme] .bt-btask-btn.is-danger:hover:not(:disabled){background
 .bt-task-row-stop{flex:none;height:24px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:11px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease}
 .bt-task-row-stop:hover:not(:disabled){background:var(--bt-danger-soft);color:var(--bt-danger);border-color:color-mix(in srgb,var(--bt-danger) 28%,transparent)}
 .bt-task-row-stop:disabled{opacity:.45;cursor:default}
+.bt-task-row-dismiss{flex:none;height:24px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:11px;font-weight:500;cursor:pointer}
+.bt-task-row-dismiss:hover{background:color-mix(in srgb,var(--bt-ink) 6%,transparent);color:var(--bt-ink)}
 .bt-tlist-go{flex:none;display:inline-flex;color:var(--bt-ink-3);opacity:.6;transition:opacity .12s ease,transform .12s ease}
 .bt-tlist-row:hover .bt-tlist-go{opacity:1;transform:translateX(1px)}
 

@@ -1016,6 +1016,22 @@ export function install(rt) {
     return writeTaskAcceptance({ ownerId, ownerSessionId, taskId, resultNotice, evidence: cleanEvidence })
   }
 
+  // Closes an empty follow-up without an acceptance receipt. A result with text
+  // still has to go through acceptTaskResult.
+  const dismissTaskFollowUp = async ({ ownerSessionId, botId, taskId, resultNotice, reason }) => {
+    await load()
+    const ownerId = ownerSessionId !== undefined
+      ? resultOwnerOf(ownerSessionId)
+      : (typeof botId === 'string' && botOf(botId) ? botId : undefined)
+    if (ownerId === undefined) return 'no-match'
+    const cleanReason = typeof reason === 'string' ? reason.replace(/\s+/g, ' ').trim() : ''
+    if (cleanReason === '' || cleanReason.length > 300) return 'invalid-reason'
+    if (typeof taskId !== 'string' || taskId === '' || typeof resultNotice !== 'string' || !/^[a-f0-9]{24}$/.test(resultNotice)) return 'no-match'
+    return writeTaskAcceptance({
+      ownerId, ownerSessionId, botId: ownerId, taskId, resultNotice, reason: cleanReason, dismiss: true,
+    })
+  }
+
   const writeTaskAcceptance = acceptance => {
     if (stopped || !writable()) return Promise.reject(new Error('The Bot team cannot be saved for task acceptance.'))
     const run = writing.then(async () => {
@@ -1023,12 +1039,17 @@ export function install(rt) {
       const temp = `${statePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       let task
       let receipt
+      const dismiss = acceptance.dismiss === true
       const matchingTask = () => {
-        const { ownerId, ownerSessionId, taskId, resultNotice } = acceptance
-        if (resultOwnerOf(ownerSessionId) !== ownerId) return undefined
+        const { ownerId, ownerSessionId, taskId, resultNotice, botId } = acceptance
+        const resolvedOwner = ownerSessionId !== undefined
+          ? resultOwnerOf(ownerSessionId)
+          : (botId !== undefined && botOf(botId) ? botId : undefined)
+        if (resolvedOwner !== ownerId) return undefined
         const tasks = botOf(ownerId)?.tasks
         return Array.isArray(tasks) ? tasks.find(item => item?.id === taskId && item.resultNotice === resultNotice &&
-          item.status === 'completed' && item.roomId === undefined && item.origin !== 'bot-handoff' && item.resultNoReply !== true) : undefined
+          item.status === 'completed' && item.roomId === undefined && item.origin !== 'bot-handoff' &&
+          (dismiss ? item.resultNoReply === true && item.ownerAcceptance === undefined : item.resultNoReply !== true)) : undefined
       }
       try {
 
@@ -1051,7 +1072,7 @@ export function install(rt) {
           ensureLock()
           task = matchingTask()
           if (task === undefined) return 'no-match'
-          if (task.needsFollowUp !== true && task.ownerAcceptance?.resultNotice === acceptance.resultNotice) {
+          if (!dismiss && task.needsFollowUp !== true && task.ownerAcceptance?.resultNotice === acceptance.resultNotice) {
             // A removed store file is otherwise writable and could leave only a memory receipt.
             const saved = JSON.parse(readFileSync(statePath, 'utf8'))
             const savedTask = own(saved.bots, acceptance.ownerId)?.tasks?.find(item => item?.id === task.id)
@@ -1059,8 +1080,22 @@ export function install(rt) {
                 savedTask.ownerAcceptance?.resultNotice !== task.resultNotice) throw new Error('The saved acceptance receipt could not be verified.')
             return 'accepted'
           }
-          if (task.needsFollowUp !== true || task.ownerAcceptance !== undefined) return 'no-match'
-          receipt = { resultNotice: acceptance.resultNotice, evidence: acceptance.evidence, acceptedAt: Date.now() }
+          if (dismiss && task.needsFollowUp !== true && task.ownerAcceptance === undefined &&
+              task.followUpDisposition?.kind === 'dismissed' && task.followUpDisposition.resultNotice === acceptance.resultNotice) {
+            const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+            const savedTask = own(saved.bots, acceptance.ownerId)?.tasks?.find(item => item?.id === task.id)
+            if (saved.version !== 1 || savedTask?.resultNotice !== task.resultNotice || savedTask.needsFollowUp === true ||
+                savedTask.ownerAcceptance !== undefined || savedTask.followUpDisposition?.kind !== 'dismissed' ||
+                savedTask.followUpDisposition?.resultNotice !== task.resultNotice) throw new Error('The saved dismiss disposition could not be verified.')
+            return 'dismissed'
+          }
+          if (dismiss) {
+            if (task.needsFollowUp !== true || task.followUpDisposition !== undefined || task.ownerAcceptance !== undefined) return 'no-match'
+            receipt = { kind: 'dismissed', reason: acceptance.reason, resultNotice: acceptance.resultNotice, dismissedAt: Date.now() }
+          } else {
+            if (task.needsFollowUp !== true || task.ownerAcceptance !== undefined) return 'no-match'
+            receipt = { resultNotice: acceptance.resultNotice, evidence: acceptance.evidence, acceptedAt: Date.now() }
+          }
         }
         const before = JSON.stringify(state)
         const revision = state.revision + 1
@@ -1068,6 +1103,11 @@ export function install(rt) {
         // saves and pruning must never see a speculatively cleared follow-up.
         const snapshot = JSON.stringify({ ...state, revision }, (_key, value) => {
           if (value !== task) return value
+          if (dismiss) {
+            const closed = { ...task, resultUnread: false, followUpDisposition: receipt }
+            delete closed.needsFollowUp
+            return closed
+          }
           const accepted = { ...task, ownerAcceptance: receipt }
           delete accepted.needsFollowUp
           return accepted
@@ -1096,7 +1136,12 @@ export function install(rt) {
           seen = replaced
           if (matchingTask() !== task) throw new Error('The task result changed during acceptance.')
           state.revision = revision
-          task.ownerAcceptance = receipt
+          if (dismiss) {
+            task.resultUnread = false
+            task.followUpDisposition = receipt
+          } else {
+            task.ownerAcceptance = receipt
+          }
           delete task.needsFollowUp
         } else {
           seen = stamp()
@@ -1105,7 +1150,7 @@ export function install(rt) {
         for (const listener of savedListeners) {
           try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
-        if (task !== undefined) return 'accepted'
+        if (task !== undefined) return dismiss ? 'dismissed' : 'accepted'
       } catch (error) {
         await unlink(temp).catch(() => {})
         throw error
@@ -1398,7 +1443,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    state, load, save, commitRoomPart, acceptTaskResult, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
+    state, load, save, commitRoomPart, acceptTaskResult, dismissTaskFollowUp, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
     readSegmentNote, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,

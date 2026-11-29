@@ -635,6 +635,13 @@ export function TaskReaderView({ bot, task, actions, visible = false, roomId }) 
             : task.endedAt ? h(Fragment, null, h('span', { className: 'bt-tread-sep', 'aria-hidden': true }, '·'), h('span', { className: 'bt-btask-time' }, relativeShort(task.endedAt))) : null,
           origin ? h(Fragment, null, h('span', { className: 'bt-tread-sep', 'aria-hidden': true }, '·'), h('span', null, origin)) : null),
         h('div', { className: 'bt-tread-controls' },
+          task?.needsFollowUp === true && task.resultNoReply === true && task.resultNotice
+            ? h('button', {
+                type: 'button',
+                className: 'bt-tread-pill',
+                onClick: () => { void Promise.resolve(actions.dismissTaskFollowUp?.(bot?.id, task.id, task.resultNotice)) },
+              }, t('Dismiss follow-up'))
+            : null,
           h('button', {
             type: 'button',
             className: `bt-tread-pill${showSteps ? ' is-on' : ''}`,
@@ -751,7 +758,18 @@ export function DetailsTaskList({ tasks, sessionId, showBot = false, actions, ru
                 disabled: stoppingId === task.id,
                 onClick: event => stop(event, ownerId, task.id),
               }, t('Stop'))
-            : h('span', { className: 'bt-tlist-go', 'aria-hidden': true }, h(ChevronRightIcon)))
+            : h(Fragment, null,
+              task.needsFollowUp === true && task.resultNoReply === true && task.resultNotice
+                ? h('button', {
+                    type: 'button',
+                    className: 'bt-task-row-dismiss',
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      void Promise.resolve(actions.dismissTaskFollowUp?.(ownerId, task.id, task.resultNotice))
+                    },
+                  }, t('Dismiss follow-up'))
+                : null,
+              h('span', { className: 'bt-tlist-go', 'aria-hidden': true }, h(ChevronRightIcon))))
         })))
   }
 
@@ -917,6 +935,8 @@ body[data-ds-dark-theme] .bt-btask-btn.is-danger:hover:not(:disabled){background
 .bt-task-row-stop{flex:none;height:24px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:11px;font-weight:500;cursor:pointer;transition:background-color .12s ease,color .12s ease,border-color .12s ease}
 .bt-task-row-stop:hover:not(:disabled){background:var(--bt-danger-soft);color:var(--bt-danger);border-color:color-mix(in srgb,var(--bt-danger) 28%,transparent)}
 .bt-task-row-stop:disabled{opacity:.45;cursor:default}
+.bt-task-row-dismiss{flex:none;height:24px;padding:0 10px;border:.5px solid var(--bt-line-2);border-radius:999px;background:transparent;color:var(--bt-ink-2);font:inherit;font-size:11px;font-weight:500;cursor:pointer}
+.bt-task-row-dismiss:hover{background:color-mix(in srgb,var(--bt-ink) 6%,transparent);color:var(--bt-ink)}
 .bt-tlist-go{flex:none;display:inline-flex;color:var(--bt-ink-3);opacity:.6;transition:opacity .12s ease,transform .12s ease}
 .bt-tlist-row:hover .bt-tlist-go{opacity:1;transform:translateX(1px)}
 

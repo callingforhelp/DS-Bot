@@ -79,7 +79,7 @@ export const TEAM_TOOLS = [
   'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector',
-  'task_start', 'task_send', 'task_stop', 'task_list', 'task_read', 'task_accept',
+  'task_start', 'task_send', 'task_stop', 'task_list', 'task_read', 'task_accept', 'task_dismiss',
   'bot_code_search', 'bot_artifact', 'bot_takeover', 'swarm',
 ]
 
@@ -169,7 +169,7 @@ export const CATALOG_PACK_TOOLS = ['use_pack', 'drop_pack']
 // Team tools unconditionally refused inside background task sessions.
 export const TASK_HIDDEN_TEAM_TOOLS = [
   'browser_handoff',
-  'task_start', 'task_send', 'task_stop', 'task_list', 'task_read',
+  'task_start', 'task_send', 'task_stop', 'task_list', 'task_read', 'task_accept', 'task_dismiss',
   'ask_user', 'show_view', 'request_secret', 'prepare_ds_bot_issue',
 ]
 // A member still at work this long after its first tool call lets the round go on; it

@@ -272,9 +272,32 @@ test('Tasks puts pending cutoff runs in Needs follow-up without adding active co
   assert.match(collectText([sections[0]]), /Needs follow-up.*Library notice.*Run ended/)
   assert.match(collectText([sections[1]]), /Completed.*Old draft/)
   assert.equal(findAll(tree, n => n.props?.className === 'bt-task-row-stop').length, 0)
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-task-row-dismiss').length, 0)
   assert.equal(taskCountsOf({ bot }).active, 0)
   delete bot.tasks[0].needsFollowUp
   assert.doesNotMatch(collectText(draw()), /Needs follow-up/)
+})
+
+test('an empty Needs follow-up row can be dismissed without opening the task', () => {
+  const dismissed = []
+  const opened = []
+  const bot = { id: 'a', tasks: [
+    { id: 'k_empty', title: 'Empty draft', status: 'completed', needsFollowUp: true, resultNoReply: true, resultNotice: 'ab'.repeat(12) },
+  ] }
+  const tree = renderTree(DetailsTaskList({
+    tasks: tasksForChat({ bot }),
+    sessionId: 'dm-a',
+    actions: {
+      openTask: (...args) => opened.push(args),
+      dismissTaskFollowUp: (...args) => dismissed.push(args),
+    },
+  }))
+  const button = findAll(tree, n => n.props?.className === 'bt-task-row-dismiss')
+  assert.equal(button.length, 1)
+  assert.equal(collectText(button), 'Dismiss follow-up')
+  button[0].props.onClick({ stopPropagation() {} })
+  assert.deepEqual(dismissed, [['a', 'k_empty', 'ab'.repeat(12)]])
+  assert.deepEqual(opened, [])
 })
 
 test('teamActions task deck, right-panel read-only task viewer, stopTask, sendTask, readTask, and panelHasStrip', async () => {

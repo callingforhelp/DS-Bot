@@ -200,6 +200,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     })),
     steerQueueBatch: (sessionId, ids) => call('bot-steer-queue', { sessionId, ids }),
     openedTask: (botId, taskId, roomId, resultNotice) => after(call('bot-task-opened', { botId, taskId, roomId: roomId ?? null, resultNotice })),
+    dismissTaskFollowUp: (botId, taskId, resultNotice) => after(call('bot-task-dismiss', {
+      botId, taskId, resultNotice, reason: 'Closed from the task list with no result to accept.',
+    })),
     // A side chat on the panel's own view, opened from the strip, the `···`
     // menus or `/side`. Closing the panel keeps the chats; only a tab's × deletes.
     openSideChat,

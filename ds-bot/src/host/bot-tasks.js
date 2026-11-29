@@ -804,6 +804,7 @@ export function install(rt) {
     ...(task.summary ? { summary: task.summary } : {}),
     ...(task.error ? { error: task.error } : {}),
     ...(task.needsFollowUp === true ? { needsFollowUp: true } : {}),
+    ...(task.resultNoReply === true ? { resultNoReply: true } : {}),
     ...(task.resultNotice ? { resultNotice: task.resultNotice, resultUnread: task.resultUnread === true } : {}),
     running: isActiveTask(task) && (rt.live.get(task.sessionId)?.turn !== undefined || (rt.runningJobs?.(task.sessionId)?.length ?? 0) > 0),
   }))
@@ -902,7 +903,7 @@ export function install(rt) {
             if (unverified && task.needsFollowUp === true) {
               const reason = outputCutOff ? '' : ' Owner review was requested at launch.'
               const next = task.resultNoReply === true
-                ? 'No result was recorded to accept.'
+                ? 'No result was recorded to accept. Close this follow-up with task_dismiss and a short reason. task_accept cannot close it.'
                 : 'After checking this exact result against the requested deliverable, use task_accept with the result notice from task_list and your verification evidence.'
               body += `\n\n[Needs follow-up.${reason} ${next}]`
             }
@@ -3647,6 +3648,17 @@ export function install(rt) {
     ? 'Background tasks cannot manage other background tasks. Finish your work and report back to your chat.'
     : undefined)
 
+  async function dismissEmptyFollowUp(request) {
+    const result = await rt.dismissTaskFollowUp(request)
+    if (result === 'dismissed') {
+      const botId = request.botId ?? (request.ownerSessionId !== undefined ? rt.chatOwners.get(request.ownerSessionId) : undefined)
+      const bot = botId === undefined ? undefined : rt.botOf(botId)
+      if (bot && hasExcessSettledTasks(bot)) await retireTasks([bot])
+    }
+    return result
+  }
+  rt.dismissEmptyFollowUp = dismissEmptyFollowUp
+
   const hasRoomTasks = (roomId, botId, ignoreTaskId) => activeTasksOf(rt.botOf(botId))
     .some(task => task.roomId === roomId && (ignoreTaskId === undefined || task.id !== ignoreTaskId))
   const activeRoomTasks = () => {
@@ -3755,7 +3767,11 @@ export function install(rt) {
       if (list.length === 0) return 'No background tasks.'
       return list.map(task => {
         const followUp = task.needsFollowUp === true ? ' · Needs follow-up' : ''
-        const notice = followUp !== '' && task.resultNoReply !== true && task.resultNotice ? ` · result notice ${task.resultNotice}` : ''
+        const notice = followUp !== '' && task.resultNotice
+          ? (task.resultNoReply === true
+            ? ` · no result to accept · result notice ${task.resultNotice} · close with task_dismiss`
+            : ` · result notice ${task.resultNotice}`)
+          : ''
         return `${task.id} · ${task.title} · ${statusOf(task)}${followUp}${notice} · started ${new Date(task.startedAt).toISOString()}`
       }).join('\n')
     },
@@ -3783,6 +3799,31 @@ export function install(rt) {
         rt.warn('ds-bot: task result acceptance not confirmed: %s', error)
       }
       return 'Acceptance could not be confirmed. Do not report the result as accepted; reload and retry the same task id and result notice.'
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
+    name: 'task_dismiss',
+    description: 'In your own chat, close one empty background-task follow-up when no result was recorded to accept. This is not acceptance and does not verify the deliverable. A follow-up that has a result must use task_accept.',
+    parameters: {
+      task: { type: 'string', required: true, description: 'Exact task id from task_list' },
+      resultNotice: { type: 'string', required: true, description: 'Exact result notice from task_list' },
+      reason: { type: 'string', required: true, description: 'Why this empty follow-up is closed without acceptance, in at most 300 characters' },
+    },
+    output,
+    async execute({ task, resultNotice, reason }, exec) {
+      try {
+        await rt.load()
+        const blocked = rejectIfTask(exec)
+        if (blocked !== undefined) return blocked
+        const result = await dismissEmptyFollowUp({ ownerSessionId: exec.agent?.id, taskId: task, resultNotice, reason })
+        if (result === 'dismissed') return `Dismissed the empty follow-up of task ${task}. It was not accepted.`
+        if (result === 'invalid-reason') return 'Provide a dismiss reason in 1–300 characters.'
+        if (result === 'no-match') return 'No matching empty follow-up in your own chat. A result with text uses task_accept, not task_dismiss.'
+      } catch (error) {
+        rt.warn('ds-bot: task follow-up dismiss not confirmed: %s', error)
+      }
+      return 'Dismiss could not be confirmed. Do not report the follow-up as closed; reload and retry the same task id and result notice.'
     },
   }))
 

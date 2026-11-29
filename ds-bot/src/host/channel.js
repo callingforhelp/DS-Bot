@@ -1344,6 +1344,21 @@ export function install(rt) {
           await rt.save({ required: true })
           return ok(true)
         }
+        case 'bot-task-dismiss': {
+          await rt.load()
+          const bot = rt.botOf(String(body.botId ?? ''))
+          if (bot === undefined) return fail('Unknown Bot', 'bot/not-found')
+          if (rt.readOnly?.() !== undefined) return fail('The Bot team is read-only', 'bot/read-only')
+          const result = await rt.dismissEmptyFollowUp?.({
+            botId: bot.id,
+            taskId: String(body.taskId ?? ''),
+            resultNotice: String(body.resultNotice ?? ''),
+            reason: body.reason,
+          })
+          if (result === 'dismissed') return ok(true)
+          if (result === 'invalid-reason') return fail('A dismiss reason is required', 'bot/invalid')
+          return fail('Unknown task result', 'bot/not-found')
+        }
         case 'deepseek-services':
         case 'deepseek-services-config':
         case 'deepseek-synthesize':
