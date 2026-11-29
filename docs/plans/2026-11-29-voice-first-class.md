@@ -200,3 +200,17 @@ Environment notes for this worktree: npm's shared cache at ~/.npm/_cacache has
 permission damage (EACCES, pre-existing, not ours to fix) — use
 --cache /tmp/npm-cache-voice-worktree for all installs. npm ci, npm ci --prefix
 ../link and npm ci --prefix dev/harness are all required before build/test.
+
+## Rendering investigation — first findings
+
+The conversation.chat.node seam is keyed by chat-stream node type (assistant-step,
+turn-trigger, tool-call, turn-error). User message content blocks — files included —
+render INSIDE the user message node, not as shadowable nodes of their own. A scan of
+the conversation client lib shows no message-content or per-block render slot. The
+submission path is confirmed end-to-end though: draft files serialize as
+{type:'file', receiptId} into session.beginSubmission — the record side is solid.
+Next session's rendering question is therefore precise: either find a finer slot in
+the DSH slots registry (the full registry scan was not yet done), or accept that
+player rendering needs a different hook — and if none exists, that is a hard-rule-1
+finding to report, not work around. Interim truth: audio files open/playback through
+the generic file chip's download path — functional, not first-class.
