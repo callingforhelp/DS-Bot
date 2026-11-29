@@ -147,7 +147,50 @@ export function installVoice(rt) {
     })
   }
 
-  const api = { voiceReading, voiceMessageContent, voiceOffloadTargets, admitVoice, audioAsText, substituteVoice }
+  const hasLiveAudio = message => Array.isArray(message?.content)
+    && message.content.some(block => block?.type === 'audio' && block.offloaded !== true)
+
+  // A model hears audio only when its catalog entry says so; everything else
+  // reads the transcription instead. Mirrors the image input-capability check.
+  async function hearsAudio(provider, model) {
+    if (typeof rt.catalog !== 'function') return false
+    const entries = await rt.catalog().catch(() => [])
+    const ref = `${provider}/${model}`
+    const entry = entries.find(item => item.ref === ref)
+    return Array.isArray(entry?.input) && entry.input.includes('audio')
+  }
+
+  // Before a request reaches a hearing-incapable model, every audio block becomes
+  // its transcription framing. Room sessions pass through: members read the group
+  // as text their own way, as images do. The rewrite carries no audio blocks, so
+  // it passes this listener untouched on its second pass — no loop.
+  if (typeof ctx.on === 'function') {
+    ctx.on('llm/stream', (options, next) => {
+      const incoming = options.messages ?? []
+      if (options.sessionId === undefined || rt.ownRequest?.(options) || !incoming.some(hasLiveAudio)) return next()
+      return (async function* voiceAsTextOrPass() {
+        await rt.load?.()
+        if (rt.roomOf?.(options.sessionId) !== undefined || await hearsAudio(options.provider, options.model)) {
+          yield* next()
+          return
+        }
+        const readings = new Map()
+        for (const message of incoming) {
+          for (const block of message?.content ?? []) {
+            if (block?.type !== 'audio') continue
+            const id = String(block.attachment?.attachmentId)
+            if (!readings.has(id)) readings.set(id, await voiceReading(block.attachment ?? {}, options.sessionId))
+          }
+        }
+        const rewritten = incoming.map(message => (hasLiveAudio(message)
+          ? { ...message, content: substituteVoice(message.content, readings) }
+          : message))
+        yield* ctx.llm.stream({ ...options, messages: rewritten })
+      })()
+    })
+  }
+
+  const api = { voiceReading, voiceMessageContent, voiceOffloadTargets, admitVoice, audioAsText, substituteVoice, hearsAudio }
   if (typeof ctx.onDispose === 'function') ctx.onDispose(() => writing.catch(() => {}))
   return api
 }
