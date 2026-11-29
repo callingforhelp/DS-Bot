@@ -68739,6 +68739,9 @@ var TARGET_LABEL = {
   toLocal: () => t("Pulling to Local…"),
   error: () => t("Cloud error")
 };
+function ownsCloudRuntime(roster, sessionId) {
+  return sessionId !== void 0 && (roster?.byId?.[sessionId] !== void 0 || roster?.roomsById?.[sessionId] !== void 0);
+}
 function runtimeOf(roster, sessionId) {
   const cloud = roster?.cloudRuntime;
   const bot = sessionId ? roster?.byId?.[sessionId] : void 0;
@@ -69083,9 +69086,7 @@ function ComposerRuntimeChip({ sessionId, useRoster, actions }) {
   const tick = useViewport();
   const runtime = runtimeOf(roster, sessionId);
   const rect = (0, import_react84.useMemo)(() => open && btnRef.current ? btnRef.current.getBoundingClientRect() : null, [open, tick]);
-  if (sessionId === void 0 || roster?.byId?.[sessionId] === void 0 && roster?.roomsById?.[sessionId] === void 0) {
-    return null;
-  }
+  if (!ownsCloudRuntime(roster, sessionId)) return null;
   return (0, import_react84.createElement)(
     import_react84.Fragment,
     null,
@@ -69126,7 +69127,7 @@ function RuntimeBadge({ runtime }) {
 function CloudHandoffDock({ sessionId, useRoster, actions }) {
   const roster = useRoster((value) => value);
   const runtime = runtimeOf(roster, sessionId);
-  if (sessionId === void 0) return null;
+  if (!ownsCloudRuntime(roster, sessionId)) return null;
   const tr2 = runtime.lastTransition;
   const showTransition = Boolean(tr2 && tr2.id !== runtime.dismissedTransitionId);
   const showOffline = runtime.location === "cloud" && runtime.phase === "cached-offline";

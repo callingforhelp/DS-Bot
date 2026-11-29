@@ -16,6 +16,13 @@ const TARGET_LABEL = {
   error: () => t('Cloud error'),
 }
 
+// The team's Cloud runtime belongs to a Bot or a group chat. A plain DSH Agent
+// session has no handoff of its own, so it must not show or operate the controls.
+function ownsCloudRuntime(roster, sessionId) {
+  return sessionId !== undefined
+    && (roster?.byId?.[sessionId] !== undefined || roster?.roomsById?.[sessionId] !== undefined)
+}
+
 export function runtimeOf(roster, sessionId) {
   const cloud = roster?.cloudRuntime
   const bot = sessionId ? roster?.byId?.[sessionId] : undefined
@@ -301,9 +308,7 @@ export function ComposerRuntimeChip({ sessionId, useRoster, actions }) {
   const runtime = runtimeOf(roster, sessionId)
   const rect = useMemo(() => (open && btnRef.current ? btnRef.current.getBoundingClientRect() : null), [open, tick])
 
-  if (sessionId === undefined || (roster?.byId?.[sessionId] === undefined && roster?.roomsById?.[sessionId] === undefined)) {
-    return null
-  }
+  if (!ownsCloudRuntime(roster, sessionId)) return null
   return h(Fragment, null,
     h('button', {
       ref: btnRef,
@@ -338,7 +343,7 @@ export function RuntimeBadge({ runtime }) {
 export function CloudHandoffDock({ sessionId, useRoster, actions }) {
   const roster = useRoster(value => value)
   const runtime = runtimeOf(roster, sessionId)
-  if (sessionId === undefined) return null
+  if (!ownsCloudRuntime(roster, sessionId)) return null
 
   const tr = runtime.lastTransition
   const showTransition = Boolean(tr && tr.id !== runtime.dismissedTransitionId)

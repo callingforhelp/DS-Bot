@@ -214,7 +214,7 @@ const plain = value => JSON.parse(JSON.stringify(value))
 
 // Mounts a Bot's chat with `prefs` in the roster, types a draft, and returns the
 // send log plus the rendered tree accessor.
-const view = (prefs, ready = true, question, { ui = {}, roster: rosterExtras = {}, actions: actionExtras = {} } = {}) => {
+const view = (prefs, ready = true, question, { ui = {}, roster: rosterExtras = {}, actions: actionExtras = {}, sessionId = 'b1' } = {}) => {
   const listeners = new Set()
   const sent = []
   const answered = []
@@ -239,7 +239,7 @@ const view = (prefs, ready = true, question, { ui = {}, roster: rosterExtras = {
     },
     chat: { on: fn => { listeners.add(fn); return () => listeners.delete(fn) } },
   }
-  const instance = mount({ sessionId: 'b1', team })
+  const instance = mount({ sessionId, team })
   textarea(instance.render()).props.onChange({ target: { value: 'hi' } })
   return {
     sent,
@@ -1013,4 +1013,46 @@ test('a Cloud handoff transition shows in the composer dock and dismisses throug
   close.props.onClick()
   assert.deepEqual(dismissed, ['b1'])
   chat.unmount()
+})
+
+// A plain DSH Agent session belongs to no Bot and no group chat, so the team's
+// Cloud runtime is not its own: the window must not draw the Cloud handoff dock,
+// and its dismiss and pull-back buttons must never be reachable.
+test('a plain DSH Agent session draws no Cloud handoff dock and records no dismiss or pull-back', () => {
+  const calls = []
+  const actions = {
+    dismissCloudHandoff: sessionId => { calls.push(['dismiss', sessionId]) },
+    handoffToLocal: payload => { calls.push(['pull-back', payload]) },
+  }
+  const transition = { id: 't-agent', direction: 'to-cloud', machineName: 'ds-bot-dsh', branch: 'main', summary: 'Ready on Cloud' }
+  const entry = { location: 'cloud', phase: 'cached-offline', syncedAt: '2026-11-29T23:00:00.000Z', queuedMessages: [], lastTransition: transition }
+  const plainAgentRoster = cloudRuntime => ({
+    byId: {},
+    roomsById: {},
+    agents: [{ id: 'a1', name: 'DSH Agent', sessions: ['agent-s1'] }],
+    agentsById: { a1: { id: 'a1', name: 'DSH Agent', sessions: ['agent-s1'] } },
+    agentOf: { 'agent-s1': 'a1' },
+    cloudRuntime: { configured: true, controllerOnline: false, syncedAt: entry.syncedAt, machines: [], sessions: {}, ...cloudRuntime },
+  })
+
+  // Both carriers a team transition can arrive in: the session's own entry, and
+  // the team-wide entry the plugin falls back to.
+  for (const cloudRuntime of [{ sessions: { 'agent-s1': entry } }, { team: entry }]) {
+    const chat = view({}, true, undefined, { sessionId: 'agent-s1', roster: plainAgentRoster(cloudRuntime), actions })
+    const tree = chat.tree()
+    assert.deepEqual(all(tree, n => n.props?.className === 'bt-rt-dock'), [], 'a plain DSH Agent session draws no Cloud handoff dock')
+    assert.deepEqual(all(tree, n => n.props?.className === 'bt-rt-chip'), [], 'a plain DSH Agent session draws no execution-environment chip')
+    assert.deepEqual(all(tree, n => n.props?.className === 'bt-icon-btn bt-rt-close'), [], 'no dismiss button is reachable')
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'bt-soft bt-soft-sm').length, 0, 'no pull-back button is reachable')
+    chat.unmount()
+  }
+  assert.deepEqual(calls, [], 'no dismiss or pull-back was attempted')
+
+  // The same runtime still belongs to a Bot session.
+  const bot = view({}, true, undefined, {
+    roster: { ...plainAgentRoster({ team: entry }), byId: { b1: { id: 'b1', name: 'Bot' } } },
+    actions,
+  })
+  assert.equal(all(bot.tree(), n => n.props?.className === 'bt-rt-dock').length, 1, 'the same runtime still draws the dock for a Bot')
+  bot.unmount()
 })
