@@ -73,7 +73,7 @@ test('saved autoUpdate=false skips startup check, lets manual check/download run
   assert.deepEqual(enabled, { phase: 'downloaded', version: '9.9.9', autoInstall: false, autoUpdate: true })
   assert.equal(updaterState.autoDownload, true)
   assert.equal(updaterState.autoInstallOnAppQuit, true)
-  assert.deepEqual(JSON.parse(readFileSync(join(paths.userData, 'update-prefs.json'), 'utf8')), { autoUpdate: true })
+  assert.deepEqual(JSON.parse(readFileSync(join(paths.userData, 'update-prefs.json'), 'utf8')), { autoUpdate: true, prefsVersion: 2 })
 
   // Turning it off while a prompt is queued clears the queued prompt before the window returns.
   win.close()
@@ -83,7 +83,7 @@ test('saved autoUpdate=false skips startup check, lets manual check/download run
   const disabled = await state.ipc.get('ds-bot:app-update-auto')(winEvent(win), false)
   assert.deepEqual(disabled, { phase: 'downloaded', version: '10.0.0', autoInstall: false, autoUpdate: false })
   assert.equal(updaterState.autoInstallOnAppQuit, false)
-  assert.deepEqual(JSON.parse(readFileSync(join(paths.userData, 'update-prefs.json'), 'utf8')), { autoUpdate: false })
+  assert.deepEqual(JSON.parse(readFileSync(join(paths.userData, 'update-prefs.json'), 'utf8')), { autoUpdate: false, prefsVersion: 2 })
 
   trayMenu()[0].click()
   await waitFor(() => win.visible === true, 'show the window again')

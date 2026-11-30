@@ -102,7 +102,7 @@ const frameFile = join(app.getPath('userData'), 'start-frame.json')
 let BotBrowserGuests, partitionOf, BotViews, isBotId, probeSource, importFromBrowser, launchBrowserForDebug, listSources, SAFARI_FULL_DISK_ACCESS_URL, safariContainerLibrary, applyCookies, applyImportToTargets, seedOriginsInPartition, CookieImports, parseCookieFile
 let downloadSaver, chooseLocations, defaultPlaces, lang, pickerLabels, pickRoot, programFolder, saveLocations, teamIn, teamsAt, tx, HostProcess
 let copySessions, findTeam, importTeam, restoreSessions, teamInUse, teamSizes, userDshHome, copyData, copyReason, moveProblem, BUNDLES, CHECK_PROFILE, PROFILE, ImportFlow
-let watchReleases, watchUpdates, RELEASE_PAGE, createMacUpdater, resolveMacAppBundle, readAutoUpdate, writeAutoUpdate, getDshRuntimeVersion, electronUpdater
+let watchReleases, watchUpdates, RELEASE_PAGE, createMacUpdater, resolveMacAppBundle, readAutoUpdate, writeAutoUpdate, migrateAutoUpdateOff, getDshRuntimeVersion, electronUpdater
 
 let mainWindow
 // Settles once the hidden team window exists.
@@ -365,7 +365,7 @@ async function loadModules() {
   ;({ BUNDLES, CHECK_PROFILE, PROFILE } = profile)
   ;({ watchReleases, watchUpdates, RELEASE_PAGE } = updatesModule)
   ;({ createMacUpdater, resolveMacAppBundle } = macUpdaterModule)
-  ;({ readAutoUpdate, writeAutoUpdate } = updatePrefsModule)
+  ;({ readAutoUpdate, writeAutoUpdate, migrateAutoUpdateOff } = updatePrefsModule)
   ;({ getDshRuntimeVersion } = boot)
   electronUpdater = updater.default
   browserGuests = new BotBrowserGuests({ session, origin: () => origin, devTools: !app.isPackaged })
@@ -1452,7 +1452,11 @@ function startUpdates() {
   const feed = process.env.DS_BOT_UPDATE_URL || undefined
   const throwaway = Boolean(process.env.DS_BOT_HOME)
   if (!app.isPackaged || (throwaway && feed === undefined)) return undefined
-  const autoUpdate = readAutoUpdate(updatePrefsFile())
+  const prefs = updatePrefsFile()
+  // This build's default is OFF, and a profile written by an earlier build may still say ON.
+  // Turn it off once here, before the first read, so no launch reaches the feed first.
+  migrateAutoUpdateOff(prefs)
+  const autoUpdate = readAutoUpdate(prefs)
   if (process.platform === 'darwin') {
     const bundle = resolveMacAppBundle(process.execPath)
     if (bundle.eligible) {

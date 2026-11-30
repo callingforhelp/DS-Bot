@@ -102,6 +102,10 @@ test('packaged macOS .app bundle downloads update and prompts to restart in main
     delete process.env.DS_BOT_UPDATE_URL
   })
 
+  // This build starts with automatic updates OFF, so opt in: this test is about the automatic path.
+  mkdirSync(paths.userData, { recursive: true })
+  writeFileSync(join(paths.userData, 'update-prefs.json'), JSON.stringify({ autoUpdate: true, prefsVersion: 2 }))
+
   try {
     await startApp()
     await waitFor(() => window() !== undefined, 'open the window')

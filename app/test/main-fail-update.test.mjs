@@ -3,8 +3,10 @@
 // download, 「手动下载」, then the install. The Electron parts are test doubles: no display, no
 // DSH, no data of the user.
 import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { app, state } from './helpers/fake-electron.mjs'
+import { app, paths, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { state as updaterState, updater } from './helpers/fake-updater.mjs'
 import { messageBoxes, startAct, startApp, startState, waitFor } from './helpers/app-harness.mjs'
@@ -27,6 +29,9 @@ test('a failed start offers the downloading update on its banner and installs it
     downloads.push(download)
     return Promise.resolve({ isUpdateAvailable: true, updateInfo: { version: '9.9.9' }, downloadPromise: download.promise })
   }
+  // This build starts with automatic updates OFF, so opt in: this test is about the automatic path.
+  mkdirSync(paths.userData, { recursive: true })
+  writeFileSync(join(paths.userData, 'update-prefs.json'), JSON.stringify({ autoUpdate: true, prefsVersion: 2 }))
   await startApp()
   await waitFor(() => updaterState.checks === 1, 'check for an update')
   updater.emit('download-progress', { percent: 37.4, transferred: 78 * MB, total: 212 * MB })
