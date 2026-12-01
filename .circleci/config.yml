@@ -6,8 +6,8 @@ commands:
       - run:
           name: Select exact PR 33 repair candidate
           command: |
-            git checkout --detach 6524fb9c0f76d285fbd2d040b89e23dc34e32386
-            test "$(git rev-parse HEAD^{tree})" = c1b1ee16047a17e0043649a4ac950a3437637b12
+            git checkout --detach 7f2c9e9858bac84f83527e526307ad707c022454
+            test "$(git rev-parse HEAD^{tree})" = dc659ee959de7bd14a6973854cba67305c481aaf
             node --version
 jobs:
   plugin:
