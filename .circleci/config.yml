@@ -4,10 +4,10 @@ commands:
     steps:
       - checkout
       - run:
-          name: Select exact PR 33 candidate
+          name: Select exact PR 33 repair candidate
           command: |
-            git checkout --detach 48378e6dcdd700b93ccb259f28e420695b18e694
-            test "$(git rev-parse HEAD^{tree})" = 3ff1ca6fb5cccd0bb418b83cdaf6b59b666871af
+            git checkout --detach 0224719b16c1a78f641c94ec206037c2639519b8
+            test "$(git rev-parse HEAD^{tree})" = 8a960cab5f572bacec0b158cc3c8328002723c1d
             node --version
 jobs:
   plugin:
@@ -68,8 +68,7 @@ jobs:
                 cd ds-bot
                 npm ci
                 npm run harness
-                npx playwright-core install --with-deps chromium
-                export BROWSER_EXECUTABLE_PATH="$(node --input-type=module -e 'import { chromium } from "playwright-core"; console.log(chromium.executablePath())')"
+                npx playwright-core install --with-deps --only-shell chromium
                 npm run test:browser
                 ;;
               app)
@@ -97,6 +96,66 @@ jobs:
                 node scripts/scan.mjs /tmp/candidate-tree
                 ;;
             esac
+  windows:
+    machine:
+      image: windows-server-2022-gui:current
+      shell: bash.exe -eo pipefail
+    resource_class: windows.medium
+    steps:
+      - run:
+          name: Install pinned Node and preserve LF payloads
+          command: |
+            git config --global core.autocrlf false
+            curl -fsSLo /tmp/node.zip https://nodejs.org/dist/v24.22.0/node-v24.22.0-win-x64.zip
+            unzip -q /tmp/node.zip -d /tmp/pr33-node
+            echo 'export PATH="/tmp/pr33-node/node-v24.22.0-win-x64:$PATH"' >> "$BASH_ENV"
+      - candidate
+      - run:
+          name: Install plugin and approved adapter
+          command: |
+            npm ci --prefix link
+            npm ci --prefix ds-bot
+            npm run harness --prefix ds-bot
+            node --input-type=module -e 'import { applyMeteredAdapter, verifyMeteredAdapter } from "./app/scripts/metered-adapter.mjs"; applyMeteredAdapter({ appDir: "./ds-bot/dev/harness" }); verifyMeteredAdapter({ appDir: "./ds-bot/dev/harness" });'
+            cd ds-bot
+            npx playwright-core install chromium
+      - run:
+          name: Windows plugin tests
+          no_output_timeout: 20m
+          command: |
+            cd ds-bot
+            export BROWSER_EXECUTABLE_PATH="$(node --input-type=module -e 'import { chromium } from "playwright-core"; console.log(chromium.executablePath())')"
+            npm run test:windows
+      - run:
+          name: Windows desktop tests
+          when: always
+          command: |
+            cd app
+            ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
+            npm test
+  docker:
+    machine:
+      image: ubuntu-2204:current
+    resource_class: medium
+    steps:
+      - candidate
+      - run:
+          name: Docker compose validation and production build
+          no_output_timeout: 20m
+          command: |
+            docker compose -f docker-compose.yml config --quiet
+            docker compose -f docker/compose.yml config --quiet
+            docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
+            docker build -f docker/Dockerfile -t ds-bot:pr33-test .
+      - run:
+          name: Production startup and migration tests
+          command: node docker/test.mjs ds-bot:pr33-test
+      - run:
+          name: Development image and migration tests
+          no_output_timeout: 20m
+          command: |
+            docker build -f docker/Dockerfile.dev -t ds-bot:pr33-dev-test .
+            node docker/test-dev.mjs ds-bot:pr33-dev-test ds-bot:pr33-test
 workflows:
   candidate-verification:
     jobs:
@@ -108,3 +167,5 @@ workflows:
           matrix:
             parameters:
               suite: [browser, app, link, mobile, scan]
+      - windows
+      - docker
