@@ -161,6 +161,8 @@ export function createRunCoordinator(rt, auth) {
         version: 1,
         runs: [...runs.values()].map(serializeRun),
         idempotency: [...idempotency.entries()].map(([key, val]) => [key, val]),
+        files: [...new Set([...runs.values()].flatMap(run => (run.output.deliverables ?? []).map(file => file.fileRef)))]
+          .filter(ref => files.has(ref)).map(ref => [ref, files.get(ref)]),
       }
       writeJsonAtomic(runsPath, payload)
     } catch { /* best-effort */ }
@@ -217,6 +219,12 @@ export function createRunCoordinator(rt, auth) {
         if (Array.isArray(pair) && typeof pair[0] === 'string' && pair[1] && typeof pair[1].runId === 'string') {
           idempotency.set(pair[0], pair[1])
         }
+      }
+    }
+    const retainedFiles = new Set([...runs.values()].flatMap(run => (run.output.deliverables ?? []).map(file => file.fileRef)))
+    if (Array.isArray(saved.files)) {
+      for (const pair of saved.files) {
+        if (Array.isArray(pair) && retainedFiles.has(pair[0]) && pair[1] && typeof pair[1] === 'object') files.set(pair[0], pair[1])
       }
     }
     if (dirty) scheduleSave()
@@ -524,10 +532,18 @@ export function createRunCoordinator(rt, auth) {
             apiVia.set(sid, { ...apiVia.get(sid), [event.seq]: tracker.run.tokenName || 'API' })
           }
           tracker.userSeq = event.seq
+          tracker.admitted = true
+          tracker.activeTurn = tracker.observedSession === sid ? tracker.observedTurn : undefined
           tracker.run.sessionId = sid
           tracker.run.partId = sid
           tracker.sessions.add(sid)
           indexSession(sid, tracker.run.runId)
+          if (tracker.run.target.kind === 'bot' && tracker.run.status === 'queued') {
+            tracker.run.status = 'running'
+            tracker.run.startedAtMs ??= Date.now()
+            emitRunEvent(tracker, 'run.started', { sessionId: sid, partId: sid })
+            scheduleSave()
+          }
           if (tracker.run.target.kind === 'group') {
             const room = rt.roomOf(tracker.run.target.id)
             tracker.lastRoomSeq = Math.max(tracker.lastRoomSeq, Number(room?.seq ?? 0))
@@ -582,20 +598,23 @@ export function createRunCoordinator(rt, auth) {
       const tracker = active.get(runId)
       if (!tracker || isTerminal(tracker.run.status)) continue
       if (tracker.run.target.kind === 'group') continue
+      if (event.type === 'turn/start') {
+        tracker.observedTurn = event.data?.turn
+        tracker.observedSession = sid
+      }
+      if (tracker.run.mode === 'chat' && tracker.admitted !== true) continue
+      if (tracker.run.mode === 'chat' && tracker.run.sessionId !== sid) continue
 
       if (event.type === 'turn/start') {
         const turnNum = event.data?.turn
+        tracker.activeTurn = turnNum
         if (tracker.run.status === 'queued') {
           tracker.run.status = 'running'
           tracker.run.startedAtMs = Date.now()
-          tracker.activeTurn = turnNum
           emitRunEvent(tracker, 'run.started', { sessionId: sid, partId: sid, turn: turnNum })
           scheduleSave()
         } else if (tracker.run.status === 'waiting_human') {
-          tracker.activeTurn = turnNum
           clearWaitingHuman(tracker)
-        } else if (tracker.activeTurn === undefined) {
-          tracker.activeTurn = turnNum
         }
       } else if (event.type === 'tool/call') {
         emitRunEvent(tracker, 'tool.call', {
@@ -647,11 +666,13 @@ export function createRunCoordinator(rt, auth) {
       } else if (event.type === 'turn/end') {
         // For task mode, bot-tasks.js owns final task settlement via onTaskEvent.
         if (tracker.run.mode === 'task') continue
+        if (tracker.activeTurn !== undefined && event.data?.turn !== undefined && tracker.activeTurn !== event.data.turn) continue
         // Ignore a turn/end from an earlier queued turn before our user/message ran.
         if (tracker.run.status === 'queued') continue
         // If the Bot switched to a new part mid-run, follow the new part instead of settling.
         const currentChat = rt.chatOf(tracker.run.target.id)
         if (currentChat && currentChat !== sid && rt.live.get(sid)?.switched === true) {
+          tracker.activeTurn = undefined
           tracker.sessions.add(currentChat)
           indexSession(currentChat, tracker.run.runId)
           tracker.run.sessionId = currentChat
@@ -689,6 +710,8 @@ export function createRunCoordinator(rt, auth) {
     for (const runId of bySession.get(sid)) {
       const tracker = active.get(runId)
       if (!tracker || isTerminal(tracker.run.status)) continue
+      if (tracker.run.target.kind === 'bot' && tracker.run.mode === 'chat' && tracker.admitted !== true) continue
+      if (tracker.run.target.kind === 'bot' && tracker.run.mode === 'chat' && tracker.run.sessionId !== sid) continue
       if (tracker.run.status === 'queued') {
         tracker.run.status = 'running'
         tracker.run.startedAtMs ??= Date.now()
@@ -714,6 +737,7 @@ export function createRunCoordinator(rt, auth) {
   const offApproval = rt.onApproval?.((kind, data) => {
     for (const tracker of active.values()) {
       if (isTerminal(tracker.run.status) || tracker.dispatched === false) continue
+      if (tracker.run.target.kind === 'bot' && tracker.run.mode === 'chat' && tracker.admitted !== true) continue
       const match = tracker.run.target.kind === 'group'
         ? data?.roomId === tracker.run.target.id
         : (tracker.sessions.has(data?.sessionId) || (tracker.run.taskId && data?.taskId === tracker.run.taskId))
@@ -766,6 +790,9 @@ export function createRunCoordinator(rt, auth) {
     if (!writes()) throw Object.assign(new Error(rt.readOnly() ?? 'Host is read-only'), { status: 503, code: 'bot/read-only' })
     const cleanMode = mode === 'task' ? 'task' : 'chat'
     const cleanText = String(text ?? '').trim()
+    if (cleanMode === 'task' && attachments.length > 0) {
+      throw Object.assign(new Error('Attachments are supported in chat mode only'), { status: 400, code: 'api/task-attachments-unsupported' })
+    }
     if (cleanText === '' && attachments.length === 0) {
       throw Object.assign(new Error('Message text or attachments required'), { status: 400, code: 'api/invalid' })
     }

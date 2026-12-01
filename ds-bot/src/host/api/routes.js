@@ -493,9 +493,9 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
     async readBotHistory(principal, botId, { cursor, limit } = {}) {
       requireScope(principal, 'read')
       const bot = findAuthorizedBot(principal, botId)
-      const page = await rt.chatPage(bot.id, validateCursor(cursor), false)
-      const cap = Math.max(1, Math.min(200, Number(limit) || 60))
-      const items = (page.items ?? []).slice(-cap).map(item => {
+      const cap = Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 60))
+      const page = await rt.chatPage(bot.id, validateCursor(cursor), false, cap)
+      const items = (page.items ?? []).map(item => {
         const out = { ...item }
         if (Array.isArray(item.imageRefs)) {
           out.files = item.imageRefs.map(ref => ({
@@ -519,9 +519,9 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
     async readGroupHistory(principal, groupId, { cursor, limit } = {}) {
       requireScope(principal, 'read')
       const room = findAuthorizedGroup(principal, groupId)
-      const page = await rt.mobileEndpoint('room-chat', { roomId: room.id, cursor: validateCursor(cursor) })
-      const cap = Math.max(1, Math.min(200, Number(limit) || 60))
-      const items = (page.items ?? []).slice(-cap)
+      const cap = Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 60))
+      const page = await rt.mobileEndpoint('room-chat', { roomId: room.id, cursor: validateCursor(cursor), limit: cap })
+      const items = page.items ?? []
       return {
         groupId: room.id,
         items,
@@ -972,11 +972,12 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
       throw httpError(404, 'file/not-found', 'File not found')
     }
 
-    const safeName = name.replace(/["\r\n]/g, '_')
+    const safeName = name.replace(/[^\x20-\x7e]|["\\]/g, '_')
+    const encodedName = encodeURIComponent(name.toWellFormed()).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
     res.writeHead(200, {
       'content-type': mime,
       'content-length': bytes.length,
-      'content-disposition': `attachment; filename="${safeName}"`,
+      'content-disposition': `attachment; filename="${safeName}"; filename*=UTF-8''${encodedName}`,
       'cache-control': 'no-store',
     })
     res.end(bytes)

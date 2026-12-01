@@ -389,7 +389,7 @@ export function install(rt) {
       address: { kind: 'session', sessionId: part.sessionId },
       ...(agent ? { throughSeq: Number(agent.session.seq) - 1 } : {}),
       ...(Number.isInteger(cursor?.beforeSeq) ? { beforeSeq: cursor.beforeSeq } : {}),
-      maxMessages: ROOM_PAGE,
+      maxMessages: Number.isSafeInteger(body.limit) ? Math.max(1, Math.min(200, body.limit)) : ROOM_PAGE,
     }, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
     const events = page.records.map(record => record.event)
     const { items, open } = roomItems(events, range => rt.groupRows?.(room.id, range.from, range.to, range.anchor) ?? [])

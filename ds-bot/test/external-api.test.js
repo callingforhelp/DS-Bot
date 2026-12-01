@@ -126,9 +126,11 @@ function createHarness(initialState, { onPrompt } = {}) {
       ensureSession(sid)
       return { agent: agents.get(sid) }
     },
-    page: async ({ address }) => {
+    page: async ({ address, beforeSeq, maxMessages }) => {
       const s = ensureSession(address.sessionId)
-      return { records: s.events.map(event => ({ event })), hasMore: false }
+      const events = s.events.filter(event => beforeSeq === undefined || event.seq < beforeSeq)
+      const selected = maxMessages === undefined ? events : events.slice(-maxMessages)
+      return { records: selected.map(event => ({ event })), hasMore: selected.length < events.length }
     },
     prompt: async ({ requestId, sessionId, content }) => {
       prompted.push({ requestId, sessionId, content })
@@ -172,6 +174,31 @@ function createHarness(initialState, { onPrompt } = {}) {
 
   return { home, ctx, rt, prompted, emitSessionEvent, emitStream, triggerApproval, agents, ensureSession, stop }
 }
+
+test('limited Bot and group history preserves every row across cursor pages', async t => {
+  const h = createHarness()
+  t.after(h.stop)
+  await h.rt.load()
+  const view = await h.rt.apiEndpoint('api-set', { enabled: true, port: 0 })
+  const { token } = await h.rt.apiEndpoint('api-token-create', { name: 'History', scopes: ['read'], targetScope: 'all_public' })
+  for (const [target, sessionId] of [['bots/b1', 'b1'], ['groups/r1', 'r1']]) {
+    for (let seq = 1; seq <= 3; seq++) h.emitSessionEvent(sessionId, { type: 'user/message', seq, time: seq, data: { content: [{ type: 'text', text: `row ${seq}` }], source: { kind: 'user' } } })
+    const texts = []
+    let cursor
+    for (let pages = 0; pages < 10; pages++) {
+      const query = new URLSearchParams({ limit: '1' })
+      if (cursor) query.set('cursor', JSON.stringify(cursor))
+      const response = await fetch(`${view.baseUrl}/v1/${target}/messages?${query}`, { headers: { Authorization: `Bearer ${token}` } })
+      assert.equal(response.status, 200)
+      const page = await response.json()
+      texts.push(...page.items.map(item => item.text).filter(Boolean))
+      cursor = page.cursor
+      if (!cursor) break
+    }
+    assert.equal(cursor, null)
+    assert.deepEqual(texts, ['row 3', 'row 2', 'row 1'], target)
+  }
+})
 
 test('REST avatar mutations return validation errors as 400 and retain internal failures as 500', async t => {
   const h = createHarness()
