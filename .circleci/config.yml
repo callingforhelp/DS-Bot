@@ -6,8 +6,8 @@ commands:
       - run:
           name: Select exact PR 33 repair candidate
           command: |
-            git checkout --detach 0224719b16c1a78f641c94ec206037c2639519b8
-            test "$(git rev-parse HEAD^{tree})" = 8a960cab5f572bacec0b158cc3c8328002723c1d
+            git checkout --detach 6524fb9c0f76d285fbd2d040b89e23dc34e32386
+            test "$(git rev-parse HEAD^{tree})" = c1b1ee16047a17e0043649a4ac950a3437637b12
             node --version
 jobs:
   plugin:
@@ -39,7 +39,11 @@ jobs:
             node --input-type=module -e 'import { applyMeteredAdapter, verifyMeteredAdapter } from "./app/scripts/metered-adapter.mjs"; applyMeteredAdapter({ appDir: "./ds-bot/dev/harness" }); verifyMeteredAdapter({ appDir: "./ds-bot/dev/harness" });'
       - run:
           name: Plugin tests
-          command: cd ds-bot && npm test
+          command: |
+            set -o pipefail
+            mkdir -p /tmp/pr33-logs
+            cd ds-bot
+            npm test 2>&1 | tee /tmp/pr33-logs/plugin.log
           no_output_timeout: 20m
       - run:
           name: Lint and generated client
@@ -48,6 +52,8 @@ jobs:
             cd ds-bot
             npm run lint
             node scripts/build-client.mjs --check
+      - store_artifacts:
+          path: /tmp/pr33-logs
   suites:
     parameters:
       suite:
@@ -88,7 +94,7 @@ jobs:
                 cd mobile
                 npm ci
                 npm run typecheck
-                npm test
+                npm test -- --test-concurrency=1
                 ;;
               scan)
                 mkdir -p /tmp/candidate-tree
@@ -107,8 +113,9 @@ jobs:
           command: |
             git config --global core.autocrlf false
             curl -fsSLo /tmp/node.zip https://nodejs.org/dist/v24.22.0/node-v24.22.0-win-x64.zip
-            unzip -q /tmp/node.zip -d /tmp/pr33-node
-            echo 'export PATH="/tmp/pr33-node/node-v24.22.0-win-x64:$PATH"' >> "$BASH_ENV"
+            mkdir -p "$HOME/pr33-tools"
+            unzip -q /tmp/node.zip -d "$HOME/pr33-tools"
+            echo 'export PATH="$HOME/pr33-tools/node-v24.22.0-win-x64:$PATH"' >> "$BASH_ENV"
       - candidate
       - run:
           name: Install plugin and approved adapter
@@ -125,7 +132,9 @@ jobs:
           command: |
             cd ds-bot
             export BROWSER_EXECUTABLE_PATH="$(node --input-type=module -e 'import { chromium } from "playwright-core"; console.log(chromium.executablePath())')"
-            npm run test:windows
+            set -o pipefail
+            mkdir -p "$HOME/pr33-logs"
+            npm run test:windows 2>&1 | tee "$HOME/pr33-logs/windows-plugin.log"
       - run:
           name: Windows desktop tests
           when: always
@@ -133,6 +142,8 @@ jobs:
             cd app
             ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
             npm test
+      - store_artifacts:
+          path: ~/pr33-logs
   docker:
     machine:
       image: ubuntu-2204:current
