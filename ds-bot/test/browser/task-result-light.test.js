@@ -47,7 +47,7 @@ const { outputFiles } = await build({
 async function newPage(t) {
   let browser
   try {
-    browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_EXECUTABLE_PATH ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH } : { channel: 'chrome' }) })
+    browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_EXECUTABLE_PATH ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH } : {}) })
   } catch (error) {
     if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) { t.skip('Chrome or Chromium is required'); return undefined }
     throw error

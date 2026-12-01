@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { transformSync } from 'esbuild'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -18,7 +19,7 @@ import { fakeContext } from './fake-ctx.js'
 // Exercise the pinned DSH command and loop, without the Remote gateway or a provider.
 const hooks = registerHooks({ load(url, context, nextLoad) {
   if (url.includes('/@deepseek-ai/dsh-api-session-controller/src/') && url.endsWith('.ts')) {
-    return { format: 'module', shortCircuit: true, source: stripTypeScriptTypes(readFileSync(fileURLToPath(url), 'utf8'), { mode: 'transform' }) }
+    return { format: 'module', shortCircuit: true, source: transformSync(readFileSync(fileURLToPath(url), 'utf8'), { loader: 'ts', format: 'esm', target: 'node22' }).code }
   }
   return nextLoad(url, context)
 } })
@@ -263,7 +264,10 @@ if (!phase) {
     })
     const killed = run('kill')
     assert.ifError(killed.error)
-    assert.equal(killed.signal, 'SIGKILL', killed.stdout + killed.stderr)
+    if (process.platform === 'win32') {
+      assert.equal(killed.status, 1, killed.stdout + killed.stderr)
+      assert.equal(killed.signal, null)
+    } else assert.equal(killed.signal, 'SIGKILL', killed.stdout + killed.stderr)
     const checkpoint = JSON.parse(readFileSync(join(home, 'checkpoint.json')))
     assert.equal(checkpoint.attempts, cut === 'before' ? 0 : 1)
     const reopened = run('reopen')

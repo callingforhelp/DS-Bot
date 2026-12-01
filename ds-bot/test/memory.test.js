@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1080,7 +1080,8 @@ test('a Session keeps its static system prompt across memory changes and freezes
 
 for (const privateBot of [false, true]) test(`a ${privateBot ? 'private' : 'regular'} Bot drops a legacy frozen snapshot whose memory tool rules are outdated`, async (t) => {
   const first = start()
-  t.after(() => first.stop())
+  let second
+  t.after(async () => { await second?.stop({ keep: true }); await first.stop() })
   if (privateBot) {
     const team = JSON.parse(readFileSync(join(first.home, 'state.json'), 'utf8'))
     team.bots.b2.private = true
@@ -1094,8 +1095,7 @@ for (const privateBot of [false, true]) test(`a ${privateBot ? 'private' : 'regu
   const snapDir = join(first.home, 'memory', 'snapshots')
   mkdirSync(snapDir, { recursive: true })
   writeFileSync(join(snapDir, 'b2.md'), legacy)
-  const second = start({ home: first.home })
-  t.after(() => second.stop())
+  second = start({ home: first.home })
   assert.equal(second.section('b2'), current)
   await second.tool('bot_remember', { text: 'Lives in Hangzhou' }, 'b2')
   assert.equal(second.section('b2'), current)
@@ -1103,14 +1103,14 @@ for (const privateBot of [false, true]) test(`a ${privateBot ? 'private' : 'regu
 
 for (const review of [true, false]) test(`changing memoryReview from ${review} updates the memory rules section`, async (t) => {
   const first = start({ config: { memoryReview: review } })
-  t.after(() => first.stop())
+  let second
+  t.after(async () => { await second?.stop({ keep: true }); await first.stop() })
   await first.tool('bot_remember', { text: 'Likes tea' }, 'b2')
   const before = first.section('b2')
   await first.tool('bot_remember', { text: 'Lives in Hangzhou' }, 'b2')
   assert.equal(first.section('b2'), before)
   await first.stop({ keep: true })
-  const second = start({ home: first.home, config: { memoryReview: !review } })
-  t.after(() => second.stop())
+  second = start({ home: first.home, config: { memoryReview: !review } })
   const refreshed = second.section('b2')
   assert.notEqual(refreshed, before)
   assert.equal(refreshed.includes('After each of your turns, a memory review'), !review)
@@ -2356,10 +2356,13 @@ test('bot_recall search reads a file again only once it has changed, and still f
   // seen on the next search.
   const release = join(memory, 'bots', 'b2', 'release.md')
   const main = join(memory, 'bots', 'b2', 'MEMORY.md')
+  const editedAt = new Date(Math.max(statSync(release).mtimeMs, statSync(main).mtimeMs) + 1000)
   const before = realRead(release, 'utf8')
   writeFileSync(release, before.replace('signed', 'tagged'))
   assert.equal(realRead(release, 'utf8').length, before.length)
   writeFileSync(main, realRead(main, 'utf8').replace('real phone', 'test phone'))
+  // Same-length writes can share a filesystem timestamp on Windows.
+  for (const path of [release, main]) utimesSync(path, editedAt, editedAt)
   const edited = await search()
   assert.match(edited, /Release check needs the tagged build/)
   assert.match(edited, /Release check runs on a test phone/)
