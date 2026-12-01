@@ -462,3 +462,29 @@ test('a later room note reads only rows after the earlier note boundary', async 
   assert.equal(room.parts[1].note, ROOM_NOTE, 'the new closed part carries the updated note')
   assert.equal(room.parts[1].groupSeq, 2, 'the boundary moved to the latest row')
 })
+
+test('read_group_chat returns the saved room handoff and the latest read names it', async (t) => {
+  const { rt } = await roomNoteRig(t)
+  rt.ledger.append('group-room_1p1', { seq: 1, time: 150, who: 'Planner', text: 'Coder, merge the branch when green.' })
+  rt.ledger.append('group-room_1p1', { seq: 2, time: 160, who: 'Coder', text: 'Merged; 32/32 tests pass.' })
+
+  const sweep = await rt.sweepIdleParts({ minMessages: 1, minTokens: 0, idleMs: 0, now: 100_000 })
+  assert.ok(sweep.length >= 1, 'idle room session swept')
+  await drainSwitches(rt)
+
+  const tool = (args) => rt.teamTools.find(d => d.name === 'read_group_chat').execute(args, { agent: { id: 'b_plan' } })
+
+  const room = rt.roomOf('room_1p1')
+  assert.equal(typeof room.parts[0].handoff, 'string', 'the full package is stored on the closed part')
+  assert.ok(room.parts[0].handoff.includes(ROOM_NOTE), 'the stored package carries the note')
+
+  const part = await tool({ group: '1+1 Routing', part: 1 })
+  assert.equal(part, room.parts[0].handoff, 'read_group_chat with the part number returns the stored handoff')
+  assert.ok(part.includes('## Goals'), 'the handoff is the package the fresh part opened with')
+
+  const missing = await tool({ group: '1+1 Routing', part: 9 })
+  assert.equal(missing, '"1+1 Routing" has no saved handoff for part 9.', 'a part without a handoff says so honestly')
+
+  const latest = await tool({ group: '1+1 Routing' })
+  assert.ok(latest.includes('The latest shared group handoff is available with read_group_chat using part 1.'), 'the latest read names the saved handoff')
+})

@@ -2144,6 +2144,7 @@ export function install(rt) {
     parameters: {
       group: GROUP_REF,
       seq: { type: 'integer', description: 'Read one message whole: the seq that a cut message or a memory source names, however old' },
+      part: { type: 'integer', description: 'Read the shared handoff note that closed this part of the group' },
       query: { type: 'string', description: 'Words to find in everything said in this group, newest first' },
     },
     output,
@@ -2165,6 +2166,10 @@ export function install(rt) {
         }
         return kept === undefined ? `"${room.name}" has no message ${args.seq}.` : lineText(kept, headOf(kept.text ?? '', GROUP_LINE_READ))
       }
+      if (args.part !== undefined) {
+        const handoff = room.parts?.[Number(args.part) - 1]?.handoff
+        return typeof handoff === 'string' && handoff !== '' ? handoff : `"${room.name}" has no saved handoff for part ${args.part}.`
+      }
       if (typeof args.query === 'string' && args.query.trim() !== '') {
         const found = await rt.searchGroupLog(room.id, args.query).catch(() => [])
         return found.length === 0 ? `Nothing said in "${room.name}" has "${args.query}".` : `In "${room.name}" (newest first):\n${found.map(line => `#${line.seq} ${lineText(line, headOf(line.text, TEXT_KEPT))}`).join('\n')}`
@@ -2176,7 +2181,9 @@ export function install(rt) {
         return length <= TEXT_KEPT ? line.text : `${headOf(line.text, TEXT_KEPT)}… (cut; ${length} characters in all; read_group_chat with seq ${line.seq} reads it whole)`
       }
       const lines = room.log.slice(-ROOM_READ_MAX)
-      return lines.length === 0 ? `"${room.name}" has no messages yet.` : `Latest in "${room.name}" (oldest first):\n${transcript(lines, short)}`
+      const partFooter = typeof room.parts?.at(-1)?.handoff === 'string' && room.parts.at(-1).handoff !== ''
+        ? `\n\nThe latest shared group handoff is available with read_group_chat using part ${room.parts.length}.` : ''
+      return lines.length === 0 ? `"${room.name}" has no messages yet.` : `Latest in "${room.name}" (oldest first):\n${transcript(lines, short)}${partFooter}`
     },
   }))
 

@@ -1607,6 +1607,12 @@ export function install(rt) {
       }
       const engine = job.engine ? rt.engineNameOf?.(bot.model ?? bot.appliedModel) : undefined
       const text = handoffPackage({ room: effectiveRoom, self: bot === undefined, segment, lines: carried, number: number + 1, resume, overflow: job.overflow, cutoff: job.cutoff === true, failed: job.failed, bare: job.bare, folder, engine })
+      if (bot === undefined) {
+        // The relay Session is only a pipe, so the full package is stored in the
+        // segment itself: read_group_chat with the part number returns it to members.
+        segment.handoff = text
+        await rt.save()
+      }
       freshParts.set(freshId, estimateTokens(text))
       const source = await authorizePartResume(bot?.id, handoffSource(job, resume), `part:${freshId}`)
       if (source !== undefined) {
