@@ -599,6 +599,10 @@ var JA = {
   "No admin yet. An admin can call members with @Name, change the group, and post here.": "まだ管理者がいません。管理者は @名前 でメンバーを指名したり、グループ設定を変更したり、ここに投稿したりできます。",
   "Who answers": "応答方式",
   "Choose an admin first": "先に管理者を選択してください",
+  "In a group": "グループ内",
+  "When @mentioned": "@メンションされたとき",
+  "When not @mentioned": "@メンションされていないとき",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "グループカードも同じルールを使います。この Bot とグループで設定が異なる場合は、より厳しいほうが優先されます。オフの場合はすべての Bot がブロックされます。",
   "@mentions always pick who answers.": "@メンションがある場合は常に指名された相手が応答します。",
   "Notice": "アナウンス",
   "Shared instructions every member reads before speaking…": "メンバー全員が発言前に読む共通の指示…",
@@ -3353,6 +3357,10 @@ var KO = {
   "No admin yet. An admin can call members with @Name, change the group, and post here.": "아직 관리자가 없습니다. 관리자는 @이름으로 멤버를 호출하고, 그룹 설정을 변경하며, 여기에 글을 올릴 수 있습니다.",
   "Who answers": "응답 방식",
   "Choose an admin first": "먼저 관리자를 선택하세요",
+  "In a group": "그룹에서",
+  "When @mentioned": "@멘션된 경우",
+  "When not @mentioned": "@멘션되지 않은 경우",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "그룹 카드에도 같은 규칙이 적용됩니다. 이 Bot과 그룹 설정이 다르면 더 엄격한 규칙이 우선합니다. 끄기는 여전히 모든 Bot을 차단합니다.",
   "@mentions always pick who answers.": "@멘션은 항상 응답할 대상을 직접 지정합니다.",
   Notice: "공지",
   "Shared instructions every member reads before speaking…": "모든 멤버가 발언하기 전에 읽는 공통 지침…",
@@ -6143,6 +6151,10 @@ var ES = {
   "No admin yet. An admin can call members with @Name, change the group, and post here.": "Aún no hay administrador. Un administrador puede mencionar miembros con @Nombre, modificar el grupo y publicar aquí.",
   "Who answers": "Quién responde",
   "Choose an admin first": "Elige primero un administrador",
+  "In a group": "En un grupo",
+  "When @mentioned": "Cuando se menciona con @",
+  "When not @mentioned": "Cuando no se menciona con @",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "La tarjeta del grupo usa las mismas reglas. Si este Bot y el grupo difieren, gana la regla más estricta. Desactivado sigue bloqueando a todos los Bots.",
   "@mentions always pick who answers.": "Las @menciones siempre eligen quién responde.",
   Notice: "Aviso",
   "Shared instructions every member reads before speaking…": "Instrucciones compartidas que cada miembro lee antes de hablar…",
@@ -8924,6 +8936,10 @@ var FR = {
   "No admin yet. An admin can call members with @Name, change the group, and post here.": "Aucun admin pour le moment. Un admin peut interpeller les membres avec @Nom, modifier le groupe et publier ici.",
   "Who answers": "Qui répond",
   "Choose an admin first": "Choisissez d’abord un admin",
+  "In a group": "Dans un groupe",
+  "When @mentioned": "En cas de @mention",
+  "When not @mentioned": "Sans @mention",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "La carte du groupe utilise les mêmes règles. Si ce Bot et le groupe ne concordent pas, la règle la plus stricte l’emporte. Désactivé bloque toujours tous les Bots.",
   "@mentions always pick who answers.": "Les @mentions désignent toujours qui répond.",
   "Notice": "Annonce",
   "Shared instructions every member reads before speaking…": "Instructions partagées que chaque membre lit avant de prendre la parole…",
@@ -11678,6 +11694,10 @@ var DE = {
   "No admin yet. An admin can call members with @Name, change the group, and post here.": "Noch kein Admin. Ein Admin kann Mitglieder mit @Name aufrufen, die Gruppe ändern und hier schreiben.",
   "Who answers": "Wer antwortet",
   "Choose an admin first": "Wähle zuerst einen Admin",
+  "In a group": "In einer Gruppe",
+  "When @mentioned": "Bei @Erwähnung",
+  "When not @mentioned": "Ohne @Erwähnung",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "Die Gruppenkarte verwendet dieselben Regeln. Wenn dieser Bot und die Gruppe abweichen, gilt die strengere Regel. Aus blockiert weiterhin jeden Bot.",
   "@mentions always pick who answers.": "@Erwähnungen bestimmen immer, wer antwortet.",
   Notice: "Gruppenhinweis",
   "Shared instructions every member reads before speaking…": "Gemeinsame Anweisungen, die jedes Mitglied vor dem Antworten liest…",
@@ -14422,6 +14442,10 @@ var ZH = {
   "No admin yet. An admin can call members with @Name, change the group, and post here.": "还没有管理员。管理员可以用 @名字 点名成员、修改群设置、在群里发言。",
   "Who answers": "谁来回答",
   "Choose an admin first": "先选一个管理员",
+  "In a group": "在群聊中",
+  "When @mentioned": "被 @提及时",
+  "When not @mentioned": "未被 @提及时",
+  "The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot.": "群聊卡片使用同样的规则。如果此 Bot 与群聊的设置不一致，以较严格的规则为准。关闭仍会阻止所有 Bot。",
   "@mentions always pick who answers.": "@提及总是指定由谁回答。",
   Notice: "群公告",
   "Shared instructions every member reads before speaking…": "每位成员发言前都会读到的共同说明…",
@@ -29250,14 +29274,30 @@ function ResponsibilityCard({ bot, coordinator, onSave }) {
 }
 var RESPONSE_MODES = [
   ["off", "Off", "Messages from other Bots never start new work. Your own messages always do."],
-  ["selected", "Selected Bots", "Only the Bots you pick below can start new work with a message."],
+  ["selected", "Selected Bots", "The Bots you pick below are allowed to start new work. The group rules say when an @ is required."],
   ["all", "All Bots", "Any Bot can start new work with a message. The loop limits still apply."]
+];
+var MENTION_CHOICES = [
+  ["allowed", "Only an allowed Bot"],
+  ["anyone", "Anyone in the group"]
+];
+var UNNAMED_CHOICES = [
+  ["ignore", "Ignore"],
+  ["selected", "Reply to a Selected Bot"],
+  ["allowed", "Reply to any allowed Bot"]
 ];
 function BotResponseCard({ policy, candidates, onChange }) {
   const mode = policy?.mode;
   const allowed2 = policy?.allow ?? [];
+  const mention = policy?.mention ?? "allowed";
+  const unnamed = policy?.unnamed ?? "ignore";
   const hint = mode === void 0 ? t("Not chosen yet: Bot messages work as they did before this setting.") : t(RESPONSE_MODES.find(([id]) => id === mode)?.[2] ?? "");
-  const toggle = (id) => onChange({ mode: "selected", allow: allowed2.includes(id) ? allowed2.filter((item) => item !== id) : [...allowed2, id] });
+  const kept = {
+    ...policy?.mention ? { mention: policy.mention } : {},
+    ...policy?.unnamed ? { unnamed: policy.unnamed } : {}
+  };
+  const base = () => ({ mode, ...mode === "selected" ? { allow: allowed2 } : {}, mention, unnamed });
+  const toggle = (id) => onChange({ mode: "selected", ...kept, allow: allowed2.includes(id) ? allowed2.filter((item) => item !== id) : [...allowed2, id] });
   return (0, import_react28.createElement)(
     Card2,
     { title: t("Responding to Bots") },
@@ -29269,7 +29309,7 @@ function BotResponseCard({ policy, candidates, onChange }) {
         type: "button",
         "aria-pressed": mode === id,
         onClick: () => {
-          if (mode !== id) onChange({ mode: id, ...id === "selected" ? { allow: allowed2 } : {} });
+          if (mode !== id) onChange({ mode: id, ...kept, ...id === "selected" ? { allow: allowed2 } : {} });
         }
       }, t(label)))),
       (0, import_react28.createElement)("span", { key: mode ?? "unset", className: "bt-set-hint bt-veil" }, hint)
@@ -29299,6 +29339,28 @@ function BotResponseCard({ policy, candidates, onChange }) {
         ))
       )
     ) : null,
+    mode === "off" || mode === void 0 ? null : (0, import_react28.createElement)(
+      "div",
+      { className: "bt-set-row bt-bs-row bt-bs-stack" },
+      (0, import_react28.createElement)("span", { className: "bt-bs-label" }, t("In a group")),
+      (0, import_react28.createElement)(Segmented, { label: t("When @mentioned"), value: mention }, MENTION_CHOICES.map(([id, label]) => (0, import_react28.createElement)("button", {
+        key: id,
+        type: "button",
+        "aria-pressed": mention === id,
+        onClick: () => {
+          if (mention !== id) onChange({ ...base(), mention: id });
+        }
+      }, t(label)))),
+      (0, import_react28.createElement)(Segmented, { label: t("When not @mentioned"), value: unnamed }, UNNAMED_CHOICES.map(([id, label]) => (0, import_react28.createElement)("button", {
+        key: id,
+        type: "button",
+        "aria-pressed": unnamed === id,
+        onClick: () => {
+          if (unnamed !== id) onChange({ ...base(), unnamed: id });
+        }
+      }, t(label)))),
+      (0, import_react28.createElement)("span", { className: "bt-set-hint" }, t("The group card uses the same rules. Where this Bot and the group disagree, the stricter rule wins. Off still blocks every Bot."))
+    ),
     mode === void 0 ? null : (0, import_react28.createElement)(
       "div",
       { className: "bt-set-row bt-br-foot" },
