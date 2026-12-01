@@ -3,22 +3,24 @@
 // and "Ask or update", one model call that answers from the entries or changes them.
 // Modeled on ChatGPT's memory summary.
 import { createElement as h, Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { useEscape } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { ArrowUpIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DotsIcon, MemoryIcon, MoveIcon, PinIcon, TrashIcon } from './icons.js'
 import { dateLocale, hostText, t } from './i18n.js'
 import { summaryBlocks } from './text.js'
 import { stepMenuFocus, useLinger } from './motion.js'
+import { lruSet } from './memo.js'
 
 const POLL_MS = 1500
 const MENU_EXIT_MS = 120
 const MOVE_MENU_GAP = 12
+const MAX_COUNTS = 200
 
 // Entry counts per Bot or group, for the details pane; the dialog updates them as it loads.
-const counts = new Map()
+export const counts = new Map()
 const countListeners = new Set()
 function noteCount(id, count) {
   if (counts.get(id) === count) return
-  counts.set(id, count)
+  lruSet(counts, id, count, MAX_COUNTS)
   for (const listener of countListeners) listener()
 }
 
@@ -31,8 +33,7 @@ function useMenuDismiss(open, menuRef, triggerRef, close) {
       close()
     }
     const onKey = (event) => {
-      if (stepMenuFocus(menuRef.current, event, triggerRef.current)) return
-      if (event.key === 'Escape') { event.stopPropagation(); close(); triggerRef.current?.focus() }
+      stepMenuFocus(menuRef.current, event, triggerRef.current)
     }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey, true)
@@ -41,6 +42,7 @@ function useMenuDismiss(open, menuRef, triggerRef, close) {
       window.removeEventListener('keydown', onKey, true)
     }
   }, [open])
+  useEscape(() => { close(); triggerRef.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
 }
 
 export function useMemoryCount(id, actions) {
@@ -117,7 +119,29 @@ const groupEntries = entries => entries.reduce((groups, entry) => {
   return groups
 }, [])
 
-function EntryRow({ entry, remove, pin, layer, openMove }) {
+export const MEMORY_MODES = ['on', 'silent', 'incognito', 'off']
+
+export function memoryModeLabel(mode) {
+  switch (mode) {
+    case 'silent': return t('Silent')
+    case 'incognito': return t('Incognito')
+    case 'off': return t('Off')
+    default: return t('On')
+  }
+}
+
+export function provenanceBadges(entry) {
+  const badges = []
+  const sha = entry?.commitSha ?? entry?.provenance?.commitSha
+  if (sha) badges.push({ kind: 'commit', label: String(sha).slice(0, 7), value: String(sha) })
+  const pr = entry?.prNumber ?? entry?.provenance?.prNumber
+  if (pr) badges.push({ kind: 'pr', label: `#${pr}`, value: String(pr) })
+  const file = entry?.filePath ?? entry?.provenance?.filePath
+  if (file && badges.length === 0) badges.push({ kind: 'file', label: String(file).split('/').pop(), value: String(file) })
+  return badges
+}
+
+function EntryRow({ entry, remove, pin, layer, openMove, onProvenance }) {
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
@@ -128,6 +152,7 @@ function EntryRow({ entry, remove, pin, layer, openMove }) {
   const by = entry.source === 'memory panel' ? t('by you') : entry.by ? t('by {name}', { name: entry.by }) : null
   const until = entry.until ? t(entry.expired ? 'ended {day}' : 'until {day}', { day: entry.until }) : null
   const meta = [entry.added, by, until].filter(Boolean).join(' · ')
+  const badges = provenanceBadges(entry)
   const click = async () => {
     if (!confirming) { setConfirming(true); return }
     setBusy(true)
@@ -136,6 +161,10 @@ function EntryRow({ entry, remove, pin, layer, openMove }) {
   return h('li', { className: 'bt-mem-entry', 'data-busy': busy || undefined },
     h('div', { className: 'bt-mem-entry-copy' },
       h('span', { className: 'bt-mem-entry-text' }, entry.text),
+      badges.length > 0 ? h('span', { className: 'bt-mem-prov-row' }, badges.map(badge => h('button', {
+        key: `${badge.kind}:${badge.value}`, type: 'button', className: 'bt-chip bt-mem-prov',
+        title: badge.value, onClick: () => onProvenance?.(entry, badge),
+      }, badge.label))) : null,
       meta ? h('span', { className: 'bt-mem-entry-meta' }, meta) : null),
     h('button', {
       type: 'button', className: 'bt-mem-remove bt-mem-pin', 'data-on': entry.pinned || undefined, disabled: busy, 'aria-pressed': entry.pinned,
@@ -178,8 +207,9 @@ function TidyNote({ tidy, undo }) {
     h('ul', null, tidy.items.map((item, at) => h('li', { key: at }, item.text))))
 }
 
-function Entries({ owner, view, remove, pin, layer, openMove, undoTidy }) {
-  const groups = groupEntries(view.entries)
+function Entries({ owner, view, remove, pin, layer, openMove, undoTidy, onProvenance, searchHits, searching, searchQuery }) {
+  const filtered = searchQuery?.trim() && Array.isArray(searchHits) ? searchHits : view.entries
+  const groups = groupEntries(filtered)
   const sections = owner.group
     ? [{ scope: 'group', title: t('Group memory'), hint: t('Only its members read it'), size: view.sizes.group }]
     : [
@@ -187,6 +217,7 @@ function Entries({ owner, view, remove, pin, layer, openMove, undoTidy }) {
         { scope: 'team', title: t('Team memory'), hint: t('Every Bot reads it'), size: view.sizes.team },
       ]
   return h('div', { className: 'bt-mem-entries' },
+    searching ? h('div', { className: 'bt-mem-none' }, t('Searching…')) : null,
     view.tidy ? h(TidyNote, { tidy: view.tidy, undo: undoTidy }) : null,
     sections.map(section => h('section', { key: section.scope, className: 'bt-mem-section' },
       h('div', { className: 'bt-mem-section-head' },
@@ -196,7 +227,7 @@ function Entries({ owner, view, remove, pin, layer, openMove, undoTidy }) {
       groups.some(group => group.scope === section.scope)
         ? groups.filter(group => group.scope === section.scope).map(group => h(Fragment, { key: group.key },
             group.topic ? h('div', { className: 'bt-mem-topic' }, group.topic) : null,
-            h('ul', { className: 'bt-mem-list' }, group.entries.map(entry => h(EntryRow, { key: `${entry.topic ?? ''}:${entry.text}`, entry, remove, pin, layer, openMove })))))
+            h('ul', { className: 'bt-mem-list' }, group.entries.map(entry => h(EntryRow, { key: `${entry.topic ?? ''}:${entry.text}`, entry, remove, pin, layer, openMove, onProvenance })))))
         : h('div', { className: 'bt-mem-none' }, t('Nothing saved yet')))))
 }
 

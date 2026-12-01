@@ -1,6 +1,6 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { stripHeader } from './text.js'
-import { MicIcon, CloseIcon } from './icons.js'
+import { MicIcon, CloseIcon, ExpandIcon, CollapseIcon } from './icons.js'
 import { BotMark, RoomAvatar } from './mark.js'
 import { speechApi, useDictation } from './composer.js'
 import { Shimmer } from './cells.js'
@@ -74,25 +74,38 @@ function useMicLevel(enabled, targetRef) {
     let audio = null
     let frame = 0
     let stopped = false
-    const write = (value) => { targetRef.current?.style.setProperty('--bt-level', String(value)) }
+    let lastLevel = ''
+    const write = (value) => {
+      const next = String(value)
+      if (next === lastLevel) return
+      lastLevel = next
+      targetRef.current?.style.setProperty('--bt-level', next)
+    }
     navigator.mediaDevices.getUserMedia({ audio: true }).then((media) => {
       if (stopped) { media.getTracks().forEach(track => track.stop()); return }
       stream = media
-      audio = new AudioContext()
-      const analyser = audio.createAnalyser()
-      analyser.fftSize = 256
-      audio.createMediaStreamSource(media).connect(analyser)
-      const data = new Uint8Array(analyser.frequencyBinCount)
-      let smooth = 0
-      const tick = () => {
-        analyser.getByteTimeDomainData(data)
-        let sum = 0
-        for (const value of data) sum += ((value - 128) / 128) ** 2
-        smooth = smooth * 0.8 + Math.min(1, Math.sqrt(sum / data.length) * 4) * 0.2
-        write(Math.round(smooth * 100) / 100)
-        frame = requestAnimationFrame(tick)
+      try {
+        audio = new AudioContext()
+        const analyser = audio.createAnalyser()
+        analyser.fftSize = 256
+        audio.createMediaStreamSource(media).connect(analyser)
+        const data = new Uint8Array(analyser.frequencyBinCount)
+        let smooth = 0
+        const tick = () => {
+          analyser.getByteTimeDomainData(data)
+          let sum = 0
+          for (const value of data) sum += ((value - 128) / 128) ** 2
+          smooth = smooth * 0.8 + Math.min(1, Math.sqrt(sum / data.length) * 4) * 0.2
+          write(Math.round(smooth * 100) / 100)
+          frame = requestAnimationFrame(tick)
+        }
+        tick()
+      } catch {
+        stream.getTracks().forEach(track => track.stop())
+        stream = null
+        void audio?.close().catch(() => {})
+        audio = null
       }
-      tick()
     }).catch(() => {})
     return () => {
       stopped = true
@@ -104,7 +117,7 @@ function useMicLevel(enabled, targetRef) {
   }, [enabled])
 }
 
-export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, useSessionStatus }) {
+export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay = false, onOwnConversation = true, paneRight, roster, actions, useSessions, useSessionStatus }) {
   const bot = roster.byId[sessionId]
   const room = roster.roomsById[sessionId]
   const name = bot?.name ?? room?.name ?? t('Bot')
@@ -127,7 +140,13 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   const [note, setNote] = useState('')
   const [cycle, setCycle] = useState(0)
   const [liveAttempt, setLiveAttempt] = useState(0)
+  const [expanded, setExpanded] = useState(false)
+  const [composerOffset, setComposerOffset] = useState(0)
   const orbRef = useRef(null)
+  const compactWrapRef = useRef(null)
+  const compactBarRef = useRef(null)
+  const toggleFocusRef = useRef(null)
+  const restoreToggleFocus = useRef(false)
   const waiting = useRef(null)
   const reply = useRef(lastReply)
   reply.current = lastReply
@@ -157,6 +176,13 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
     player.current?.stop()
   }
   const close = () => {
+    if (typeof document !== 'undefined' && document.body) {
+      if (document.body.dataset.btVoice === 'compact') delete document.body.dataset.btVoice
+      if (document.body.dataset.btVoiceBar === 'compact') delete document.body.dataset.btVoiceBar
+      if (document.body.dataset.btVoiceAway === 'compact') delete document.body.dataset.btVoiceAway
+      document.body.style.removeProperty('--bt-voice-clearance')
+      document.body.style.removeProperty('--bt-voice-away-h')
+    }
     turn.current += 1
     liveRef.current?.close()
     liveRef.current = null
@@ -165,12 +191,175 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
     stopSpeech()
     actions.closeVoice()
   }
-  useEscape(close)
+  useEscape(close, expanded)
+  useEffect(() => {
+    if (!restoreToggleFocus.current) return undefined
+    restoreToggleFocus.current = false
+    const button = toggleFocusRef.current
+    if (typeof button?.focus === 'function') button.focus({ preventScroll: true })
+    return undefined
+  }, [expanded])
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.body) return undefined
+    const body = document.body
+    const clearVars = () => {
+      body.style.removeProperty('--bt-voice-clearance')
+      body.style.removeProperty('--bt-voice-away-h')
+    }
+    if (expanded) {
+      delete body.dataset.btVoiceBar
+      delete body.dataset.btVoice
+      delete body.dataset.btVoiceAway
+      clearVars()
+      return undefined
+    }
+    body.dataset.btVoiceBar = 'compact'
+    if (onOwnConversation) {
+      body.dataset.btVoice = 'compact'
+      delete body.dataset.btVoiceAway
+    } else {
+      delete body.dataset.btVoice
+      if (panelOverlay) delete body.dataset.btVoiceAway
+      else body.dataset.btVoiceAway = 'compact'
+    }
+    const syncBarMetrics = () => {
+      const barHeight = Math.round(compactBarRef.current?.getBoundingClientRect?.().height ?? 0)
+      if (barHeight > 0) body.style.setProperty('--bt-voice-clearance', `${Math.max(88, barHeight + 32)}px`)
+      else body.style.removeProperty('--bt-voice-clearance')
+      if (!onOwnConversation && !panelOverlay) {
+        const effectiveBar = barHeight > 0 ? barHeight : 56
+        body.style.setProperty('--bt-voice-away-h', `${effectiveBar + 16}px`)
+      } else {
+        body.style.removeProperty('--bt-voice-away-h')
+      }
+    }
+    syncBarMetrics()
+    const resizeObs = typeof ResizeObserver === 'function' ? new ResizeObserver(syncBarMetrics) : null
+    if (compactBarRef.current) resizeObs?.observe(compactBarRef.current)
+    return () => {
+      resizeObs?.disconnect()
+      if (body.dataset.btVoiceBar === 'compact') delete body.dataset.btVoiceBar
+      if (body.dataset.btVoice === 'compact') delete body.dataset.btVoice
+      if (body.dataset.btVoiceAway === 'compact') delete body.dataset.btVoiceAway
+      clearVars()
+    }
+  }, [expanded, onOwnConversation, panelOverlay])
+  useEffect(() => {
+    if (expanded || onOwnConversation || panelOverlay || typeof document === 'undefined') {
+      setComposerOffset(0)
+      return undefined
+    }
+    let last = -1
+    let observedSeat = null
+    const resizeObs = typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => readOffset())
+      : null
+    const readOffset = () => {
+      // A retained-but-hidden conversation can still own the first card in the document, so prefer a laid-out one.
+      const cards = Array.from(document.querySelectorAll('[data-composer-card]'))
+      const card = cards.find((el) => (el.getBoundingClientRect?.().height ?? 0) > 0) ?? cards[0] ?? null
+      // The seat wraps the whole composer stack, including queued-message and long-paste controls above the input.
+      // Measuring the input's own root would let the bar cover those controls, so prefer the seat.
+      const seat = card?.closest('[data-composer-seat]')
+        ?? Array.from(document.querySelectorAll('[data-composer-seat]')).find((el) => (el.getBoundingClientRect?.().height ?? 0) > 0)
+        ?? card?.closest('[class*="_root"]')
+        ?? card
+        ?? null
+      if (seat !== observedSeat) {
+        resizeObs?.disconnect()
+        observedSeat = seat
+        if (seat) resizeObs?.observe(seat)
+      }
+      const height = seat ? Math.round(seat.getBoundingClientRect?.().height ?? 0) : 0
+      const next = seat ? (height > 0 ? height : 76) : 0
+      if (next !== last) { last = next; setComposerOffset(next) }
+    }
+    readOffset()
+    const mutObs = typeof MutationObserver === 'function' && document.body
+      ? new MutationObserver(readOffset)
+      : null
+    mutObs?.observe(document.body, { childList: true, subtree: true })
+    return () => {
+      resizeObs?.disconnect()
+      mutObs?.disconnect()
+    }
+  }, [expanded, onOwnConversation, panelOverlay])
+  useEffect(() => {
+    const wrap = compactWrapRef.current
+    if (!wrap || expanded || !panelShown || panelOverlay || paneRight !== undefined || typeof document === 'undefined') {
+      wrap?.style.removeProperty('--bt-panel-w')
+      wrap?.removeAttribute('data-dragging')
+      return undefined
+    }
+    let observedPanel = null
+    let resizeObs = null
+    let attrObs = null
+    const syncWidth = () => {
+      const panel = document.querySelector('.bt-panel:not([data-leaving]):not([data-overlay])')
+      if (!panel) {
+        wrap.style.removeProperty('--bt-panel-w')
+        wrap.removeAttribute('data-dragging')
+        return
+      }
+      if (panel.hasAttribute('data-dragging')) wrap.setAttribute('data-dragging', '')
+      else wrap.removeAttribute('data-dragging')
+      const inlineWidth = panel.style.width.trim()
+      const rectWidth = Math.round(panel.getBoundingClientRect?.().width ?? 0)
+      const varWidth = panel.style.getPropertyValue('--bt-panel-w').trim()
+      const next = inlineWidth || (rectWidth > 0 ? `${rectWidth}px` : varWidth)
+      if (next) wrap.style.setProperty('--bt-panel-w', next)
+      else wrap.style.removeProperty('--bt-panel-w')
+    }
+    const attach = () => {
+      const panel = document.querySelector('.bt-panel:not([data-leaving]):not([data-overlay])')
+      if (panel !== observedPanel) {
+        resizeObs?.disconnect()
+        attrObs?.disconnect()
+        observedPanel = panel
+        if (panel) {
+          if (typeof ResizeObserver === 'function') {
+            resizeObs = new ResizeObserver(syncWidth)
+            resizeObs.observe(panel)
+          }
+          if (typeof MutationObserver === 'function') {
+            attrObs = new MutationObserver(syncWidth)
+            attrObs.observe(panel, { attributes: true, attributeFilter: ['style', 'data-dragging', 'data-leaving', 'data-overlay'] })
+          }
+        }
+      }
+      syncWidth()
+    }
+    attach()
+    const bodyObs = typeof MutationObserver === 'function' && document.body
+      ? new MutationObserver(attach)
+      : null
+    bodyObs?.observe(document.body, { childList: true })
+    return () => {
+      bodyObs?.disconnect()
+      resizeObs?.disconnect()
+      attrObs?.disconnect()
+      wrap.style.removeProperty('--bt-panel-w')
+      wrap.removeAttribute('data-dragging')
+    }
+  }, [expanded, panelShown, panelOverlay, paneRight])
   const submit = (text) => {
-    setHeard(text)
+    const raw = text.trim()
+    setHeard(raw)
     setPhase('thinking')
     waiting.current = reply.current.split('|')[0]
-    void actions.send(sessionId, text.trim()).catch(() => setPhase('listening'))
+    void (async () => {
+      let finalText = raw
+      if (raw !== '' && typeof actions.voiceRefine === 'function') {
+        try {
+          const refined = await actions.voiceRefine(sessionId, raw)
+          if (typeof refined?.text === 'string' && refined.text.trim() !== '') finalText = refined.text.trim()
+          if (finalText !== raw) setHeard(finalText)
+        } catch {
+          void actions.voiceDiag?.(sessionId, 'voice refinement failed; raw transcript used', 'error')
+        }
+      }
+      await actions.send(sessionId, finalText)
+    })().catch(() => setPhase('listening'))
   }
   const dictation = useDictation((text, final) => {
     setHeard(text)
@@ -330,7 +519,13 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
     let smooth = 0
     const detect = turnDetector()
     const limit = Math.max(1, catalog.maxDurationSeconds - 1) * 1000
-    const writeLevel = (value) => { orbRef.current?.style.setProperty('--bt-level', String(value)) }
+    let lastLevel = ''
+    const writeLevel = (value) => {
+      const next = String(value)
+      if (next === lastLevel) return
+      lastLevel = next
+      orbRef.current?.style.setProperty('--bt-level', next)
+    }
     const finish = (current) => {
       setPhase('transcribing')
       void transcribeUtterance({
@@ -514,25 +709,83 @@ export function VoiceMode({ sessionId, paneLeft, roster, actions, useSessions, u
   const metaLabel = engine === 'live'
     ? `${modelBadge} · ${locationBadge}${phase === 'standby' ? ` · ${t('Standby')}` : ''}`
     : null
+  const stagePhase = phase === 'transcribing' || phase === 'connecting' ? 'thinking' : phase
+  const statusContent = phase === 'thinking' ? h(Shimmer, null, t('Thinking…'))
+    : phase === 'transcribing' ? h(Shimmer, null, t('Recognizing…'))
+      : VOICE_LABELS[phase] ? t(VOICE_LABELS[phase]) : ''
+  const pauseLabel = phase === 'paused' ? t('Resume listening') : t('Pause')
+  if (!expanded) {
+    const subText = shownNote || caption
+    const hasSub = Boolean(subText || openSetup)
+    return h('div', {
+      ref: compactWrapRef,
+      className: 'bt-voice-compact-wrap',
+      'data-away': !onOwnConversation || undefined,
+      style: {
+        left: panelOverlay ? 0 : paneLeft,
+        right: panelOverlay ? 0 : (paneRight ?? (panelShown ? 'var(--bt-panel-w, 320px)' : 0)),
+        ...(composerOffset > 0 ? { bottom: composerOffset } : {}),
+      },
+    },
+      h('div', {
+        ref: compactBarRef,
+        className: 'bt-voice-compact',
+        role: 'region',
+        'aria-label': t('Voice chat with {name}', { name }),
+        'data-phase': stagePhase,
+      },
+        h('div', { ref: orbRef, className: 'bt-voice-compact-orb' },
+          h('span', { className: 'bt-voice-ring', 'aria-hidden': true }),
+          h('span', { className: 'bt-voice-ring bt-voice-ring-2', 'aria-hidden': true }),
+          bot ? h(BotMark, { bot, size: 28, state: markState, live: true, gaze: phase === 'listening' }) : room ? h(RoomAvatar, { room, roster, size: 28 }) : null),
+        h('div', { className: 'bt-voice-compact-mid' },
+          h('div', { className: 'bt-voice-compact-top' },
+            h('span', { className: 'bt-voice-compact-name' }, name),
+            statusContent ? h('span', { className: 'bt-voice-compact-status', role: 'status' }, statusContent) : null,
+            metaLabel ? h('span', { className: 'bt-voice-meta bt-voice-compact-meta' }, metaLabel) : null),
+          hasSub ? h('div', { className: 'bt-voice-compact-sub' },
+            shownNote
+              ? h('span', { className: 'bt-voice-compact-note', 'data-preparing': phase === 'preparing' || undefined }, shownNote)
+              : caption
+                ? h('span', { className: 'bt-voice-compact-caption' }, caption)
+                : null,
+            openSetup ? h('button', { type: 'button', className: 'bt-voice-compact-setup', onClick: startSetup }, t('Set up voice input')) : null) : null),
+        h('div', { className: 'bt-voice-compact-actions' },
+          h('button', {
+            type: 'button', className: 'bt-voice-btn bt-voice-compact-btn', 'aria-pressed': phase === 'paused', disabled: blocked,
+            'aria-label': pauseLabel, title: pauseLabel, onClick: togglePause,
+          }, h(MicIcon, { size: 16 }), phase === 'paused' ? h('span', { className: 'bt-voice-slash', 'aria-hidden': true }) : null),
+          h('button', {
+            ref: toggleFocusRef,
+            type: 'button', className: 'bt-voice-btn bt-voice-compact-btn bt-voice-expand',
+            'aria-label': t('Expand voice chat'), title: t('Expand voice chat'), onClick: () => { restoreToggleFocus.current = true; setExpanded(true) },
+          }, h(ExpandIcon)),
+          h('button', {
+            type: 'button', className: 'bt-voice-btn bt-voice-compact-btn bt-voice-end',
+            'aria-label': t('End voice chat'), title: t('End voice chat'), onClick: close,
+          }, h(CloseIcon)))))
+  }
   return h('div', { className: 'bt-pane bt-voice-pane', style: { left: paneLeft } },
-    h('div', { className: 'bt-voice-stage', role: 'dialog', 'aria-label': t('Voice chat with {name}', { name }), 'data-phase': phase === 'transcribing' || phase === 'connecting' ? 'thinking' : phase },
+    h('div', { className: 'bt-voice-stage', role: 'dialog', 'aria-label': t('Voice chat with {name}', { name }), 'data-phase': stagePhase },
       h('div', { ref: orbRef, className: 'bt-voice-orb' },
         h('span', { className: 'bt-voice-ring', 'aria-hidden': true }),
         h('span', { className: 'bt-voice-ring bt-voice-ring-2', 'aria-hidden': true }),
         bot ? h(BotMark, { bot, size: 112, state: markState, live: true, gaze: phase === 'listening' }) : room ? h(RoomAvatar, { room, roster, size: 112 }) : null),
       h('div', { className: 'bt-voice-name' }, name),
       metaLabel ? h('div', { className: 'bt-voice-meta' }, metaLabel) : null,
-      h('div', { className: 'bt-voice-status', role: 'status' },
-        phase === 'thinking' ? h(Shimmer, null, t('Thinking…'))
-          : phase === 'transcribing' ? h(Shimmer, null, t('Recognizing…'))
-            : VOICE_LABELS[phase] ? t(VOICE_LABELS[phase]) : ''),
+      h('div', { className: 'bt-voice-status', role: 'status' }, statusContent),
       h('div', { className: 'bt-voice-caption', key: `${phase}:${caption.slice(0, 12)}` }, caption),
       openSetup ? h('button', { type: 'button', className: 'bt-voice-setup', onClick: startSetup }, t('Set up voice input')) : null,
       shownNote ? h('div', { className: 'bt-voice-note' }, shownNote) : null),
     h('div', { className: 'bt-voice-bar' },
       h('button', {
         type: 'button', className: 'bt-voice-btn', 'aria-pressed': phase === 'paused', disabled: blocked,
-        'aria-label': phase === 'paused' ? t('Resume listening') : t('Pause'), onClick: togglePause,
+        'aria-label': pauseLabel, title: pauseLabel, onClick: togglePause,
       }, h(MicIcon, { size: 20 }), phase === 'paused' ? h('span', { className: 'bt-voice-slash', 'aria-hidden': true }) : null),
-      h('button', { type: 'button', className: 'bt-voice-btn bt-voice-end', 'aria-label': t('End voice chat'), onClick: close }, h(CloseIcon))))
+      h('button', {
+        ref: toggleFocusRef,
+        type: 'button', className: 'bt-voice-btn bt-voice-collapse',
+        'aria-label': t('Minimize voice chat'), title: t('Minimize voice chat'), onClick: () => { restoreToggleFocus.current = true; setExpanded(false) },
+      }, h(CollapseIcon)),
+      h('button', { type: 'button', className: 'bt-voice-btn bt-voice-end', 'aria-label': t('End voice chat'), title: t('End voice chat'), onClick: close }, h(CloseIcon))))
 }

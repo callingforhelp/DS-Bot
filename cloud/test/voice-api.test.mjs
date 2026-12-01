@@ -12,7 +12,7 @@ const VALID_ANSWER_SDP = 'v=0\r\no=- 67890 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\
 const principals = {
   alice: { secret: 'alice-secret-at-least-32-chars-long!', tenants: ['t1'], scopes: ['read-only'], role: 'user' },
   bob: { secret: 'bob-secret-at-least-32-chars-long-!!', tenants: ['t2'], scopes: ['read-only'], role: 'user' },
-  worker: { secret: 'worker-secret-at-least-32-chars-long', tenants: ['t1', 't2'], scopes: [], role: 'worker' },
+  worker: { secret: 'test-worker-secret-at-least-32-chars-long', tenants: ['t1', 't2'], scopes: [], role: 'worker' },
 }
 
 function mockPool() {
@@ -73,7 +73,7 @@ test('buildOpenAiLivePayload produces gpt-live-1.1 WebRTC + Standby defaults and
 })
 
 test('createOpenAiLiveVoice calls POST/DELETE /v1/live/sessions and redacts secrets on error', async () => {
-  const secretKey = 'sk-live-secret-token-xyz'
+  const secretKey = 'sk-test-live-secret-token-xyz'
   const calls = []
   const voice = createOpenAiLiveVoice({
     apiKey: secretKey,

@@ -119,7 +119,7 @@ class WorkerTest(unittest.TestCase):
             calls.append(("dsbot", job["job_id"]))
             return {
                 "status": "succeeded",
-                "result_summary": "Opened https://github.com/callingforhelp/app/pull/42 with token sk-1234567890abcdef1234",
+                "result_summary": "Opened https://github.com/callingforhelp/app/pull/42 with token sk-test-1234567890abcdef1234",
                 "pr_url": "https://github.com/callingforhelp/app/pull/42",
                 "error": None,
             }
@@ -473,30 +473,30 @@ class LocalMacWorkerTest(unittest.TestCase):
     def test_unauthorized_paths_rejected(self) -> None:
         with self.assertRaises(RuntimeError):
             default_dsbot_runner(
-                {"task": "x", "cwd": "/Users/chief/.ssh"},
+                {"task": "x", "cwd": os.path.expanduser("~/.ssh")},
                 "dsh",
                 "patch.yml",
                 mcp_url="",
             )
-        self.assertFalse(is_authorized_local_path("/Users/chief/.ssh"))
-        self.assertFalse(is_authorized_local_path("/Users/chief/.aws"))
-        self.assertFalse(is_authorized_local_path("/Users/chief/Library"))
-        self.assertFalse(is_authorized_local_path("/Users/chief/library/foo"))
-        self.assertFalse(is_authorized_local_path("/Users/chief/.SSH"))
-        self.assertFalse(is_authorized_local_path("/Users/chief/LIBRARY/Preferences"))
-        self.assertFalse(is_authorized_local_path("/Users/chief/.hidden-dir"))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~/.ssh")))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~/.aws")))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~/Library")))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~/library/foo")))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~/.SSH")))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~/LIBRARY/Preferences")))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~/.hidden-dir")))
         self.assertFalse(is_authorized_local_path("/etc/passwd"))
-        self.assertFalse(is_authorized_local_path("/Users/chief"))
-        self.assertTrue(is_authorized_local_path("/Users/chief/some-project"))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~")))
+        self.assertTrue(is_authorized_local_path(os.path.expanduser("~/some-project")))
         self.assertTrue(
-            is_authorized_local_path("/Users/chief/some-project/nested/dir")
+            is_authorized_local_path(os.path.expanduser("~/some-project/nested/dir"))
         )
         self.assertTrue(
-            is_authorized_local_path("/Users/chief/devin-agent-work/job-1")
+            is_authorized_local_path(os.path.expanduser("~/devin-agent-work/job-1"))
         )
         self.assertTrue(
             is_authorized_local_path(
-                "/Users/chief/.gemini/antigravity/scratch/mac-job-worker"
+                os.path.expanduser("~/.gemini/antigravity/scratch/mac-job-worker")
             )
         )
 
@@ -516,24 +516,24 @@ class LocalMacWorkerTest(unittest.TestCase):
         self.assertTrue(
             is_authorized_local_path(os.path.join(self.tmpdir.name, "proj"))
         )
-        self.assertFalse(is_authorized_local_path("/Users/chief/some-project"))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~/some-project")))
         self.assertFalse(
-            is_authorized_local_path("/Users/chief/devin-agent-work/job-1")
+            is_authorized_local_path(os.path.expanduser("~/devin-agent-work/job-1"))
         )
         self.assertFalse(
-            is_authorized_local_path("/Users/chief/.gemini/antigravity/scratch/x")
+            is_authorized_local_path(os.path.expanduser("~/.gemini/antigravity/scratch/x"))
         )
 
     def test_authorized_local_path_case_insensitive(self) -> None:
-        self.assertTrue(is_authorized_local_path("/USERS/CHIEF/some-new-project"))
-        self.assertFalse(is_authorized_local_path("/Users/Chief/.SSH"))
-        self.assertFalse(is_authorized_local_path("/users/chief/LIBRARY/foo"))
-        os.environ["MAC_WORKER_ALLOWED_ROOTS"] = "/Users/CHIEF/Devin-Agent-Work"
+        self.assertTrue(is_authorized_local_path(os.path.expanduser("~").upper() + "/some-new-project"))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~/.SSH")))
+        self.assertFalse(is_authorized_local_path(os.path.expanduser("~").lower() + "/LIBRARY/foo"))
+        os.environ["MAC_WORKER_ALLOWED_ROOTS"] = os.path.expanduser("~").upper() + "/Devin-Agent-Work"
         try:
             self.assertTrue(
-                is_authorized_local_path("/users/chief/devin-agent-work/job-9")
+                is_authorized_local_path(os.path.expanduser("~").lower() + "/devin-agent-work/job-9")
             )
-            self.assertFalse(is_authorized_local_path("/Users/chief/other-dir"))
+            self.assertFalse(is_authorized_local_path(os.path.expanduser("~/other-dir")))
         finally:
             os.environ.pop("MAC_WORKER_ALLOWED_ROOTS", None)
 
@@ -765,6 +765,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                     "/nonexistent/patch.yml",
                     mcp_url=mcp_url,
                     mcp_token="test-mcp-tok",
+                    idle_grace_sec=0,
                 )
                 sub_run.assert_not_called()
             self.assertEqual(res["status"], "succeeded")
@@ -777,11 +778,12 @@ class LocalMacWorkerTest(unittest.TestCase):
             mode["scenario"] = "group_waiting"
             with patch("worker.subprocess.run") as sub_run:
                 res_g = default_dsbot_runner(
-                    {"task": "@Coder deploy", "group": "Ops", "timeout_sec": 30},
+                    {"task": "@Coder deploy", "group": "Ops", "timeout_sec": 2},
                     "/nonexistent/dsh",
                     "/nonexistent/patch.yml",
                     mcp_url=mcp_url,
                     mcp_token="test-mcp-tok",
+                    poll_sleep_sec=0.05,
                 )
                 sub_run.assert_not_called()
             self.assertEqual(res_g["status"], "succeeded")
@@ -918,6 +920,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                 f"http://127.0.0.1:{srv.server_address[1]}/mcp",
                 "test-mcp-tok",
                 empty_done_grace_sec=5.0,
+                idle_grace_sec=0,
                 poll_sleep_sec=0.05,
             )
             self.assertEqual(res["status"], "succeeded")
@@ -926,6 +929,68 @@ class LocalMacWorkerTest(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_dsbot_runner_collects_the_reply_after_an_approval(self) -> None:
+        # The first idle reply is the pre-approval note. The pass arrives in a
+        # later turn, after the card has been open longer than the idle grace.
+        state = {"waits": 0}
+
+        def handle(name: str, args: dict) -> dict:
+            if name == "send_to_bot":
+                return {"sent": True, "after": 1000}
+            if name == "list_waiting":
+                if state["waits"] < 4:
+                    return {
+                        "waiting": [
+                            {"kind": "question", "bot": "Chief", "question": "Run it?"}
+                        ]
+                    }
+                return {"waiting": []}
+            if name == "wait_for_reply":
+                state["waits"] += 1
+                after = int(args.get("after") or 0)
+                if state["waits"] == 1:
+                    msgs = [
+                        {
+                            "kind": "bot",
+                            "from": "Chief",
+                            "text": "I'll inspect the launcher",
+                            "time": 1100,
+                        }
+                    ]
+                elif state["waits"] < 4:
+                    return {"done": True, "working": False, "after": after, "messages": []}
+                else:
+                    msgs = [
+                        {"kind": "bot", "from": "Chief", "text": "It passed", "time": 2000}
+                    ]
+                fresh = [m for m in msgs if int(m["time"]) > after]
+                return {
+                    "done": True,
+                    "working": False,
+                    "after": max([after, *[int(m["time"]) for m in fresh]], default=after),
+                    "messages": fresh,
+                }
+            if name == "read_chat":
+                return {"messages": [], "working": False}
+            return {}
+
+        srv, mcp_url = self._start_fake_mcp(handle)
+        try:
+            res = run_dsbot_via_local_mcp(
+                {"task": "run the gauge", "bot": "Chief", "timeout_sec": 5},
+                mcp_url,
+                "tok",
+                idle_grace_sec=0.2,
+                poll_sleep_sec=0.15,
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(res["status"], "succeeded")
+        self.assertIn("I'll inspect the launcher", res["result_summary"])
+        self.assertIn("It passed", res["result_summary"])
+        self.assertNotIn("LOCAL_DSBOT_WAITING", res["result_summary"])
 
     def test_worker_advertises_dsbot_git_sync_and_rejects_paradev(self) -> None:
         stub = _StubBroker()
@@ -1100,7 +1165,7 @@ class LocalMacWorkerTest(unittest.TestCase):
             with open(os.path.join(team_dir, "MEMORY.md"), "w", encoding="utf-8") as f:
                 f.write("# Memory\n\n## Index\n- [[shared]]\n")
             with open(os.path.join(team_dir, "shared.md"), "w", encoding="utf-8") as f:
-                f.write("- User prefers concise reports\n- Bad: xoxb-secret123456789012345\n")
+                f.write("- User prefers concise reports\n- Bad: xoxb-test-secret123456789012345\n")
             with open(os.path.join(team_dir, "cloud-mirror.md"), "w", encoding="utf-8") as f:
                 f.write("SHOULD_NOT_ECHO_BACK\n")
             with open(os.path.join(bot_mem_dir, "notes.md"), "w", encoding="utf-8") as f:
@@ -1120,7 +1185,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                     res = {
                         "messages": [
                             {"kind": "user", "text": f"Working on repo for {bot}"},
-                            {"kind": "bot", "from": bot, "text": f"Ready in {bot} with sk-1234567890abcdef1234"},
+                            {"kind": "bot", "from": bot, "text": f"Ready in {bot} with sk-test-1234567890abcdef1234"},
                         ]
                     }
                     body = json.dumps(
@@ -1162,8 +1227,8 @@ class LocalMacWorkerTest(unittest.TestCase):
                 self.assertIn("Devin Manager", ec2_mirrored)
                 self.assertIn("Working on repo for Devin Manager", ec2_mirrored)
                 self.assertNotIn("SHOULD_NOT_ECHO_BACK", ec2_mirrored)
-                self.assertNotIn("xoxb-secret123456789012345", ec2_mirrored)
-                self.assertNotIn("sk-1234567890abcdef1234", ec2_mirrored)
+                self.assertNotIn("xoxb-test-secret123456789012345", ec2_mirrored)
+                self.assertNotIn("sk-test-1234567890abcdef1234", ec2_mirrored)
 
                 # Simulate EC2 /cloud recording a note -> Mac pulls into cloud-mirror.md
                 store.add_cloud_note(
@@ -1411,10 +1476,11 @@ class LocalMacWorkerTest(unittest.TestCase):
             srv, mcp_url = self._start_fake_mcp(handle_tool)
             try:
                 res = run_dsbot_via_local_mcp(
-                    {"task": "deploy", "bot": "Chief", "timeout_sec": 10},
+                    {"task": "deploy", "bot": "Chief", "timeout_sec": 2},
                     mcp_url,
                     "tok",
                     dsbot_home=dsbot_home,
+                    poll_sleep_sec=0.05,
                 )
             finally:
                 srv.shutdown()
@@ -1523,7 +1589,8 @@ class LocalMacWorkerTest(unittest.TestCase):
                     )
                     self.assertTrue(sync_mgr.sync_once())
                     post_paths = [p for p, _ in http_calls]
-                    self.assertEqual(post_paths.count("/v1/decisions"), 3)
+                    self.assertEqual(post_paths.count("/v1/decisions"), 2)
+                    self.assertEqual(post_paths.count("/v1/worker/decisions/native-approval"), 1)
                     self.assertEqual(post_paths.count("/v1/worker/decisions/reconcile"), 1)
 
                     pending = store.list_decisions(status="pending", limit=20)
@@ -1573,7 +1640,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                     http_calls.clear()
                     self.assertTrue(sync_mgr.sync_once())
                     self.assertEqual(http_calls, [("/v1/worker/decisions/reconcile", {"active_keys": []})])
-                    self.assertEqual(store.get_decision(a_after["decision_id"])["status"], "resolved")
+                    self.assertEqual(store.get_decision(a_after["decision_id"])["status"], "unknown")
                     self.assertEqual(store.get_decision(aws_dec["decision_id"])["status"], "pending")
 
                     # Still empty -> zero broker HTTP calls
@@ -1693,6 +1760,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                             mcp_url=mcp_url,
                             mcp_token="tok",
                             dsbot_home=dsbot_home,
+                            idle_grace_sec=0,
                         ),
                     )
                     done_payload = worker.poll_once()
@@ -1912,6 +1980,7 @@ class LocalMacWorkerTest(unittest.TestCase):
                     mcp_url2,
                     "tok",
                     dsbot_home=dsbot_home,
+                    idle_grace_sec=0,
                 )
                 self.assertIn("send_to_bot", mcp_calls2)
                 self.assertEqual(res2["status"], "succeeded")

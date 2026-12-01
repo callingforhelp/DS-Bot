@@ -11,15 +11,15 @@ DS Bot is a team of long-lived Bots, built on DeepSeek Harness (DSH). It has two
 
 The Bot team:
 
-- Every Bot is a long-lived identity whose work runs in DSH Sessions: one for its own chat, one for each group it is in, and a fresh one when the context fills up (earlier ones stay readable). Every turn runs through the normal DSH agent loop, tools and model routes.
+- Every Bot is a long-lived identity with its own saved profile (instructions, model, thinking level, folder and permissions), not a separate DSH installation profile. Its work runs in DSH Sessions: its own chat, a separate one per group and background task, and fresh parts as needed; long context can also be condensed in place. Model Bots use DSH's agent loop and model service. Local-agent routes use the CLI's own tools, model access and context. Auxiliary calls use the model service outside the agent loop; DeepSeek OCR, TTS and ASR and web search/fetch also make direct service requests. Do not assume every request passes through DSH model routing.
 - The team works together: Bots message each other, share group chats and can see what the other Bots are doing. Each Bot still runs on its own and does not disturb the others.
-- Bots have clear, different roles. A Main Bot has the highest rights: it creates, changes and removes other Bots. Other Bots do not get these rights. There can be more than one Main Bot.
-- Users customize each Bot (name, role label, instructions, model, character).
+- Bots have clear, different roles. A Main Bot has the highest rights: it creates and changes other Bots. Other Bots can change themselves but not other Bots; only the user deletes Bots. There can be more than one Main Bot.
+- Users customize each Bot (name, role label, instructions, model, character). Only the user changes Main Bot status.
 - Behavior must be reliable: a Bot acts on evidence, stays inside its goal, and its results can be checked.
 
 ## Hard rules
 
-1. **Build on DSH; never patch it.** Bot features use the documented plugin APIs. The desktop app starts DSH only through its documented entry points (`@deepseek-ai/dsh/profile-boot`, the `dsh` CLI). Never patch DeepSeek Harness or depend on files inside a DSH install. If something is missing in DSH, stop and say so; do not work around it with a patch.
+1. **Build on DSH; do not patch it, except for the one [metered-fork adapter exception](docs/plans/2026-11-28-metered-adapter-patch-exception.md).** This exception covers only the hash-pinned build-time cache-key hook in `@deepseek-ai/dsh-llm-pi-ai` `0.2.2-rc.5`. Bot features otherwise use documented plugin APIs; the desktop app starts DSH through documented entry points (`@deepseek-ai/dsh/profile-boot`, the `dsh` CLI). Do not depend on files inside a DSH install. For any other missing DSH capability, stop and say so; do not work around it with a patch.
 2. **No secrets.** Never write, print or commit API keys, tokens, cookies or `DSH_HOME` contents. Use the mock model (`ds-bot/dev/mock-llm.mjs`) for tests; it needs no key.
 3. **Only original material.** Do not copy code, text, icons, logos or graphics from other products or websites. Code under a license compatible with Apache 2.0 is the only exception: say where it comes from and add its notice to the `NOTICE` file. This rule is about DS Bot's own interface. To name a third-party product that DS Bot connects to (for example the agent CLI a Bot runs on), use that product's official logo, and list it in `NOTICE` with its source and owner.
 4. **`client.js` is generated.** Change `ds-bot/src/client/`, then run `npm run build` and commit both files. Never edit `client.js` by hand.
@@ -27,7 +27,7 @@ The Bot team:
 
 ## Commands
 
-Run in `ds-bot/`. The unit tests and the linter load the `@deepseek-ai/*` packages from `dev/harness/`, which `npm run harness` installs from npm at the DSH version in `dev/harness/package.json`. `DSH_HARNESS` points them at another install or at a DeepSeek Harness checkout instead. The test bench needs a checkout at `../deepseek-harness` (or `DSH_HARNESS`), at the DSH version in the README.
+Run in `ds-bot/`. The unit tests and the linter load the `@deepseek-ai/*` packages from `dev/harness/`, which `npm run harness` installs reproducibly from the committed `dev/harness/package-lock.json` at the DSH version in `dev/harness/package.json`. `DSH_HARNESS` points them at another install or at a DeepSeek Harness checkout instead. The test bench needs a checkout at `../deepseek-harness` (or `DSH_HARNESS`), at the DSH version in the README.
 
 ```sh
 npm ci                                 # the plugin's packages and its build tool (esbuild)

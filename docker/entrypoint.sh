@@ -74,7 +74,6 @@ if [ -n "${DSH_TRUSTED_HOST:-}" ]; then
   done
   IFS=$old_ifs
 fi
-GOSU=$(command -v gosu)
 export HOME=/home/node
 
 # Restore persisted home dotdirs from /data so user-installed CLIs and auth
@@ -93,4 +92,4 @@ if [ ! -L /data/.local ] && [ ! -L /data/.local/bin ] && [ -d /data/.local/bin ]
 fi
 
 cd /workspace
-exec "$GOSU" node "$@"
+exec gosu node "$@"

@@ -92,14 +92,14 @@ test('a group Session changes its own Bot; a Session outside the team changes no
   assert.equal(await tool('update_bot', { name: 'King' }, 'stranger'), 'Only Bots on the team can use update_bot.')
 })
 
-test('every Bot sees the update_bot rule in its identity section', async (t) => {
+test('every Bot sees the update_bot rule in its team rules section', async (t) => {
   const { ctx, tool, stop } = start()
   t.after(stop)
   // The first load indexes the Sessions; without it selfOf finds no Bot.
   await tool('list_bots', {}, 'b2')
-  const text = ctx.sections.get('bot-identity').text({ agent: { id: 'b2' } })
+  const text = ctx.sections.get('bot-team-rules').text({ agent: { id: 'b2' } })
   assert.match(text, /update_bot changes your own settings/)
-  assert.match(ctx.sections.get('bot-identity').text({ agent: { id: 'm1' } }), /update_bot changes your own settings/)
+  assert.match(ctx.sections.get('bot-team-rules').text({ agent: { id: 'm1' } }), /update_bot changes your own settings/)
 })
 
 test('an instructions change lands as a message in the Bot chat', async (t) => {
@@ -119,13 +119,17 @@ test('an instructions change lands as a message in the Bot chat', async (t) => {
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(sent.length, 1)
 
-  // Self-edits keep the result in the turn that made the change.
+  // A Bot editing itself in its own chat just got the tool result; no second
+  // turn queues for it. The same edit from a group Session still reaches it.
   assert.equal(await tool('update_bot', { instructions: 'Own fix' }, 'b2'), 'Updated Writer.')
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(sent.length, 1)
+  // The tool belongs to an active group turn; the wake must use that same budget.
+  rt.live.set('g3', { taskContext: { task: 'group-profile-test', hops: 0 } })
   assert.equal(await tool('update_bot', { instructions: 'From the group' }, 'g3'), 'Updated Coder.')
   await new Promise(resolve => setTimeout(resolve, 0))
-  assert.equal(sent.length, 1)
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1].sessionId, 'b3')
 })
 
 test('a Bot whose greeting is still held gets no notice before its model pick', async (t) => {
@@ -137,4 +141,16 @@ test('a Bot whose greeting is still held gets no notice before its model pick', 
   assert.equal((await call('update-bot', { id: 'b3', instructions: 'Ship the fix' })).ok, true)
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(sent.length, 0)
+})
+
+
+test('profile notices preserve actual user and Main Bot authorities', async t => {
+  const { call, tool, sent, stop } = start(); t.after(stop)
+  await call('update-bot', { id: 'b2', instructions: 'User edit' })
+  await tool('update_bot', { bot: 'Writer', instructions: 'Main edit' }, 'm1')
+  for (let i = 0; i < 100 && sent.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5))
+  const [user, peer] = sent.map(x => x.message.source)
+  assert.equal(user.role, 'update'); assert.equal(user.senderName, 'You'); assert.equal(user.senderSessionId, undefined)
+  assert.equal(peer.role, 'update'); assert.equal(peer.senderSessionId, 'm1'); assert.equal(peer.routing.sender, 'm1')
+  assert.equal(peer.routing.recipient, 'b2')
 })

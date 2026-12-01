@@ -20,6 +20,7 @@ test('a model without a window counts as the default, and odd settings fall back
   }
   // The check line never passes the hard line.
   assert.equal(linesFor({ window: 100_000, reserve: 0, checkRatio: 0.99 }).check, 95_000)
+})
 
 test('an absolute ceiling keeps a very large window below the cache cliff', () => {
   // A 1M window at the default share would check at 595K, past the point where a
@@ -32,7 +33,6 @@ test('an absolute ceiling keeps a very large window below the cache cliff', () =
   for (const checkTokens of [0, -1, 1.5, 'x', undefined]) {
     assert.equal(linesFor({ window: 1_000_000, reserve: 8_000, checkRatio: 0.8, checkTokens }).check, 380_000, String(checkTokens))
   }
-})
 })
 
 test('the steward\'s answer is read from its JSON, and nothing else counts', () => {
@@ -164,17 +164,14 @@ test('scoreKevDecision blends probabilities, gates midTurn, and defers on ambigu
   assert.equal(cp.confident, true)
   assert.deepEqual(cp.factors, { pAction: 0.2, pSkip: 0.8, pWait: 0.1, pNext: 0.1 })
 
-  // midTurn forces compact even if text looked finished
   const mid = scoreKevDecision(makeResp(0.95, 0.05, 0.05, 0.05), { midTurn: true })
   assert.equal(mid.action, 'compact')
   assert.equal(mid.confident, true)
 
-  // Ambiguous band returns action=undefined so LLM steward handles it
   const ambig = scoreKevDecision(makeResp(0.55, 0.25, 0.10, 0.10), { midTurn: false })
   assert.equal(ambig.action, undefined)
   assert.equal(ambig.confident, false)
 
-  // Truncated response is never trusted
   const trunc = scoreKevDecision(makeResp(0.99, 0.01, 0.01, 0.01, { truncated: true }), { midTurn: false })
   assert.equal(trunc.action, undefined)
   assert.equal(trunc.confident, false)

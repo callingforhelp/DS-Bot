@@ -315,10 +315,15 @@ export function install(rt) {
     const run = writing.then(async () => {
       const { sender, recipient, room, finding, text, parent, continuation } = options
       const event = options.event ?? randomUUID()
+      const key = sender == null ? undefined : eventKey(sender, recipient, room, event)
+      const saved = key === undefined ? undefined : safety().events[key]
+      if (options.recoverQueued && options.queueBinding !== undefined && saved?.binding === options.queueBinding) {
+        const routing = saved.routing
+        return { ...permitted(routing, recipient), routing, alreadyDispatched: saved.status === 'dispatched' }
+      }
       const decision = check({ ...options, event })
-      if (!decision.allow || sender == null) return decision
+      if (!decision.allow || key === undefined) return decision
       const { events, findings, tasks } = safety()
-      const key = eventKey(sender, recipient, room, event)
       const task = parent?.task ?? randomUUID()
       const priorTrail = parent?.trail ?? []
       const trail = continuation ? priorTrail : options.result ? priorTrail.slice(0, -1) : [...priorTrail, sender]
@@ -330,7 +335,9 @@ export function install(rt) {
         ...(continuation ? { continuation: true } : {}),
       }
       const attempt = findingKey(finding)
-      events[key] = true
+      // A queued failure notice can lose its routing before either the reserve or claim
+      // returns to delivery. Keep the exact queue binding and route in this same write.
+      events[key] = options.queueBinding === undefined ? true : { binding: options.queueBinding, routing, status: true }
       // Re-insert so insertion order stays last-use order for compaction.
       const turns = (tasks[task] ?? 0) + 1
       delete tasks[task]
@@ -366,8 +373,9 @@ export function install(rt) {
   function advance(routing, previous, next) {
     const run = writing.then(async () => {
       const events = safety().events
-      if (events[routing.key] !== previous) return false
-      events[routing.key] = next
+      const entry = events[routing.key]
+      if ((entry?.status ?? entry) !== previous) return false
+      events[routing.key] = entry?.binding !== undefined && next === 'dispatched' ? { ...entry, status: next } : next
       await rt.save?.({ required: true })
       return true
     })
@@ -378,7 +386,10 @@ export function install(rt) {
   rt.botResponse = {
     check, reserve, permitted, decide: decideBotResponse, log: () => [...log],
     claim: routing => advance(routing, true, 'dispatched'),
-    waiting: routing => safety().events[routing.key] === 'dispatched',
+    waiting: routing => {
+      const entry = safety().events[routing.key]
+      return (entry?.status ?? entry) === 'dispatched'
+    },
     take: routing => advance(routing, 'dispatched', 'taken'),
     attemptsOf: finding => safety().findings[findingKey(finding)]?.count ?? 0,
   }

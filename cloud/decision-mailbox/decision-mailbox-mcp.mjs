@@ -6,12 +6,13 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
-const ENV_FILE = process.env.WORKER_ENV_FILE || '/Users/chief/.mac-job-worker/env';
+const ENV_FILE = process.env.WORKER_ENV_FILE || path.join(homedir(), '.mac-job-worker/env');
 const SPOOL_FILE =
-  process.env.DECISION_SPOOL_FILE || '/Users/chief/.mac-job-worker/pending-decisions.jsonl';
+  process.env.DECISION_SPOOL_FILE || path.join(homedir(), '.mac-job-worker/pending-decisions.jsonl');
 const BROKER_URL = (process.env.BROKER_URL || 'http://127.0.0.1:13090').replace(/\/+$/, '');
 
 function readWorkerToken() {

@@ -12,6 +12,7 @@
 # DSH_HARNESS (the deepseek-harness checkout; default: beside this checkout, else at the
 # same place in the main worktree).
 set -eu
+umask 077
 NAME=${1:?usage: bench.sh <name> <web-port> <mock-port> [start|stop|reset|status]}
 WEB_PORT=${2:?usage: bench.sh <name> <web-port> <mock-port> [start|stop|reset|status]}
 MOCK_PORT=${3:?usage: bench.sh <name> <web-port> <mock-port> [start|stop|reset|status]}
@@ -78,12 +79,12 @@ EOF
 # Bench-only plugin config, layered over the profile with --patch.
 write_overlay() {
   overlay="$HOME_DIR/bench.patch.yml"
-  printf '[]\n' > "$overlay"
+  # The smoke checks the post-checkpoint measurement in the private bench log.
+  printf -- "- insert:\n    - id: smoke-logger-console\n      name: '@deepseek-ai/cordis-plugin-logger-console'\n      config:\n        colors: false\n        levels:\n          default: 3\n        showTime: ''\n" > "$overlay"
   if [ -n "${CHECK_RATIO:-}" ]; then
-    printf -- '- id: bot\n  config:\n    checkRatio: %s\n' "$CHECK_RATIO" > "$overlay"
+    printf -- '- id: bot\n  config:\n    checkRatio: %s\n' "$CHECK_RATIO" >> "$overlay"
   fi
   if [ -n "${CONTEXT_WINDOW:-}" ]; then
-    [ -n "${CHECK_RATIO:-}" ] || : > "$overlay"
     {
       printf -- '- id: llm-deepseek\n  config:\n    models:\n'
       printf -- '      - { id: deepseek-flash, contextWindow: %s, maxTokens: 8000, inputModalities: [text, image] }\n' "$CONTEXT_WINDOW"

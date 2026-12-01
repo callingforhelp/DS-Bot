@@ -32,10 +32,10 @@ PR_URL_RE = re.compile(r"https://github\.com/[^\s)\"'<>]+/pull/\d+")
 _FLUSH_THREAD_LOCK = threading.Lock()
 
 DEFAULT_ALLOWED_ROOTS = (
-    "/Users/chief/flinter-cnc-tabletop",
-    "/Users/chief/devin-agent-work",
-    "/Users/chief/ds-bot-dev",
-    "/Users/chief/.gemini/antigravity/scratch",
+    os.path.expanduser("~/flinter-cnc-tabletop"),
+    os.path.expanduser("~/devin-agent-work"),
+    os.path.expanduser("~/ds-bot-dev"),
+    os.path.expanduser("~/.gemini/antigravity/scratch"),
 )
 FORBIDDEN_HOME_SUBDIRS = {
     ".ssh",
@@ -290,7 +290,7 @@ def start_tunnel_watchdog(
 
 
 def is_authorized_local_path(
-    path: str, parent_dir: str = "/Users/chief"
+    path: str, parent_dir: str = os.path.expanduser("~")
 ) -> bool:
     real = os.path.realpath(os.path.expanduser(path))
     real_parent = os.path.realpath(os.path.expanduser(parent_dir))
@@ -372,7 +372,7 @@ def _current_git_branch(repo_path: str) -> str:
 
 
 def _resolve_mac_repo_path(
-    repo_hint: str, parent_dir: str = "/Users/chief"
+    repo_hint: str, parent_dir: str = os.path.expanduser("~")
 ) -> tuple[str, str]:
     raw = os.path.expanduser((repo_hint or "").strip())
     short_name = raw.rstrip("/").removesuffix(".git").split("/")[-1]
@@ -395,7 +395,7 @@ def _resolve_mac_repo_path(
 
 def default_git_sync_runner(
     job: dict[str, Any],
-    parent_dir: str = "/Users/chief",
+    parent_dir: str = os.path.expanduser("~"),
     gh_bin: str = "gh",
 ) -> dict[str, Optional[str]]:
     raw_task = str(job.get("task") or "").strip()
@@ -701,7 +701,7 @@ def _read_mcp_token(
         token_file
         or os.environ.get(
             "LOCAL_DSBOT_MCP_TOKEN_FILE",
-            "/Users/chief/.mac-job-worker/dsbot-mcp-token",
+            os.path.expanduser("~/.mac-job-worker/dsbot-mcp-token"),
         )
     ).strip()
     if path and os.path.exists(path):
@@ -1048,7 +1048,7 @@ _DECISION_KIND_RE = re.compile(r"\bkind=([^\s\]]+)")
 
 def _resolve_dsbot_home(dsbot_home: Optional[str] = None) -> str:
     raw = (
-        os.environ.get("DSBOT_HOME", "/Users/chief/.ds-bot")
+        os.environ.get("DSBOT_HOME", os.path.expanduser("~/.ds-bot"))
         if dsbot_home is None
         else str(dsbot_home)
     ).strip()
@@ -1594,6 +1594,9 @@ def collect_local_waiting_items(
             }
             if card_id:
                 item["id"] = card_id
+                task_id = raw.get("taskId")
+                if isinstance(task_id, str) and re.fullmatch(r"k_[0-9a-f]{6}", task_id):
+                    item["task_id"] = task_id
             if group:
                 item["group"] = group
         else:
@@ -1790,6 +1793,7 @@ class WaitingSyncManager:
             "source_bot": bot,
             "source_room": group,
             "idempotency_key": str(item["idempotency_key"]),
+            **({"task_id": item["task_id"]} if kind == "approval" and "task_id" in item else {}),
         }
 
     def sync_once(self, force: bool = False) -> bool:
@@ -1829,12 +1833,21 @@ class WaitingSyncManager:
                     or not self._initialized
                     or self._last_item_hashes.get(key) != item_hash
                 ):
-                    code, data = self.broker.post(
-                        "/v1/decisions", payload, timeout=10.0
+                    path = (
+                        "/v1/worker/decisions/native-approval"
+                        if payload["kind"] == "approval" else "/v1/decisions"
                     )
+                    code, data = self.broker.post(path, payload, timeout=10.0)
+                    if (
+                        payload["kind"] == "approval"
+                        and code == 409
+                        and data.get("code") == "approval_identity_conflict"
+                    ):
+                        # Keep the existing card binding without blocking other waiting items.
+                        continue
                     if code not in (200, 201) or not data.get("ok"):
                         raise RuntimeError(
-                            f"POST /v1/decisions failed ({code}): {redact_secrets(str(data))}"
+                            f"POST {path} failed ({code}): {redact_secrets(str(data))}"
                         )
                     self._last_item_hashes[key] = item_hash
                     posted_any = True
@@ -1890,6 +1903,7 @@ def run_dsbot_via_local_mcp(
     mcp_token: str,
     *,
     empty_done_grace_sec: float = 45.0,
+    idle_grace_sec: float = 45.0,
     poll_sleep_sec: float = 1.0,
     dsbot_home: Optional[str] = None,
 ) -> dict[str, Optional[str]]:
@@ -1981,6 +1995,8 @@ def run_dsbot_via_local_mcp(
     collected: list[dict[str, Any]] = []
     waiting_for_target: list[dict[str, Any]] = []
     empty_grace_deadline = min(deadline, time.monotonic() + max(0.0, empty_done_grace_sec))
+    # When the idle grace started. New text or an open card clears it.
+    idle_since: Optional[float] = None
 
     def _matching_waiting() -> list[dict[str, Any]]:
         items = collect_local_waiting_items(
@@ -1994,7 +2010,12 @@ def run_dsbot_via_local_mcp(
         ]
 
     while time.monotonic() < deadline:
-        wait_sec = min(25, max(1, int(deadline - time.monotonic())))
+        remaining = deadline - time.monotonic()
+        wait_sec = min(25, max(1, int(remaining)))
+        if idle_since is not None and idle_grace_sec > 0:
+            grace_left = idle_grace_sec - (time.monotonic() - idle_since)
+            if grace_left > 0:
+                wait_sec = min(wait_sec, max(1, int(grace_left)))
         wait_res = _mcp_call_tool(
             mcp_url,
             mcp_token,
@@ -2010,38 +2031,48 @@ def run_dsbot_via_local_mcp(
         if msgs:
             collected.extend(msgs)
             cur_after = max(cur_after, int(wait_res.get("after") or cur_after))
-        if wait_res.get("done") is True:
-            if not collected:
-                chat_res = _mcp_call_tool(
-                    mcp_url, mcp_token, "read_chat", wait_args, timeout=15.0
-                )
-                collected.extend(
-                    m
-                    for m in (chat_res.get("messages") or [])
-                    if m.get("kind") != "user" and int(m.get("time") or 0) >= after
-                )
-            if collected:
-                break
-            try:
-                matched = _matching_waiting()
-            except Exception:
-                matched = []
-            if matched:
-                waiting_for_target = matched
-                break
-            if time.monotonic() < empty_grace_deadline:
-                time.sleep(
-                    min(poll_sleep_sec, max(0.0, empty_grace_deadline - time.monotonic()))
-                )
-                continue
-            break
+            idle_since = None
+        if wait_res.get("done") is True and not collected:
+            chat_res = _mcp_call_tool(
+                mcp_url, mcp_token, "read_chat", wait_args, timeout=15.0
+            )
+            backfill = [
+                m
+                for m in (chat_res.get("messages") or [])
+                if m.get("kind") != "user" and int(m.get("time") or 0) >= after
+            ]
+            if backfill:
+                collected.extend(backfill)
+                cur_after = max(cur_after, max(int(m.get("time") or 0) for m in backfill))
+                idle_since = None
         try:
             matched = _matching_waiting()
         except Exception:
             matched = []
+        # An open approval or question pauses the job. The person may answer it
+        # and the Bot may continue in a later turn. The card is the result only
+        # when it is still open at the job timeout.
         if matched:
             waiting_for_target = matched
-            break
+            idle_since = None
+            time.sleep(min(poll_sleep_sec, max(0.0, deadline - time.monotonic())))
+            continue
+        waiting_for_target = []
+        if wait_res.get("done") is True:
+            if not collected:
+                if time.monotonic() < empty_grace_deadline:
+                    time.sleep(
+                        min(poll_sleep_sec, max(0.0, empty_grace_deadline - time.monotonic()))
+                    )
+                    continue
+                break
+            if idle_grace_sec <= 0:
+                break
+            if idle_since is None:
+                idle_since = time.monotonic()
+            if time.monotonic() - idle_since >= idle_grace_sec:
+                break
+            continue
 
     if not waiting_for_target:
         try:
@@ -2081,6 +2112,8 @@ def default_dsbot_runner(
     mcp_url: Optional[str] = None,
     mcp_token: Optional[str] = None,
     dsbot_home: Optional[str] = None,
+    idle_grace_sec: float = 45.0,
+    poll_sleep_sec: float = 1.0,
 ) -> dict[str, Optional[str]]:
     resolved_url = (
         mcp_url
@@ -2091,7 +2124,7 @@ def default_dsbot_runner(
         mcp_token,
         os.environ.get(
             "LOCAL_DSBOT_MCP_TOKEN_FILE",
-            "/Users/chief/.mac-job-worker/dsbot-mcp-token",
+            os.path.expanduser("~/.mac-job-worker/dsbot-mcp-token"),
         ),
     )
     engine = str(
@@ -2101,7 +2134,12 @@ def default_dsbot_runner(
     if engine != "headless-cli" and resolved_url and resolved_token:
         try:
             return run_dsbot_via_local_mcp(
-                job, resolved_url, resolved_token, dsbot_home=dsbot_home
+                job,
+                resolved_url,
+                resolved_token,
+                dsbot_home=dsbot_home,
+                idle_grace_sec=idle_grace_sec,
+                poll_sleep_sec=poll_sleep_sec,
             )
         except _McpBeforeSendError as exc:
             if engine == "local-mcp":
@@ -2446,7 +2484,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--env-file",
-        default=os.environ.get("WORKER_ENV_FILE", "/Users/chief/.mac-job-worker/env"),
+        default=os.environ.get("WORKER_ENV_FILE", os.path.expanduser("~/.mac-job-worker/env")),
     )
     args = parser.parse_args()
     load_env_file(args.env_file)
@@ -2462,9 +2500,9 @@ def main() -> None:
     instance_id = os.environ.get("EC2_INSTANCE_ID", "i-0c1117f3148176425")
     dsh_bin = os.environ.get("DSH_BIN", "/usr/local/bin/dsh")
     headless_patch = os.environ.get(
-        "HEADLESS_PATCH", "/Users/chief/.mac-job-worker/headless.patch.yml"
+        "HEADLESS_PATCH", os.path.expanduser("~/.mac-job-worker/headless.patch.yml")
     )
-    state_dir = os.environ.get("WORKER_STATE_DIR", "/Users/chief/.mac-job-worker/state")
+    state_dir = os.environ.get("WORKER_STATE_DIR", os.path.expanduser("~/.mac-job-worker/state"))
     poll_interval = float(os.environ.get("POLL_INTERVAL_SEC", "5"))
     claim_wait_sec = float(os.environ.get("CLAIM_WAIT_SEC", "25"))
     heartbeat_interval = float(os.environ.get("HEARTBEAT_INTERVAL_SEC", "30"))
@@ -2508,10 +2546,10 @@ def main() -> None:
         claim_wait_sec=claim_wait_sec,
     )
 
-    dsbot_home = os.path.expanduser(os.environ.get("DSBOT_HOME", "/Users/chief/.ds-bot"))
+    dsbot_home = os.path.expanduser(os.environ.get("DSBOT_HOME", os.path.expanduser("~/.ds-bot")))
     mcp_url = os.environ.get("LOCAL_DSBOT_MCP_URL", "http://127.0.0.1:8797/mcp").strip()
     mcp_token_file = os.environ.get(
-        "LOCAL_DSBOT_MCP_TOKEN_FILE", "/Users/chief/.mac-job-worker/dsbot-mcp-token"
+        "LOCAL_DSBOT_MCP_TOKEN_FILE", os.path.expanduser("~/.mac-job-worker/dsbot-mcp-token")
     )
 
     context_sync_enabled = (
@@ -2605,7 +2643,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, handle_sig)
 
     spool_file = os.environ.get(
-        "DECISION_SPOOL_FILE", "/Users/chief/.mac-job-worker/pending-decisions.jsonl"
+        "DECISION_SPOOL_FILE", os.path.expanduser("~/.mac-job-worker/pending-decisions.jsonl")
     )
     reconciled_once = False
     while not stop_event.is_set():

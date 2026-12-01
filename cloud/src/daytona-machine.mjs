@@ -865,7 +865,7 @@ export function createDaytonaMachineManager({
       const cliDir = ALLOWED_CLI_DIRS[cli]
       for (const [rawPath] of entries) {
         if (typeof rawPath !== 'string' || rawPath.trim() === '' || rawPath.includes('\0') || rawPath.split(/[\\/]+/).includes('..') || (rawPath.startsWith('/') && !rawPath.includes(`/${cliDir}/`))) {
-          resolveUnder(`/home/placeholder/${cliDir}`, rawPath)
+          resolveUnder(`/home/user/${cliDir}`, rawPath)
         }
       }
       return withMutation(machineId, `sync-cli-${cli}`, async (machine, woke) => {

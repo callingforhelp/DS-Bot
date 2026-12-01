@@ -46,10 +46,17 @@ async function until(read, check) {
 }
 
 const freePort = () => new Promise((resolve) => {
-  const probe = createServer().listen(0, '127.0.0.1', () => {
-    const { port } = probe.address()
-    probe.close(() => resolve(port))
-  })
+  const tryPort = () => {
+    const probe = createServer()
+    probe.once('error', tryPort)
+    // Outside macOS's ephemeral range: opening the host can otherwise reuse a just-freed
+    // ephemeral port for its own sockets before the MCP server binds it.
+    probe.listen(20_000 + Math.floor(Math.random() * 20_000), '127.0.0.1', () => {
+      const { port } = probe.address()
+      probe.close(() => resolve(port))
+    })
+  }
+  tryPort()
 })
 
 function rpc(url, token, message, headers = {}) {

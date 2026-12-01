@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createDaytonaMachineManager, mockDaytonaClient } from '../src/daytona-machine.mjs'
 
+const sandboxHome = '/home/daytona'
+
 function makeClock(initial = 1_795_000_000_000) {
   let current = initial
   return {
@@ -27,7 +29,7 @@ test('Idea 1: read-while-asleep serves fresh captured state and wakes on writes,
     threads: {
       t1: { threadId: 't1', seq: 1, messages: [{ role: 'user', text: 'check README' }] },
     },
-    projects: [{ projectId: 'ds-bot', workDir: '/home/daytona/ds-bot', envFileNames: ['.env'] }],
+    projects: [{ projectId: 'ds-bot', workDir: `${sandboxHome}/ds-bot`, envFileNames: ['.env'] }],
   })
 
   let diffReads = 0
@@ -130,7 +132,7 @@ test('Idea 2: persistent CLI credentials, OAuth preview sign-in, and project .en
       'config.toml': 'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "xhigh"\n',
       'auth.json': '{"tokens":{"access_token":"tok"}}\n',
     },
-    env: { CODEX_HOME: '/home/daytona/.codex' },
+    env: { CODEX_HOME: `${sandboxHome}/.codex` },
   })
   await mgr.syncCliCredentials(machine.id, {
     cli: 'claude',
@@ -160,7 +162,7 @@ test('Idea 2: persistent CLI credentials, OAuth preview sign-in, and project .en
     workDir: 'repos/ds-bot',
     envFiles: { '.env': 'OPENAI_API_KEY=sk-test\n', 'cloud/.env.local': 'DAYTONA_API_KEY=dtn\n' },
   })
-  assert.equal(synced.workDir, '/home/daytona/repos/ds-bot')
+  assert.equal(synced.workDir, `${sandboxHome}/repos/ds-bot`)
   assert.deepEqual(synced.envFileNames, ['.env', 'cloud/.env.local'])
 
   // Sleep then wake via sendMessage: credentials, env vars, and .env files remain on disk.
@@ -178,7 +180,7 @@ test('Idea 2: persistent CLI credentials, OAuth preview sign-in, and project .en
   })
   assert.equal(runRes.woke, true)
   assert.match(runRes.result.reply, /gpt-6\.2-sol/)
-  assert.equal(machine.sandbox.env.CODEX_HOME, '/home/daytona/.codex')
+  assert.equal(machine.sandbox.env.CODEX_HOME, `${sandboxHome}/.codex`)
   assert.equal(
     (await machine.sandbox.fs.downloadFile('repos/ds-bot/.env')).toString('utf8'),
     'OPENAI_API_KEY=sk-test\n',
@@ -412,7 +414,7 @@ test('Review P2: automatic roster capture reads /data/bot/state.json for both li
   const fallbackMachine = await mgr.createMachine({ name: 'home-state-box' })
   await fallbackMachine.sandbox.fs.uploadFile(
     Buffer.from(JSON.stringify({ version: 1, bots: { h1: { id: 'h1', name: 'HomeBot' } } })),
-    '/home/daytona/.ds-bot/bot/state.json',
+    `${sandboxHome}/.ds-bot/bot/state.json`,
   )
   await mgr.sleep(fallbackMachine.id)
   const fallbackRoster = await mgr.readRoster(fallbackMachine.id)
@@ -429,7 +431,7 @@ test('Review P2: automatic roster capture reads /data/bot/state.json for both li
   const customMachine = await customMgr.createMachine({ name: 'custom-state-box' })
   await customMachine.sandbox.fs.uploadFile(
     Buffer.from(JSON.stringify({ version: 1, bots: { h2: { id: 'h2', name: 'Ignored' } } })),
-    '/home/daytona/.ds-bot/bot/state.json',
+    `${sandboxHome}/.ds-bot/bot/state.json`,
   )
   const customRoster = await customMgr.readRoster(customMachine.id)
   assert.equal(customRoster.value, null)
@@ -503,13 +505,13 @@ test('Review P2: readFileOrDiff rejects cache entries that overlap a write (befo
   const mgr = createDaytonaMachineManager({ client, now: clock.now })
   const machine = await mgr.createMachine({ name: 'overlap-cache-box' })
 
-  await machine.sandbox.fs.uploadFile(Buffer.from('old'), '/home/daytona/file.txt')
+  await machine.sandbox.fs.uploadFile(Buffer.from('old'), `${sandboxHome}/file.txt`)
 
   // 1) Read starts before write, reads 'old', pauses; write updates disk to 'new' and completes; read finishes.
   const readStarted = deferred()
   const readRelease = deferred()
   const overlappingRead = mgr.readFileOrDiff(machine.id, 'file', async (sb) => {
-    const val = (await sb.fs.downloadFile('/home/daytona/file.txt')).toString('utf8')
+    const val = (await sb.fs.downloadFile(`${sandboxHome}/file.txt`)).toString('utf8')
     readStarted.resolve()
     await readRelease.promise
     return val
@@ -521,7 +523,7 @@ test('Review P2: readFileOrDiff rejects cache entries that overlap a write (befo
     botId: 'coder',
     text: 'write new',
     handler: async (sb) => {
-      await sb.fs.uploadFile(Buffer.from('new'), '/home/daytona/file.txt')
+      await sb.fs.uploadFile(Buffer.from('new'), `${sandboxHome}/file.txt`)
       return { reply: 'wrote new' }
     },
   })
@@ -532,14 +534,14 @@ test('Review P2: readFileOrDiff rejects cache entries that overlap a write (befo
   await mgr.sleep(machine.id)
   assert.equal(machine.sandbox.state, 'stopped')
   const afterSleep1 = await mgr.readFileOrDiff(machine.id, 'file', async sb =>
-    (await sb.fs.downloadFile('/home/daytona/file.txt')).toString('utf8'),
+    (await sb.fs.downloadFile(`${sandboxHome}/file.txt`)).toString('utf8'),
   )
   assert.equal(afterSleep1.fromCache, false)
   assert.equal(afterSleep1.woke, true)
   assert.equal(afterSleep1.value, 'new')
 
   // 2) Read starts while a write is already active, reads 'old' before write updates disk to 'newest'.
-  await machine.sandbox.fs.uploadFile(Buffer.from('old'), '/home/daytona/file2.txt')
+  await machine.sandbox.fs.uploadFile(Buffer.from('old'), `${sandboxHome}/file2.txt`)
   const writeActive = deferred()
   const writeRelease = deferred()
   const activeWrite = mgr.sendMessage(machine.id, {
@@ -549,14 +551,14 @@ test('Review P2: readFileOrDiff rejects cache entries that overlap a write (befo
     handler: async (sb) => {
       writeActive.resolve()
       await writeRelease.promise
-      await sb.fs.uploadFile(Buffer.from('newest'), '/home/daytona/file2.txt')
+      await sb.fs.uploadFile(Buffer.from('newest'), `${sandboxHome}/file2.txt`)
       return { reply: 'wrote newest' }
     },
   })
   await writeActive.promise
 
   const readDuringWrite = await mgr.readFileOrDiff(machine.id, 'file2', async sb =>
-    (await sb.fs.downloadFile('/home/daytona/file2.txt')).toString('utf8'),
+    (await sb.fs.downloadFile(`${sandboxHome}/file2.txt`)).toString('utf8'),
   )
   assert.equal(readDuringWrite.value, 'old')
   writeRelease.resolve()
@@ -564,7 +566,7 @@ test('Review P2: readFileOrDiff rejects cache entries that overlap a write (befo
 
   await mgr.sleep(machine.id)
   const afterSleep2 = await mgr.readFileOrDiff(machine.id, 'file2', async sb =>
-    (await sb.fs.downloadFile('/home/daytona/file2.txt')).toString('utf8'),
+    (await sb.fs.downloadFile(`${sandboxHome}/file2.txt`)).toString('utf8'),
   )
   assert.equal(afterSleep2.fromCache, false)
   assert.equal(afterSleep2.woke, true)
