@@ -174,7 +174,7 @@ class SlackRouterTest(unittest.TestCase):
         self.assertFalse(c1.local_only)
 
         c2 = parse_incoming_command(
-            "@group:1+1 Routing audit /Users/chief/ds-bot-dev/src",
+            "@group:1+1 Routing audit /Users/<user>/ds-bot-dev/src",
             channel="D0CKFEVJF0X",
             known_bots=self.cfg.known_bots,
             known_groups=self.cfg.known_groups,
@@ -261,7 +261,7 @@ class SlackRouterTest(unittest.TestCase):
                 "type": "events_api",
                 "payload": {
                     "event_id": "Ev2",
-                    "event": {"type": "message", "channel_type": "im", "channel": "D0CKFEVJF0X", "user": "U0C2NC6ARAQ", "text": "inspect /Users/chief/Desktop/part.step", "ts": "200.1"},
+                    "event": {"type": "message", "channel_type": "im", "channel": "D0CKFEVJF0X", "user": "U0C2NC6ARAQ", "text": "inspect /Users/<user>/Desktop/part.step", "ts": "200.1"},
                 },
             },
             async_work=False,

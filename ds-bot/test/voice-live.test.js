@@ -307,7 +307,7 @@ test('host falls back to direct OpenAI /v1/live/sessions via credentials or secr
   assert.equal(credHost.openaiCalls[1].path, '/v1/live/sessions/live_direct_1')
 
   // 2. Controller returning 501 falls back to ds-bot secret store OPENAI_API_KEY
-  const storeSecret = 'sk-store-secret-key-888'
+  const storeSecret = 'sk-test-store-secret-key-888'
   const secretHost = await setupVoiceHost(t, {
     controllerConfigured: false,
     secretKey: storeSecret,

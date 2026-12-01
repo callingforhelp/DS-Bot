@@ -32,10 +32,10 @@ PR_URL_RE = re.compile(r"https://github\.com/[^\s)\"'<>]+/pull/\d+")
 _FLUSH_THREAD_LOCK = threading.Lock()
 
 DEFAULT_ALLOWED_ROOTS = (
-    "/Users/chief/flinter-cnc-tabletop",
-    "/Users/chief/devin-agent-work",
-    "/Users/chief/ds-bot-dev",
-    "/Users/chief/.gemini/antigravity/scratch",
+    os.path.expanduser("~/flinter-cnc-tabletop"),
+    os.path.expanduser("~/devin-agent-work"),
+    os.path.expanduser("~/ds-bot-dev"),
+    os.path.expanduser("~/.gemini/antigravity/scratch"),
 )
 FORBIDDEN_HOME_SUBDIRS = {
     ".ssh",
@@ -290,7 +290,7 @@ def start_tunnel_watchdog(
 
 
 def is_authorized_local_path(
-    path: str, parent_dir: str = "/Users/chief"
+    path: str, parent_dir: str = os.path.expanduser("~")
 ) -> bool:
     real = os.path.realpath(os.path.expanduser(path))
     real_parent = os.path.realpath(os.path.expanduser(parent_dir))
@@ -372,7 +372,7 @@ def _current_git_branch(repo_path: str) -> str:
 
 
 def _resolve_mac_repo_path(
-    repo_hint: str, parent_dir: str = "/Users/chief"
+    repo_hint: str, parent_dir: str = os.path.expanduser("~")
 ) -> tuple[str, str]:
     raw = os.path.expanduser((repo_hint or "").strip())
     short_name = raw.rstrip("/").removesuffix(".git").split("/")[-1]
@@ -395,7 +395,7 @@ def _resolve_mac_repo_path(
 
 def default_git_sync_runner(
     job: dict[str, Any],
-    parent_dir: str = "/Users/chief",
+    parent_dir: str = os.path.expanduser("~"),
     gh_bin: str = "gh",
 ) -> dict[str, Optional[str]]:
     raw_task = str(job.get("task") or "").strip()
@@ -701,7 +701,7 @@ def _read_mcp_token(
         token_file
         or os.environ.get(
             "LOCAL_DSBOT_MCP_TOKEN_FILE",
-            "/Users/chief/.mac-job-worker/dsbot-mcp-token",
+            os.path.expanduser("~/.mac-job-worker/dsbot-mcp-token"),
         )
     ).strip()
     if path and os.path.exists(path):
@@ -1048,7 +1048,7 @@ _DECISION_KIND_RE = re.compile(r"\bkind=([^\s\]]+)")
 
 def _resolve_dsbot_home(dsbot_home: Optional[str] = None) -> str:
     raw = (
-        os.environ.get("DSBOT_HOME", "/Users/chief/.ds-bot")
+        os.environ.get("DSBOT_HOME", os.path.expanduser("~/.ds-bot"))
         if dsbot_home is None
         else str(dsbot_home)
     ).strip()
@@ -2124,7 +2124,7 @@ def default_dsbot_runner(
         mcp_token,
         os.environ.get(
             "LOCAL_DSBOT_MCP_TOKEN_FILE",
-            "/Users/chief/.mac-job-worker/dsbot-mcp-token",
+            os.path.expanduser("~/.mac-job-worker/dsbot-mcp-token"),
         ),
     )
     engine = str(
@@ -2484,7 +2484,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--env-file",
-        default=os.environ.get("WORKER_ENV_FILE", "/Users/chief/.mac-job-worker/env"),
+        default=os.environ.get("WORKER_ENV_FILE", os.path.expanduser("~/.mac-job-worker/env")),
     )
     args = parser.parse_args()
     load_env_file(args.env_file)
@@ -2500,9 +2500,9 @@ def main() -> None:
     instance_id = os.environ.get("EC2_INSTANCE_ID", "i-0c1117f3148176425")
     dsh_bin = os.environ.get("DSH_BIN", "/usr/local/bin/dsh")
     headless_patch = os.environ.get(
-        "HEADLESS_PATCH", "/Users/chief/.mac-job-worker/headless.patch.yml"
+        "HEADLESS_PATCH", os.path.expanduser("~/.mac-job-worker/headless.patch.yml")
     )
-    state_dir = os.environ.get("WORKER_STATE_DIR", "/Users/chief/.mac-job-worker/state")
+    state_dir = os.environ.get("WORKER_STATE_DIR", os.path.expanduser("~/.mac-job-worker/state"))
     poll_interval = float(os.environ.get("POLL_INTERVAL_SEC", "5"))
     claim_wait_sec = float(os.environ.get("CLAIM_WAIT_SEC", "25"))
     heartbeat_interval = float(os.environ.get("HEARTBEAT_INTERVAL_SEC", "30"))
@@ -2546,10 +2546,10 @@ def main() -> None:
         claim_wait_sec=claim_wait_sec,
     )
 
-    dsbot_home = os.path.expanduser(os.environ.get("DSBOT_HOME", "/Users/chief/.ds-bot"))
+    dsbot_home = os.path.expanduser(os.environ.get("DSBOT_HOME", os.path.expanduser("~/.ds-bot")))
     mcp_url = os.environ.get("LOCAL_DSBOT_MCP_URL", "http://127.0.0.1:8797/mcp").strip()
     mcp_token_file = os.environ.get(
-        "LOCAL_DSBOT_MCP_TOKEN_FILE", "/Users/chief/.mac-job-worker/dsbot-mcp-token"
+        "LOCAL_DSBOT_MCP_TOKEN_FILE", os.path.expanduser("~/.mac-job-worker/dsbot-mcp-token")
     )
 
     context_sync_enabled = (
@@ -2643,7 +2643,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, handle_sig)
 
     spool_file = os.environ.get(
-        "DECISION_SPOOL_FILE", "/Users/chief/.mac-job-worker/pending-decisions.jsonl"
+        "DECISION_SPOOL_FILE", os.path.expanduser("~/.mac-job-worker/pending-decisions.jsonl")
     )
     reconciled_once = False
     while not stop_event.is_set():

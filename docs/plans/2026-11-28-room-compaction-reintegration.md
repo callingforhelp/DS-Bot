@@ -18,7 +18,7 @@ Upstream rotates rooms by measuring the relay Session's own token count. A room'
 | Label | Source | Role |
 |---|---|---|
 | UP | integration branch working tree | target architecture |
-| BK | `backup/pre-upstream-reintegration-20261128` (`034f9a23`) | final backup room design — primary source |
+| BK | `refs/heads/backup/pre-upstream-reintegration-20261128` (`034f9a23`) | final backup room design — primary source |
 | RV | ACP review worktree `fix/room-compaction-review-20261127` | `drainSwitchInput` race hardening, uncommitted |
 | RE | run-ended-label worktree (parallel agent) | exact-result acceptance — overlapping constraint |
 | HI | handoff-index-matching worktree (parallel agent) | own-handoff search — privacy constraint |

@@ -136,7 +136,7 @@ class BrokerTest(unittest.TestCase):
                 "job_id": job_id,
                 "worker_id": "mac-1",
                 "status": "succeeded",
-                "result_summary": "Done with token sk-1234567890abcdef1234",
+                "result_summary": "Done with token sk-test-1234567890abcdef1234",
             },
             token="work-secret",
         )
@@ -158,7 +158,7 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(after["status"], "lease_lost")
 
     def test_redact_secrets(self) -> None:
-        s = redact_secrets("ghp_abcdef1234567890abcdef123456 and Bearer mysecretbearertoken12345")
+        s = redact_secrets("ghp_abcdef1234567890abcdef123456 and Bearer test-mysecretbearertoken12345")
         self.assertNotIn("ghp_abcdef", s)
         self.assertNotIn("mysecretbearertoken", s)
 
@@ -255,7 +255,7 @@ class BrokerTest(unittest.TestCase):
             {
                 "task": "follow up on local task",
                 "aws_session_id": "s1",
-                "cwd": "/Users/chief/projects/local-app",
+                "cwd": "/home/user/projects/local-app",
                 "local_only": True,
                 "bot": "Chief",
             },
@@ -264,14 +264,14 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(st, 201)
         job = data["job"]
         self.assertEqual(job["target"], "dsbot")
-        self.assertEqual(job["cwd"], "/Users/chief/projects/local-app")
+        self.assertEqual(job["cwd"], "/home/user/projects/local-app")
         self.assertIs(job["local_only"], True)
         self.assertEqual(job["bot"], "Chief")
         job_id = job["job_id"]
 
         st, got = self._req("GET", f"/v1/jobs/{job_id}", token="prod-secret")
         self.assertEqual(st, 200)
-        self.assertEqual(got["job"]["cwd"], "/Users/chief/projects/local-app")
+        self.assertEqual(got["job"]["cwd"], "/home/user/projects/local-app")
         self.assertIs(got["job"]["local_only"], True)
 
         st, listed = self._req("GET", "/v1/jobs?limit=5", token="prod-secret")
@@ -287,7 +287,7 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(st, 200)
         claimed = claim["job"]
         self.assertEqual(claimed["job_id"], job_id)
-        self.assertEqual(claimed["cwd"], "/Users/chief/projects/local-app")
+        self.assertEqual(claimed["cwd"], "/home/user/projects/local-app")
         self.assertIs(claimed["local_only"], True)
         self.assertEqual(claimed["bot"], "Chief")
 
@@ -411,7 +411,7 @@ class BrokerTest(unittest.TestCase):
             f.write("# Memory\n\n## Index\n- [[shared]]\n")
 
         payload = {
-            "markdown": "# Mac Mirror\n- Project: DS-Bot\n- Bad: xoxb-123456789012345678 xapp-1-ABCDEF-1234567890 sk-abcdefghijklmnopqrst\n"
+            "markdown": "# Mac Mirror\n- Project: DS-Bot\n- Bad: xoxb-test-123456789012345678 xapp-1-ABCDEF-1234567890 sk-test-abcdefghijklmnopqrst\n"
         }
         st, res = self._req(
             "POST", "/v1/worker/context-snapshot", payload, token="work-secret"
@@ -427,9 +427,9 @@ class BrokerTest(unittest.TestCase):
         with open(os.path.join(self.team_mem_dir, "mac-mirror.md"), "r", encoding="utf-8") as f:
             mirrored = f.read()
         self.assertIn("Project: DS-Bot", mirrored)
-        self.assertNotIn("xoxb-123456789012345678", mirrored)
+        self.assertNotIn("xoxb-test-123456789012345678", mirrored)
         self.assertNotIn("xapp-1-ABCDEF-1234567890", mirrored)
-        self.assertNotIn("sk-abcdefghijklmnopqrst", mirrored)
+        self.assertNotIn("sk-test-abcdefghijklmnopqrst", mirrored)
 
         with open(mem_md, "r", encoding="utf-8") as f:
             idx = f.read()
@@ -444,8 +444,8 @@ class BrokerTest(unittest.TestCase):
                 "channel": "D0CKFEVJF0X",
                 "thread_ts": "1700.1",
                 "bot_name": "Chief",
-                "prompt_excerpt": "Check repo with Bearer secret_token_abcdef123456",
-                "reply_excerpt": "PR merged with sk-abcdefghijklmnopqrstuv",
+                "prompt_excerpt": "Check repo with Bearer test-secret_token_abcdef123456",
+                "reply_excerpt": "PR merged with sk-test-abcdefghijklmnopqrstuv",
             },
             token="prod-secret",
         )
@@ -459,7 +459,7 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(len(listed["notes"]), 1)
         self.assertEqual(listed["latest_id"], nid)
         self.assertNotIn("secret_token_abcdef123456", listed["recent_markdown"])
-        self.assertNotIn("sk-abcdefghijklmnopqrstuv", listed["recent_markdown"])
+        self.assertNotIn("sk-test-abcdefghijklmnopqrstuv", listed["recent_markdown"])
         self.assertIn("PR merged", listed["recent_markdown"])
 
         st, ack = self._req(

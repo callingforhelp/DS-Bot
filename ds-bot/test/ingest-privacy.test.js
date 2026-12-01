@@ -122,7 +122,7 @@ test('ingestObservation sanitizes text and deduplicates idempotently', async t =
     sessionId: 'sess-1',
     idempotencyKey: 'idem-obs-1',
     title: 'Deploy to prod <private>admin_token</private>',
-    summary: 'Deployed release v1.0.0 with key sk-1234567890123456789012345',
+    summary: 'Deployed release v1.0.0 with key sk-test-1234567890123456789012345',
     facts: ['Zero downtime achieved'],
   })
   assert.equal(res.inserted, true)
@@ -132,7 +132,7 @@ test('ingestObservation sanitizes text and deduplicates idempotently', async t =
   const doc = rt.memoryIndexGet(res.id)
   assert.ok(doc)
   assert.ok(!doc.title.includes('admin_token'))
-  assert.ok(!doc.body.includes('sk-1234567890123456789012345'))
+  assert.ok(!doc.body.includes('sk-test-1234567890123456789012345'))
 
   // Second ingest with same idempotencyKey is recognized as duplicate
   const dup = rt.ingestObservation({

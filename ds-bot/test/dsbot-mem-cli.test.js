@@ -73,7 +73,7 @@ test('local store: save, FTS search, provenance and library', async (t) => {
 
     // Secret protection
     assert.throws(() => {
-      store.save({ text: 'My secret token is sk-12345678901234567890' })
+      store.save({ text: 'My secret token is sk-test-12345678901234567890' })
     }, /looks like a secret/)
   } finally {
     store.close()
@@ -185,7 +185,7 @@ test('migrate-memory dry-run and secret screening', async (t) => {
   writeFileSync(join(sourceDir, 'MEMORY.md'), '# Index\n\n- [[test-topic]]\n')
   writeFileSync(
     join(sourceDir, 'test-topic.md'),
-    '# Title\n\n## Section One\nNormal architectural notes.\n\n## Section Two\nContains key: sk-abcdefghijklmnopqrstuv\nAnd normal conclusion.\n',
+    '# Title\n\n## Section One\nNormal architectural notes.\n\n## Section Two\nContains key: sk-test-abcdefghijklmnopqrstuv\nAnd normal conclusion.\n',
   )
 
   const report = migrateMemory({ source: sourceDir, dir: stateDir, dryRun: true })
@@ -195,7 +195,7 @@ test('migrate-memory dry-run and secret screening', async (t) => {
 
   // Source files must be unchanged
   const content = readFileSync(join(sourceDir, 'test-topic.md'), 'utf8')
-  assert.ok(content.includes('sk-abcdefghijklmnopqrstuv'), 'Source file must remain untouched')
+  assert.ok(content.includes('sk-test-abcdefghijklmnopqrstuv'), 'Source file must remain untouched')
 })
 
 test('doctor diagnostics', async (t) => {

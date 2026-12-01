@@ -91,7 +91,7 @@ test('syncPush: idempotent on (origin_device_id, origin_op_id), redacts content,
     updated_at_ms: 1000,
     data: {
       title: 'Auth config',
-      body: 'Token is ghp_111122223333444455556666777788889999 and contact alice@example.com',
+      body: 'Token is ghp_test111122223333444455556666777788889999 and contact alice@example.com',
       scope: 'project',
       tags: ['auth', 'secret'],
     },

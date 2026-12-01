@@ -26,9 +26,9 @@ class ApprovalMirror(unittest.TestCase):
 
     def open_store(self):
         self.store = BrokerStore(str(self.db))
-        self.handler = make_handler(self.store, 'synthetic-producer', 'synthetic-worker')
+        self.handler = make_handler(self.store, 'test-test-test-test-test-test-test-synthetic-producer', 'test-synthetic-worker')
 
-    def request(self, endpoint, body=None, token='synthetic-worker'):
+    def request(self, endpoint, body=None, token='test-synthetic-worker'):
         handler = self.handler.__new__(self.handler)
         handler.path = endpoint
         handler.headers = {'Authorization': f'Bearer {token}'}
@@ -55,7 +55,7 @@ class ApprovalMirror(unittest.TestCase):
         return changed
 
     def rows(self, query=''):
-        status, data = self.request(f'/v1/decisions{query}', token='synthetic-producer')
+        status, data = self.request(f'/v1/decisions{query}', token='test-test-test-test-test-test-test-synthetic-producer')
         self.assertEqual(status, 200)
         return {row['card_id']: row for row in data['decisions']}
 
@@ -93,13 +93,13 @@ class ApprovalMirror(unittest.TestCase):
                      source_room=self.card['group'], task_id=self.sibling['taskId'],
                      native_outcome='approved', status='resolved', choice='Approved')
         path = '/v1/worker/decisions/native-approval'
-        self.assertEqual(self.request(path, bogus, token='synthetic-producer')[0], 403)
+        self.assertEqual(self.request(path, bogus, token='test-test-test-test-test-test-test-synthetic-producer')[0], 403)
         # The general decision route is also used by the worker's ordinary offline spool.
         self.assertEqual(self.request('/v1/decisions', bogus)[0], 400)
         self.assertEqual(self.request('/v1/decisions', dict(bogus, source_env='aws', kind='decision'),
-                                      token='synthetic-producer')[0], 400)
+                                      token='test-test-test-test-test-test-test-synthetic-producer')[0], 400)
         self.assertTrue(self.snapshot(self.card))
-        self.assertEqual(self.request(path, bogus, token='synthetic-producer')[0], 403)
+        self.assertEqual(self.request(path, bogus, token='test-test-test-test-test-test-test-synthetic-producer')[0], 403)
         self.assertEqual(self.request(path, dict(bogus, source_room='Other room'))[0], 409)
         self.assertEqual(self.request(path, bogus)[0], 409)
         self.assertEqual(self.request(path, dict(bogus, kind='question'))[0], 400)
@@ -147,16 +147,16 @@ class ApprovalMirror(unittest.TestCase):
     def test_ordinary_color_decision_still_delivers_one_informational_message(self):
         payload = dict(title='Which color for the mock status badge?', options=['Blue', 'Green'],
                        source_env='aws', source_bot='Chief', task_id=self.card['taskId'])
-        code, first = self.request('/v1/decisions', payload, token='synthetic-producer')
+        code, first = self.request('/v1/decisions', payload, token='test-test-test-test-test-test-test-synthetic-producer')
         self.assertEqual(code, 201)
         self.assertNotIn('task_id', first['decision'])
         route = f"/v1/decisions/{first['decision']['decision_id']}/resolve"
-        code, first = self.request(route, {'choice': '1'}, token='synthetic-producer')
+        code, first = self.request(route, {'choice': '1'}, token='test-test-test-test-test-test-test-synthetic-producer')
         self.assertEqual(code, 200)
-        _, duplicate = self.request(route, {'choice': '2'}, token='synthetic-producer')
+        _, duplicate = self.request(route, {'choice': '2'}, token='test-test-test-test-test-test-test-synthetic-producer')
         self.assertEqual(first['decision']['resume_job_id'], duplicate['decision']['resume_job_id'])
         self.assertEqual(duplicate['decision']['choice'], 'Blue')
-        job = self.store.claim_next_job('synthetic-worker')
+        job = self.store.claim_next_job('test-synthetic-worker')
         self.assertEqual(job['role'], 'decision_resume')
         calls = []
 
@@ -172,4 +172,4 @@ class ApprovalMirror(unittest.TestCase):
         self.assertEqual([name for name, _ in calls], ['send_to_bot', 'wait_for_reply', 'list_waiting', 'list_waiting'])
         self.assertIn('Selected answer: Blue', calls[0][1]['text'])
         self.assertEqual(result['status'], 'succeeded')
-        self.assertIsNone(self.store.claim_next_job('synthetic-worker'))
+        self.assertIsNone(self.store.claim_next_job('test-synthetic-worker'))

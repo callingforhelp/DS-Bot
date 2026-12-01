@@ -73,6 +73,8 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'connector-import',
   // Claims the computer's own post-upgrade release notes notice; phones track their own app version locally.
   'release-notes-claim',
+  // Manual maintenance can invoke the computer's local agent fallback.
+  'sweep-idle-parts',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*

@@ -51,7 +51,7 @@ test('collectPairRecords gathers inter-bot exchanges and summarizeRouting counts
       { seq: 1, at: 200, fromName: 'Coder', toName: 'Reviewer', kind: 'review', text: 'Check diff' },
       { seq: 2, at: 250, fromName: 'Reviewer', toName: 'Coder', kind: 'review', text: 'Fix edge case' },
       { seq: 3, at: 280, fromName: 'Coder', toName: 'Reviewer', kind: 'review', text: 'Fixed, recheck' },
-      { seq: 4, at: 290, fromName: 'Reviewer', toName: 'Coder', kind: 'review', text: 'LGTM sk-ant-api03-1234567890abcdef1234567890abcdef' },
+      { seq: 4, at: 290, fromName: 'Reviewer', toName: 'Coder', kind: 'review', text: 'LGTM sk-test-ant-api03-1234567890abcdef1234567890abcdef' },
     ],
   }
   const records = collectPairRecords({
@@ -98,7 +98,7 @@ test('buildGroupTrace + saveGroupTrace persist project context, interactions, in
       tokens: 18400,
       note: 'Implemented /decisions',
       kevDecision: { action: 'switch', pSwitch: 0.84, confident: true, factors: { pAction: 0.9, pSkip: 0.05, pWait: 0.02, pNext: 0.01 } },
-      workDir: '/Users/chief/ds-bot-dev/src',
+      workDir: '/home/user/ds-bot-dev/src',
       groupRows: [{ seq: 1, at: 110, botId: 'b1', from: 'Coder', text: 'Updated broker.py' }],
       pairRecords: [{ pair: 'pair-b1-b2', seq: 1, at: 150, from: 'Coder', to: 'Reviewer', kind: 'request', text: 'Review commit' }],
       startedAt: 90,

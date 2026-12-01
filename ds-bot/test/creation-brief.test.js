@@ -325,7 +325,7 @@ if (!phase) {
     const path = join(home, 'state.lock')
     const original = readFileSync(path, 'utf8')
     const lock = JSON.parse(original)
-    writeFileSync(path, JSON.stringify({ ...lock, host: `${lock.host}-other-fixture-host`, token: 'other-fixture-writer' }))
+    writeFileSync(path, JSON.stringify({ ...lock, host: `${lock.host}-other-fixture-host`, token: 'test-other-fixture-writer' }))
     return () => writeFileSync(path, original)
   }
 
