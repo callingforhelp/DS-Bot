@@ -1,0 +1,61 @@
+version: 2.1
+jobs:
+  verify:
+    parameters:
+      node:
+        type: string
+    docker:
+      - image: cimg/node:<< parameters.node >>
+    resource_class: medium
+    steps:
+      - checkout
+      - run:
+          name: Select exact PR 33 candidate
+          command: |
+            git checkout --detach 48378e6dcdd700b93ccb259f28e420695b18e694
+            test "$(git rev-parse HEAD^{tree})" = 3ff1ca6fb5cccd0bb418b83cdaf6b59b666871af
+      - run:
+          name: Install plugin and harness
+          command: |
+            npm ci --prefix link
+            cd ds-bot
+            npm ci
+            npm run harness
+      - run:
+          name: Plugin tests and lint
+          command: |
+            cd ds-bot
+            npm test
+            npm run lint
+            node scripts/build-client.mjs --check
+          no_output_timeout: 20m
+      - run:
+          name: Browser tests
+          command: |
+            cd ds-bot
+            npx playwright-core install --with-deps --only-shell chromium
+            npm run test:browser
+      - run:
+          name: Desktop app
+          command: |
+            cd app
+            ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
+            npm run build
+            npm test
+      - run:
+          name: Phone link and mobile
+          command: |
+            cd link
+            npm run typecheck
+            npm test
+            cd ../mobile
+            npm ci
+            npm run typecheck
+            npm test
+workflows:
+  candidate-verification:
+    jobs:
+      - verify:
+          matrix:
+            parameters:
+              node: ["24.0", "22.0"]
