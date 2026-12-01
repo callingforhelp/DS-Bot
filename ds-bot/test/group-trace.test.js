@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -555,7 +555,7 @@ async function roomTraceScenario(t, scenario = 'baseline') {
       assert.equal(room.sessionId, from.id)
       assert.equal(savedRoom().sessionId, from.id)
       assert.equal(savedRoom().parts?.length ?? 0, startingPartCount)
-      assert.equal(savedRoom().workDir, dir)
+      assert.equal(realpathSync(savedRoom().workDir), realpathSync(dir))
       assert.deepEqual(result(), resultBefore)
       assert.deepEqual(cardScope(), cardsBefore)
       enqueue('before-commit')
@@ -573,7 +573,7 @@ async function roomTraceScenario(t, scenario = 'baseline') {
       assert.equal(rt.isSwitchingPart(from.id), false, warnings.join('\n'))
       current = await rt.resolveAgent(room.sessionId)
       previous.push(from)
-      assert.equal(current.session.header.cwd, dir)
+      assert.equal(realpathSync(current.session.header.cwd), realpathSync(dir))
       assert.equal(rt.sessionOfRoom(room), current.id)
       assert.equal(savedRoom().sessionId, current.id)
       assert.deepEqual(savedRoom().parts.map(part => part.sessionId), previous.map(agent => agent.id))
@@ -590,13 +590,15 @@ async function roomTraceScenario(t, scenario = 'baseline') {
       assert.deepEqual(savedRoom().sessions, team.rooms[room.id].sessions)
       assert.equal(disk().bots.b_code.sessionId, 'b_code')
     }
-    assert.deepEqual(createCalls, workDirs.slice(1))
+    assert.deepEqual(createCalls.map(dir => realpathSync(dir)), workDirs.slice(1).map(dir => realpathSync(dir)))
     assert.equal((await call('update-room', { id: room.id, workDir: workDirs.at(-1) })).ok, true)
     const preStep = ctx.listeners.get('agent/pre-step').at(-1)
     assert.equal(await preStep({ agent: current, messages: [], step: 1, signal: AbortSignal.timeout(5000) }, async () => 'next'), 'next')
     assert.equal(stewardCalls, 0)
     assert.equal([...rt.switchJobs()].length, 0)
-    assert.deepEqual(createCalls, workDirs.slice(1), 'same-folder update and next step did not loop')
+    // macOS /var is a symlink to /private/var: the settings API saves the canonical path,
+    // so compare both sides canonicalized rather than byte-equal.
+    assert.deepEqual(createCalls.map(dir => realpathSync(dir)), workDirs.slice(1).map(dir => realpathSync(dir)), 'same-folder update and next step did not loop')
     const traceDir = join(home, 'memory', 'groups', room.id, 'traces')
     const traces = readdirSync(traceDir).filter(name => name.endsWith('.json')).map(name => JSON.parse(readFileSync(join(traceDir, name), 'utf8')))
     assert.deepEqual(previous.map(agent => traces.find(trace => trace.sessionId === agent.id)?.reason), ['folder', 'folder'])
