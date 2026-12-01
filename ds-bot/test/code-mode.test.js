@@ -94,6 +94,45 @@ const call = (name, args = {}, id = name) => ({ type: 'tool-call', id, name, arg
 const program = code => call('run_code', { code, description: 'Test code mode' })
 const content = result => result.results[0].result.content.map(block => block.text ?? '').join('\n')
 
+
+test('program tool logging refuses tool/call and tool/result appends when the turn or step is closed', async (t) => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  await ctx.plugin(TestRuntime)
+  await provideWorkingDirectoryFixture(ctx)
+
+  const executor = new CodeModeExecutor(ctx, { mode: 'hybrid' })
+  const events = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'step/start', data: { turn: 1, step: 1 } },
+    { seq: 2, type: 'step/end', data: { turn: 1, step: 1 } },
+    { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted' } } },
+  ]
+  const agent = {
+    ctx,
+    session: {
+      id: 's-closed',
+      get seq() { return events.length },
+      eventAt: seq => events[seq],
+      header: { cwd: process.cwd() },
+      append(type, data) {
+        const ev = { seq: events.length, type, data }
+        events.push(ev)
+        return ev
+      },
+    },
+  }
+
+  await executor.execute({
+    calls: [program('return 1')],
+    agent,
+    log: { turn: 1, step: 1 },
+    signal: new AbortController().signal,
+  })
+  assert.equal(events.length, 4, 'must not append tool/call or tool/result after turn/end')
+})
+
 test('missing PTC runtime starts the team with a logged, user-visible fallback diagnosis', async t => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-code-mode-startup-'))
   const ctx = fakeContext({ services: { tools: {}, systemPrompt: {} } })

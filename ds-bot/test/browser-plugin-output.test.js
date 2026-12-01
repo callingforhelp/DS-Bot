@@ -174,6 +174,67 @@ test('a stored browser screenshot is repaired before the next step and survives 
   assert.equal(session.seq, afterRepair, 'a repaired result is not rewritten again')
 })
 
+
+test('browser screenshot replacement stops when the turn closes across an async await', async () => {
+  const listeners = new Map()
+  let turnOpen = true
+  const appended = []
+  const ctx = {
+    on(event, fn) {
+      listeners.set(event, fn)
+      return () => listeners.delete(event)
+    },
+    get(name) {
+      if (name === 'agents') {
+        return { turnBoundaryOf: () => ({ openTurnStartSeq: turnOpen ? 0 : null }) }
+      }
+      return undefined
+    },
+    sessions: { flush: async () => {} },
+    tools: { register() { return () => {} } },
+    effect() {},
+  }
+  mountBrowserPlugin(ctx, {
+    toolDefs: [{ name: 'browser_screenshot' }],
+    defineTool: d => d,
+    keyOf: async () => {
+      turnOpen = false
+      return 'bot-1'
+    },
+    profileRoot: '/tmp/browser-profiles',
+  })
+  const preStep = listeners.get('agent/pre-step')
+  assert.ok(typeof preStep === 'function')
+  const toolCallEv = { seq: 1, type: 'tool/call', data: { name: 'browser_screenshot' } }
+  const toolResEv = {
+    seq: 2,
+    type: 'tool/result',
+    sourceEventSeqs: [1],
+    data: {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({
+        callId: 'tc-shot',
+        content: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
+      }),
+    },
+  }
+  const session = {
+    seq: 3,
+    surface: { nodes: [2], replaceGeneration: 0, contentGeneration: 0 },
+    eventAt: seq => (seq === 1 ? toolCallEv : toolResEv),
+    deriveEventMessage: ev => ev.data.message,
+    append(type, data, opts) {
+      appended.push({ type, data, opts })
+      return { seq: 3 }
+    },
+  }
+  let nextCalled = false
+  await preStep({ agent: { session }, signal: new AbortController().signal }, async () => { nextCalled = true })
+  assert.equal(nextCalled, true)
+  assert.equal(appended.length, 0, 'must not append replacement tool/result after the turn closed')
+})
+
 test('browser tools refuse every operation while a user hold is active', async t => {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)

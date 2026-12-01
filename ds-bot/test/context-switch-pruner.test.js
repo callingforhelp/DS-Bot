@@ -8,10 +8,12 @@ import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deep
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { ToolResultPruner } from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { RELEASED_V3_EVENT_TYPES, restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createRuntime } from '../index.js'
 import { HANDOFF_ACK, REPLY_KIND, SOURCE_KIND } from '../src/host/constants.js'
+import { isReplacementToolResult } from '../src/host/context-pack.js'
 import { install as installParts } from '../src/host/parts.js'
 import { output } from '../src/host/tools.js'
 import { fakeContext } from './fake-ctx.js'
@@ -27,6 +29,22 @@ async function waitFor(predicate, timeoutMs = 5_000) {
   }
   return predicate()
 }
+
+
+// Records the runtime's own info lines (the idle check reports its deferral there); the
+// wrapped method keeps its `this` so the logger service still works.
+const captureInfo = root => {
+  const logs = []
+  const origInfo = root.logger.info
+  root.logger.info = function (...args) { logs.push(args.map(String).join(' ')); return origInfo.apply(this, args) }
+  return logs
+}
+
+const loadThroughV4Reader = (agent, knownEventTypes = RELEASED_V3_EVENT_TYPES) => restoreReleasedV4Artifact({
+  header: { version: 4, id: agent.session.id, createdAt: 1, isSeeded: false, delegationDepth: 0 },
+  inheritedEventCount: 0,
+  events: agent.session.snapshotEvents(),
+}, knownEventTypes)
 
 async function bootRealDshBot(t, {
   contextWindow = 50_000,
@@ -614,9 +632,9 @@ test('P1-1: mid-turn condense recovers via trimmed transcript on size error, and
 // P1-4: Model-free toolResultPruner reclaims oversized tool outputs past lines.check
 //       and lines.hard with ZERO LLM compaction/steward calls
 // -----------------------------------------------------------------------------
-test('P1-4: real DSH ToolResultPruner reclaims oversized tool outputs past check line with zero LLM calls and intact dialogue', async (t) => {
+test('P1-4: an idle check defers tool-result pruning to the next turn instead of writing outside one', async (t) => {
   const hugeToolOutput = 'LOG_LINE_0123456789 '.repeat(5_000) // ~100,000 chars (~25k tokens)
-  const { agent, calls, runTurn, rt } = await bootRealDshBot(t, {
+  const { root, agent, calls, runTurn, rt } = await bootRealDshBot(t, {
     contextWindow: 50_000,
     defaultMaxTokens: 4_000,
     checkRatio: 0.4, // usable=46,000, check=18,400
@@ -627,24 +645,131 @@ test('P1-4: real DSH ToolResultPruner reclaims oversized tool outputs past check
       return { text: 'DIALOGUE_INTACT: Analyzed huge.log successfully.', usage: { inputTokens: 27_000, outputTokens: 100 } }
     },
   })
+  const logs = captureInfo(root)
 
   await runTurn('Check huge.log')
-  // Wait for idle checkContext to run toolResultPruner.
-  assert.equal(await waitFor(() => agent.session.snapshotEvents().some(ev => ev.type === 'compaction/prune')), true, 'real ToolResultPruner must append compaction/prune event')
+  assert.equal(await waitFor(() => logs.some(line => line.includes('deferring tool-result pruning')) || agent.session.snapshotEvents().some(ev => ev.type === 'compaction/prune')), true, 'the idle check must run')
   await new Promise(resolve => setTimeout(resolve, 100))
 
-  // Zero steward LLM calls, zero checkpoint LLM calls, zero part switches!
-  assert.equal(calls.filter(c => c.kind === 'steward').length, 0, 'pruning below check line must skip steward LLM call')
-  assert.equal(calls.filter(c => c.kind === 'checkpoint').length, 0, 'pruning below check line must skip checkpoint LLM call')
-  assert.equal(calls.filter(c => c.kind === 'note').length, 0, 'pruning below check line must skip part switch')
+  assert.equal(logs.some(line => line.includes('deferring tool-result pruning')), true, 'idle check must report the deferral')
+  assert.equal(agent.session.snapshotEvents().some(ev => ev.type === 'compaction/prune'), false, 'an idle check must not record a prune outside a turn')
+  assert.equal(calls.filter(c => c.kind === 'steward').length, 0, 'a deferral must not spend a steward LLM call')
+  assert.equal(calls.filter(c => c.kind === 'checkpoint').length, 0, 'a deferral must not spend a checkpoint LLM call')
+  assert.equal(calls.filter(c => c.kind === 'note').length, 0, 'a deferral must not switch the part')
   assert.equal(rt.chatOf('m1'), 'm1')
 
-  // Verify surface still has full user/assistant dialogue AND pruned tool output marker.
   const derived = agent.session.deriveMessages()
   const allText = derived.map(m => (m.content ?? []).map(b => b.text ?? '').join('\n')).join('\n')
-  assert.match(allText, /\[\.\.\. tool result middle pruned \.\.\.\]/)
+  assert.doesNotMatch(allText, /\[\.\.\. tool result middle pruned \.\.\.\]/)
   assert.match(allText, /DIALOGUE_INTACT: Analyzed huge\.log successfully\./)
   assert.match(allText, /Check huge\.log/)
+  assert.doesNotThrow(() => loadThroughV4Reader(agent), 'the log an idle check touched must still load in DSH')
+})
+
+test('P1-4: the prune deferred by an idle check lands inside the next turn and the log still loads', async (t) => {
+  const first = 'LOG_LINE_0123456789 '.repeat(5_000)
+  const second = 'SECOND_CHUNK_9876543210 '.repeat(4_000)
+  const { root, agent, runTurn } = await bootRealDshBot(t, {
+    contextWindow: 50_000,
+    defaultMaxTokens: 4_000,
+    checkRatio: 0.4, // hard=43,700, so the second tool output pushes the part past it
+    withPruner: true,
+    toolExecute: async ({ path }) => (path === 'second.log' ? second : first),
+    onTurn: (step) => {
+      if (step === 1) return { toolCall: { id: 'tc-reclaim-1', name: 'inspect_file', args: { path: 'huge.log' } }, usage: { inputTokens: 1_500, outputTokens: 100 } }
+      if (step === 2) return { text: 'FIRST_DONE', usage: { inputTokens: 27_000, outputTokens: 100 } }
+      if (step === 3) return { toolCall: { id: 'tc-reclaim-2', name: 'inspect_file', args: { path: 'second.log' } }, usage: { inputTokens: 27_000, outputTokens: 100 } }
+      return { text: 'SECOND_DONE', usage: { inputTokens: 30_000, outputTokens: 100 } }
+    },
+  })
+  const logs = captureInfo(root)
+
+  await runTurn('Check huge.log')
+  assert.equal(await waitFor(() => logs.some(line => line.includes('deferring tool-result pruning')) || agent.session.snapshotEvents().some(ev => ev.type === 'compaction/prune')), true, 'the first idle check must run')
+  assert.equal(logs.some(line => line.includes('deferring tool-result pruning')), true, 'first turn must leave the prune deferred')
+  assert.equal(agent.session.snapshotEvents().some(ev => ev.type === 'compaction/prune'), false, 'nothing may be pruned while the turn is closed')
+
+  await runTurn('Check second.log')
+  assert.equal(await waitFor(() => agent.session.snapshotEvents().some(ev => ev.type === 'compaction/prune')), true, 'the next turn must reclaim the deferred prune inside the turn')
+  const events = agent.session.snapshotEvents()
+  const deferred = events.find(ev => ev.type === 'tool/result' && ev.data?.message?.toolCallId === 'tc-reclaim-1')
+  assert.ok(deferred, 'the first turn must record the oversized tool result')
+  assert.equal(events.some(ev => isReplacementToolResult(ev) && (ev.sourceEventSeqs ?? []).includes(deferred.seq)), true, 'the deferred tool result itself must be replaced by the next turn')
+  assert.doesNotThrow(() => loadThroughV4Reader(agent), 'a prune recorded inside a turn must keep the log loadable')
+})
+
+test('P1-4: pre-step skips mid-turn pruning when the signal is aborted or the turn is closed', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-parts-prune-closed-'))
+  let ctx
+  t.after(async () => {
+    await ctx?.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+
+  let pruneCalls = 0
+  const toolResultPruner = {
+    pruneSession: () => {
+      pruneCalls += 1
+      return { pruned: [{ originalSeq: 2 }], charsRemoved: 1000 }
+    },
+  }
+  const tokenMeter = {
+    measure: () => ({ totalTokens: 48_000, nodes: [{ seq: 0, tokens: 1_000 }, { seq: 1, tokens: 47_000 }] }),
+  }
+  ctx = fakeContext({
+    services: {
+      toolResultPruner,
+      tokenMeter,
+      agents: { turnBoundaryOf: () => ({ openTurnStartSeq: null }) },
+    },
+  })
+  ctx.llm = {
+    listProviders: () => ['mock'],
+    listModels: async () => [{ id: 'm', context: { contextWindow: 50_000 }, defaultMaxTokens: 4_000 }],
+    resolveModelInfo: async () => ({ context: { contextWindow: 50_000 }, defaultMaxTokens: 4_000 }),
+  }
+  ctx.workspaceRegistry = {
+    get: () => ({ id: 'ws-1', path: home }),
+    list: () => [{ id: 'ws-1', path: home }],
+  }
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+
+  const preStep = ctx.listeners.get('agent/pre-step').find(fn => /adoptCompaction/.test(String(fn)))
+  assert.ok(typeof preStep === 'function')
+  const session = {
+    id: 'm1',
+    seq: 2,
+    header: { cwd: home },
+    surface: { nodes: [0, 1] },
+    eventAt: () => undefined,
+    requestHeader: () => ({ config: { provider: 'mock', model: 'm' } }),
+    deriveMessages: () => [],
+  }
+  const aborted = AbortSignal.abort(new Error('cancelled'))
+  await preStep({
+    agent: {
+      id: 'm1',
+      session,
+      inbox: { nextStep: [], nextTurn: [], remove() {}, prepend() {} },
+      whenIdle: async () => {},
+    },
+    step: 2,
+    messages: [],
+    signal: aborted,
+  }, async () => ({ kind: 'continue' }))
+  assert.equal(pruneCalls, 0, 'aborted or closed pre-step must never invoke pruneSession')
 })
 
 test('P1-4: real DSH ToolResultPruner reclaims oversized tool outputs mid-turn past hard line without triggering LLM compaction', async (t) => {
