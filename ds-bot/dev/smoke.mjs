@@ -499,6 +499,8 @@ await step('detached capabilities disappear from Chief', () => send(chief().id, 
 })
 
 await step('Chief runs a background task forked from its own chat and receives the report', async () => {
+  await send(chief().id, 'Remember this context marker: SMOKE_FORK_PRIOR_CONTEXT')
+  await settle()
   await send(chief().id, '调用 task_start {"title":"后台冒烟","brief":"检查上下文并回报"}')
   const deadline = Date.now() + 25_000
   let task
@@ -520,7 +522,8 @@ await step('Chief runs a background task forked from its own chat and receives t
   const fgReport = outputs.find(line => line.includes('已收到后台任务汇报'))
   return expect(
     task?.status === 'completed'
-      && inherited > 5
+      && inherited > 0
+      && taskLine.includes('inherited prior marker: true')
       && fgReport !== undefined
       && page?.sessionId === task.sessionId
       && swapBlocked === true,
