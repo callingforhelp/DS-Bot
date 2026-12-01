@@ -964,6 +964,256 @@ test('freshMemoryView rebuilds current authorized memory snapshot and advances s
   assert.match(delta.content[0].text, /Use pnpm workspaces/)
 })
 
+test('manual idle own-chat sweep executes steward compact through the checkpoint path and keeps the same part', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-manual-sweep-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+
+  let tokens = 38_000
+  let compactCalls = 0
+  const compaction = {
+    async compactIfNeeded() { return null },
+    async compactNow(agent, signal) {
+      compactCalls += 1
+      await this.summarize({ messages: [{ role: 'user', content: [{ type: 'text', text: 'Earlier work to condense.' }] }] }, agent, signal)
+      tokens = 10_000
+      return { ok: true }
+    },
+    async compactRegion() { return { ok: true } },
+    async summarize() { return { summary: [{ type: 'text', text: 'checkpoint summary' }] } },
+  }
+  const agents = new Map()
+  const ctx = fakeContext({
+    services: {
+      agents,
+      compaction,
+      tokenMeter: { ...meter, measure: () => ({ totalTokens: tokens }) },
+    },
+  })
+  const stewardReqs = []
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'custom', name: 'Custom' }],
+      listModels: async () => [{ id: 'small' }],
+      resolveModelInfo: async () => ({ context: { contextWindow: 40_000 }, defaultMaxTokens: 2_048 }),
+      stream(options) {
+        stewardReqs.push(options)
+        if (options.system?.includes('context steward')) return makeStream({ text: JSON.stringify({ action: 'compact', reason: 'still working' }) })()
+        return makeStream({ text: 'checkpoint summary' })()
+      },
+    },
+    sessions: { messageProjections: [] },
+    sessionController: {
+      resolveAgent: async sessionId => ({ agent: agents.get(sessionId) }),
+      page: async () => ({ records: [], hasMore: false }),
+    },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home, maintenanceModel: 'studio-pool/gemini-4-neon' })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+
+  const transcript = [
+    { seq: 4, time: 5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'latest answer' }] } } },
+    { seq: 3, time: 4, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'latest request' }] } },
+    { seq: 2, time: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'earlier answer' }] } } },
+    { seq: 1, time: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'earlier request' }] } },
+  ]
+  rt.eventsBackwards = async function* () { yield* transcript }
+  let renewed = 0
+  const originalRenew = rt.renewMemory
+  rt.renewMemory = (...args) => { renewed += 1; return originalRenew?.(...args) }
+
+  const agent = {
+    id: 'b2',
+    status: 'idle',
+    inbox: { nextStep: [], nextTurn: [] },
+    whenIdle: async () => {},
+    runMaintenance: async job => job(new AbortController().signal),
+    session: {
+      id: 'b2',
+      seq: 5,
+      header: { cwd: home },
+      requestHeader: () => ({ config: { provider: 'custom', model: 'small' } }),
+      snapshotEvents: () => transcript,
+      deriveMessages: () => [],
+      toolHistory: () => [],
+    },
+  }
+  agents.set('b2', agent)
+  const adopt = ctx.listeners.get('agent/created').find(listener => /adoptCompaction/.test(String(listener)))
+  adopt({ agent })
+
+  const results = await rt.sweepIdleParts({
+    ownOnly: true,
+    compact: true,
+    minMessages: 1,
+    minTokens: 0,
+    idleMs: 0,
+    now: 100_000,
+    reason: 'manual-maintenance',
+  })
+
+  assert.deepEqual(results.map(({ id, action, status, dryRun }) => ({ id, action, status, dryRun })), [
+    { id: 'b2', action: 'compact', status: 'compacted', dryRun: false },
+  ])
+  assert.equal(compactCalls, 1, 'steward compact must use the adopted compaction engine')
+  assert.equal(renewed, 1, 'checkpoint compaction must renew the memory snapshot')
+  assert.equal(rt.chatOf('b2'), 'b2', 'compaction must keep the Bot on the same conversation part')
+  assert.ok(stewardReqs.length >= 2, 'the steward decision and checkpoint summary must both be model calls')
+  assert.ok(stewardReqs.every(req => req.provider === 'studio-pool' && req.model === 'gemini-4-neon'), 'maintenanceModel must serve steward and checkpoint maintenance calls')
+})
+
+test('manual idle sweep reports per-Bot skip reasons and room exclusions', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-manual-sweep-report-'))
+  const team = structuredClone(TEAM)
+  team.rooms.r1 = { id: 'r1', name: 'Design', named: true, members: ['b2'], admin: 'm1', mode: 'everyone', sessions: { b2: 'room-b2' }, seq: 0, log: [], createdAt: 3 }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+
+  const tokens = 38_000
+  let compactCalls = 0
+  const compaction = {
+    async compactIfNeeded() { return null },
+    async compactNow() { compactCalls += 1; return { ok: true } },
+    async compactRegion() { return { ok: true } },
+    async summarize() { return { summary: [{ type: 'text', text: 'checkpoint summary' }] } },
+  }
+  const agents = new Map()
+  let stewardCalls = 0
+  let hydrated
+  let roomAgent
+  const ctx = fakeContext({
+    services: {
+      agents,
+      compaction,
+      tokenMeter: { ...meter, measure: () => ({ totalTokens: tokens }) },
+    },
+  })
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'custom', name: 'Custom' }],
+      listModels: async () => [{ id: 'small' }],
+      resolveModelInfo: async () => ({ context: { contextWindow: 40_000 }, defaultMaxTokens: 2_048 }),
+      stream: () => {
+        stewardCalls += 1
+        if (stewardCalls === 1) return makeStream({ error: new Error('paid provider credits exhausted') })()
+        return makeStream({ text: JSON.stringify({ action: 'none', reason: 'not yet' }) })()
+      },
+    },
+    sessions: { messageProjections: [] },
+    sessionController: {
+      resolveAgent: async sessionId => ({ agent: agents.get(sessionId) ?? (sessionId === 'b2' ? hydrated : sessionId === 'room-b2' ? roomAgent : undefined) }),
+      page: async () => ({ records: [], hasMore: false }),
+    },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await rt.load()
+
+  const transcript = [
+    { seq: 4, time: 5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'latest answer' }] } } },
+    { seq: 3, time: 4, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'latest request' }] } },
+    { seq: 2, time: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'earlier answer' }] } } },
+    { seq: 1, time: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'earlier request' }] } },
+  ]
+  rt.eventsBackwards = async function* () { yield* transcript }
+
+  const makeAgent = id => ({
+    id,
+    status: 'idle',
+    inbox: { nextStep: [], nextTurn: [] },
+    whenIdle: async () => {},
+    runMaintenance: async job => job(new AbortController().signal),
+    session: {
+      id,
+      seq: 5,
+      header: { cwd: home },
+      requestHeader: () => ({ config: { provider: 'custom', model: 'small' } }),
+      snapshotEvents: () => transcript,
+      deriveMessages: () => [],
+      toolHistory: () => [],
+    },
+  })
+  const active = makeAgent('m1')
+  active.status = 'running'
+  agents.set('m1', active)
+  hydrated = makeAgent('b2')
+  roomAgent = makeAgent('room-b2')
+
+  const results = await rt.sweepIdleParts({
+    ownOnly: true,
+    compact: true,
+    reportSkipped: true,
+    minMessages: 1,
+    minTokens: 0,
+    idleMs: 0,
+    now: 100_000,
+    reason: 'manual-maintenance',
+  })
+
+  const byId = Object.fromEntries(results.map(entry => [entry.id, entry]))
+  assert.equal(byId.m1?.action, 'none')
+  assert.equal(byId.m1?.status, 'active')
+  assert.equal(byId.m1?.botId, 'm1')
+  assert.equal(byId['room-b2']?.action, 'none')
+  assert.equal(byId['room-b2']?.status, 'room-excluded')
+  assert.equal(byId['room-b2']?.botId, 'b2')
+  assert.equal(byId['room-b2']?.roomId, 'r1')
+  assert.equal(byId.b2?.action, 'none')
+  assert.equal(byId.b2?.status, 'steward-failed')
+  assert.equal(byId.b2?.botId, 'b2')
+  assert.equal(byId.b2?.tokens, tokens)
+  assert.equal(byId.b2?.messages, 4)
+  assert.equal(compactCalls, 0, 'a failed steward decision must not compact')
+
+  const second = await rt.sweepIdleParts({
+    ownOnly: true,
+    compact: true,
+    reportSkipped: true,
+    minMessages: 1,
+    minTokens: 0,
+    idleMs: 0,
+    now: 100_000,
+    reason: 'manual-maintenance',
+  })
+  const secondById = Object.fromEntries(second.map(entry => [entry.id, entry]))
+  assert.equal(secondById.b2?.status, 'steward-declined')
+  assert.equal(compactCalls, 0, 'a declined sweep must not compact')
+
+  const withRooms = await rt.sweepIdleParts({
+    ownOnly: false,
+    includeRooms: true,
+    compact: true,
+    reportSkipped: true,
+    minMessages: 1,
+    minTokens: 0,
+    idleMs: 0,
+    now: 100_000,
+    reason: 'manual-maintenance',
+  })
+  const roomInclusive = Object.fromEntries(withRooms.map(entry => [entry.id, entry]))
+  assert.equal(roomInclusive['room-b2']?.status, 'steward-declined')
+  assert.equal(roomInclusive['room-b2']?.botId, 'b2')
+  assert.equal(roomInclusive['room-b2']?.roomId, 'r1')
+
+  const roomsOnly = await rt.sweepIdleParts({
+    ownOnly: false,
+    includeRooms: true,
+    roomsOnly: true,
+    compact: true,
+    reportSkipped: true,
+    minMessages: 1,
+    minTokens: 0,
+    idleMs: 0,
+    now: 100_000,
+    reason: 'manual-maintenance',
+  })
+  const roomsOnlyById = Object.fromEntries(roomsOnly.map(entry => [entry.id, entry]))
+  assert.equal(roomsOnlyById.b2, undefined, 'rooms-only maintenance must not hydrate private chats just to exclude them')
+  assert.equal(roomsOnlyById.m1?.status, 'own-excluded')
+  assert.equal(roomsOnlyById['room-b2']?.status, 'steward-declined')
+})
+
 test('summaryThrough retries shorter on max-tokens, keeps substantial truncated summary, and rejects tiny fragments', async (t) => {
   const runSummary = async ({ replies, defaultMaxTokens = 4_096, routeMaxTokens }) => {
     const home = mkdtempSync(join(tmpdir(), 'dsb-ckpt-maxtok-'))
@@ -1350,7 +1600,7 @@ test('max-tokens and overflow retries shrink input to leave output headroom unde
   const a1 = { id: 's1', session: s1, status: 'idle', whenIdle: async () => {}, runMaintenance: async fn => fn(new AbortController().signal), inbox: { nextStep: [], nextTurn: [] }, followup: m => followed.push(m), send: async () => {} }
   const a2 = { id: 's2', session: { id: 's2', header: { cwd: '/tmp/t' }, requestHeader: () => ({ config: {} }), deriveMessages: () => [], toolHistory: () => [] }, status: 'idle', whenIdle: async () => {}, runMaintenance: async fn => fn(new AbortController().signal), inbox: { nextStep: [], nextTurn: [] }, followup: m => followed.push(m), send: async () => {} }
   const nrt = {
-    ctx: noteCtx, home: '/unused', config: {},
+    ctx: noteCtx, home: '/unused', config: { maintenanceModel: 'studio-pool/gemini-4-neon' },
     state: { bots: { b1: bot }, rooms: {}, prefs: {}, exchanges: [], capabilities: { items: {} }, switching: {}, questions: {}, views: {} },
     warn: () => {}, async save() {}, async load() {}, readOnly: () => undefined,
     botOf: id => nrt.state.bots[id], roomOf: () => undefined, selfOf: () => 'b1', isMain: () => false,
@@ -1374,6 +1624,7 @@ test('max-tokens and overflow retries shrink input to leave output headroom unde
   for (let i = 0; i < 100 && bot.sessionId !== 's2'; i += 1) await new Promise(r => setTimeout(r, 10))
   assert.equal(bot.sessionId, 's2')
   assert.equal(noteCalls.length, 2, 'noteThrough must retry with compacted history after input overflow')
+  assert.ok(noteCalls.every(req => req.provider === 'studio-pool' && req.model === 'gemini-4-neon'), 'maintenanceModel must serve handoff-note maintenance calls')
   assert.equal(noteCalls[1].tools, undefined)
   assert.ok(estPiTokens(noteCalls[1].messages) <= 12_000, 'tiny-window retry must shrink system prompt + history to fit output budget')
   assert.match(followed.map(m => m.content?.[0]?.text ?? '').join('\n'), /Preserved AUD-7710/)

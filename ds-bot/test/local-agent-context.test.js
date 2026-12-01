@@ -510,6 +510,44 @@ function localPart({ context, team, decision = 'switch', note = goodNote('from-t
 
 const packageOf = run => run.followed.map(message => message?.content?.map?.(block => block.text).join('') ?? '').join('\n')
 
+test('manual maintenance falls back to the maintenance model when the local CLI steward and note fail', async () => {
+  const run = localPart({ context: { used: 220_000, size: 262_000, compactions: 0 }, team: 'deepseek/v4' })
+  run.rt.config.maintenanceModel = 'liftgate/gemini-4-neon-high'
+  run.rt.localAgentAsk = async (id, request) => { run.calls.asks.push(request.prompt); throw new Error('local provider quota exhausted') }
+  run.rt.localAgentNote = async (id, prompt) => { run.calls.notes.push(prompt); throw Object.assign(new Error('local provider quota exhausted'), { reachedCli: true }) }
+  run.rt.localAgentCompact = async () => { throw new Error('local provider quota exhausted') }
+  const oldStream = run.rt.ctx.llm.stream
+  run.rt.ctx.llm.stream = (options) => {
+    if (String(options.system ?? '').includes('context steward')) return oldStream(options)
+    const text = goodNote('from-the-maintenance-model')
+    return (function* () {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })()
+  }
+
+  const results = await run.rt.sweepIdleParts({
+    ownOnly: true,
+    compact: true,
+    reportSkipped: true,
+    localModelFallback: true,
+    idleMs: 0,
+    minTokens: 0,
+    minMessages: 0,
+    reason: 'manual-maintenance',
+  })
+  await run.settle()
+
+  assert.equal(results[0]?.action, 'switch')
+  assert.equal(results[0]?.status, 'started')
+  assert.equal(run.calls.asks.length, 1, 'the local CLI remains the first steward attempt')
+  assert.ok(run.calls.steward.includes('liftgate/gemini-4-neon-high'), 'the maintenance model answers after the local steward fails')
+  assert.equal(run.bot.sessionId, 's2', run.warnings.join(' | '))
+  assert.match(packageOf(run), /from-the-maintenance-model/)
+})
+
 test('past the check line, the steward on the CLI says switch: the CLI writes the note and the part moves on', async () => {
   const run = localPart({ context: { used: 220_000, size: 262_000, compactions: 0 }, team: 'deepseek/v4' })
   run.idle()

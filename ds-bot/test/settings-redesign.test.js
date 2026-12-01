@@ -1094,6 +1094,60 @@ test('Overview fixes a missing API key in place, marks the Bots it stops, and su
   })
 })
 
+test('Overview maintenance report lists per-Bot outcomes and skip reasons', async () => {
+  const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { SettingsDialog } = mod.exports
+    const notices = []
+    const results = [
+      { id: 'chief', botId: 'chief', action: 'compact', status: 'compacted', dryRun: false, tokens: 12_400, messages: 9 },
+      { id: 'writer', botId: 'writer', action: 'none', status: 'steward-declined', dryRun: false, tokens: 8_300, messages: 6 },
+      { id: 'room-writer', botId: 'writer', roomId: 'r1', action: 'none', status: 'room-excluded', dryRun: false },
+    ]
+    const actions = {
+      openSettings() {},
+      closeSettings() {},
+      setPrefs: () => Promise.resolve(),
+      providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+      schedules: () => Promise.resolve({ available: true, tasks: [] }),
+      sweepIdleParts: () => Promise.resolve(results),
+      notice: text => notices.push(text),
+    }
+    const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+      page: 'overview', id: null, roster: baseRoster, actions, useUpdate: sel => sel({}),
+    }))
+    draw()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    let tree = draw()
+
+    const button = findAll(tree, n => n.type === 'button' && textOf(n) === 'Compact idle chats')[0]
+    assert.ok(button, 'the Team maintenance control must render')
+    await button.props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = draw()
+
+    const report = findAll(tree, n => n.props?.className === 'bt-ov-report')[0]
+    assert.ok(report, 'the sweep must leave an inline maintenance report')
+    const text = textOf(report)
+    assert.match(text, /Maintenance report/)
+    assert.match(text, /3 entries/)
+    assert.match(text, /Chief/)
+    assert.match(text, /Compacted/)
+    assert.match(text, /Writer/)
+    assert.match(text, /Steward declined/)
+    assert.match(text, /Writer · Design/)
+    assert.match(text, /Group chat excluded/)
+    assert.match(text, /tokens/)
+    assert.deepEqual(notices, ['Idle chat maintenance: 1 compacted, 0 moving to a fresh part'])
+    harness.unmount()
+  })
+})
+
 test('General Locations shows Data location from folders() fallback when dsBotApp is absent', async () => {
   const code = await loadBundle("export { SettingsDialog } from './src/client/settings.js'")
   await withGlobals(async () => {

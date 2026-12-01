@@ -676,6 +676,25 @@ export function install(rt) {
           await rt.resumeBot(bot)
           return ok(true)
         }
+        // User-requested maintenance for idle Bot chats, including room member parts:
+        // the steward decides whether each one is condensed in place or starts moving on.
+        case 'sweep-idle-parts': {
+          await rt.load()
+          const scope = body.scope ?? 'all'
+          if (!['own', 'rooms', 'all'].includes(scope)) throw invalid('Maintenance scope must be own, rooms or all')
+          return ok(await rt.sweepIdleParts({
+            ownOnly: scope === 'own',
+            roomsOnly: scope === 'rooms',
+            includeRooms: scope !== 'own',
+            compact: true,
+            reportSkipped: true,
+            localModelFallback: true,
+            idleMs: 0,
+            minTokens: 0,
+            dryRun: body.dryRun === true,
+            reason: 'manual-maintenance',
+          }))
+        }
         // Recovery escape hatch when continuous context overflow prevents auto-switching.
         case 'new-part': {
           await rt.load()

@@ -24,6 +24,7 @@ Tested with dsh `0.2.2-rc.5` (Web and Desktop).
   | Member | Speak in the group, `@` another member, and post into its groups from outside them |
 
 - **Long chats stay inside the model's window**: dsh's own compaction never runs on a Bot's Session. When a turn ends past the check line (a share of the model's context window), a small separate model call, the context steward, reads the latest messages of the chat and decides once. If the work is still under way, the chat is condensed in place into a checkpoint: a handoff summary plus your recent messages word for word. If the work has reached a stopping point, the Bot writes a handoff note and continues in a new part. Either way you still see one chat, with no marker. Earlier parts and condensed messages stay searchable in a full-text index (`node:sqlite` FTS5) through `read_own_chat`.
+- **Manual context maintenance**: Settings → Overview → Team → **Compact idle chats** runs the same host maintenance sweep over private Bot chats and current room member parts. It skips active, waiting, busy, switching, or live-working chats; the per-row report distinguishes compacted, rotation started, skipped, declined, and failed. Room member sessions can compact or rotate; the shared group transcript is a relay ledger and can rotate but is not checkpoint-compacted like a private model context. The supported endpoint contract is `sweep-idle-parts` with `scope` `own`, `rooms`, or `all` plus `dryRun`. `maintenanceModel` writes checkpoint/handoff maintenance text, `stewardModel` decides compact versus switch, and local-agent CLIs remain primary for their own hidden context, with the configured maintenance model only as the user-requested recovery fallback.
 - **Memory**: each Bot keeps notes across all its conversations, each group chat keeps its own for its members, and the team shares one more. See [Memory](#memory).
 - **Web search**: see [Web search](#web-search).
 - **Bot browser (dsh Desktop and the desktop app)**: see [Bot browser](#bot-browser).
@@ -83,6 +84,8 @@ Options go in the profile's `cordis.patch.yml`, under the `bot` entry. All of th
     home: /path/to/bot-data         # where the team is saved; default $DSH_HOME/bot
     checkRatio: 0.8                 # share of the model's usable window where the steward decides
     # checkTokens: 380000           # optional absolute token cap on the check line; unset follows the model's window
+    maintenanceModel: provider/model # optional model for checkpoint and handoff writing; unset uses the conversation's own model
+    stewardModel: provider/model    # optional context-steward model; unset uses maintenanceModel, then the conversation's own model
     browser: true                   # force the Bot browser on or off; default on in Desktop and the desktop app only
     memory: true                    # false turns memory off: no memory tools, section or panel
     memoryReview: true              # false leaves memory to the Bots' own bot_remember calls

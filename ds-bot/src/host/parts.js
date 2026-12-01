@@ -370,6 +370,7 @@ export function install(rt) {
   }
   const contextRuntime = rt.contextRuntime ?? ensureContextRuntime(rt)
   const tokensOf = session => measureOf(session)?.totalTokens
+  const maintenanceRoute = () => splitRef(rt.config?.maintenanceModel)
   // A part answered by a local agent CLI. The CLI holds the working context: its size
   // and window are what the CLI reports, and the CLI condenses it and writes the note.
   // The DSH Session keeps the whole record for read_own_chat and is never condensed.
@@ -1175,11 +1176,12 @@ export function install(rt) {
 
   // One route's attempts at the note: the same system prompt, tools, and messages as
   // the conversation's own requests, plus the note prompt; nothing is written into the
-  // Session. Attempt 1 matches the conversation's own route config verbatim (including
-  // reasoningEffort and full route output room) so the provider serves the peak-context
-  // prefix from KV cache without hitting an artificial output cap. Only on a max-tokens
-  // retry or tool-stripped retry does it step down reasoning via notePlan.
-  async function noteThrough(session, header, messages, route, base, signal) {
+  // Session. On the conversation's own route, attempt 1 matches its route config
+  // verbatim (including reasoningEffort and full route output room) so the provider
+  // serves the peak-context prefix from KV cache without hitting an artificial output
+  // cap. A configured maintenance route instead uses notePlan from the start. Only on a
+  // max-tokens retry or tool-stripped retry does it step down reasoning further.
+  async function noteThrough(session, header, messages, route, base, signal, { preservePrefix = true } = {}) {
     let plan
     const planned = async () => (plan ??= await notePlan(route))
     return noteAttempts(session, route, base, async (prompt, _attempt, { withoutTools = false, lowerEffort = false, compactInput = false } = {}) => {
@@ -1187,7 +1189,7 @@ export function install(rt) {
       const windowCap = Number.isInteger(window) && window > 0 ? Math.max(512, Math.floor(window * 0.25)) : NOTE_RETRY_MAX_TOKENS
       const retryBudget = Math.min(NOTE_RETRY_MAX_TOKENS, limit, windowCap)
       const dropTools = withoutTools || compactInput
-      const keepPrefix = !dropTools && !lowerEffort
+      const keepPrefix = preservePrefix === true && !dropTools && !lowerEffort
       const maxTokens = keepPrefix ? (route.maxTokens ?? limit) : (compactInput ? retryBudget : limit)
       const stripped = dropTools ? stripToolBlocks(messages, route) : messages
       const history = compactInput
@@ -1399,6 +1401,26 @@ export function install(rt) {
     return { note, attempts, groupSeq: rows.reduce((max, row) => Number.isInteger(row.seq) ? Math.max(max, row.seq) : max, afterSeq ?? 0) }
   }
 
+  // A user-requested maintenance move may fall back to the saved DSH transcript when
+  // the CLI cannot write its own note. The CLI stays primary because it owns hidden
+  // working context that the transcript does not always contain.
+  async function writeAgentSwitchNote(agent, signal, job, local) {
+    if (!local) return writeNote(agent, signal, { folder: job.folder })
+    try {
+      return await writeLocalNote(agent, signal, { folder: job.folder })
+    } catch (localError) {
+      if (job?.maintenanceFallback !== true || maintenanceRoute() === undefined) throw localError
+      try {
+        const written = await writeNote(agent, signal, { folder: job.folder })
+        rt.warn('ds-bot: handoff note for %s fell back to the maintenance model after the local agent failed: %s', agent.id, localError)
+        return written
+      } catch (fallbackError) {
+        rt.warn('ds-bot: maintenance-model handoff note for %s also failed after the local agent failed; local: %s; fallback: %s', agent.id, localError, fallbackError)
+        throw localError
+      }
+    }
+  }
+
   async function writeLocalNote(agent, signal, { folder = false } = {}) {
     const route = agent.session.requestHeader()?.config ?? {}
     let reachedCli = false
@@ -1421,17 +1443,18 @@ export function install(rt) {
     throw error
   }
 
-  // A note is written on the Session's own route — the provider the user chose for this
-  // conversation. No other route is tried, so the conversation never leaves that
-  // provider. Anything unusable is dropped, never used as a note.
+  // A note is written on the configured maintenance route when there is one, else on
+  // the Session's own route. Anything unusable is dropped, never used as a note.
   async function writeNote(agent, signal, { folder = false } = {}) {
     const session = agent.session
     const header = session.requestHeader()
-    const route = header?.config
-    if (!route?.provider || !route?.model) throw new Error('the Session has not called a model yet')
+    const sessionRoute = header?.config
+    if (!sessionRoute?.provider || !sessionRoute?.model) throw new Error('the Session has not called a model yet')
+    const maintenance = maintenanceRoute()
+    const route = maintenance ?? sessionRoute
     const messages = session.deriveMessages()
     const base = folder ? FOLDER_PROMPT : HANDOFF_PROMPT
-    const written = await noteThrough(session, header, messages, route, base, signal)
+    const written = await noteThrough(session, header, messages, route, base, signal, { preservePrefix: maintenance === undefined })
     if (written.note !== undefined) return { note: written.note, attempts: written.attempts }
     throw new Error(`no usable note in ${NOTE_ATTEMPTS} attempts on ${route.provider}/${route.model}; the last one: ${written.problem}`)
   }
@@ -1464,13 +1487,15 @@ export function install(rt) {
     return { recent: packed.recent, tools, kept: packed.kept, more: packed.more }
   }
 
-  // DS Bot's summary for a Bot Session, in place of the backend's. Like the backend's
-  // own, it is one request on the conversation's own prefix, so the provider serves
-  // that from cache.
+  // DS Bot's summary for a Bot Session, in place of the backend's. Without a
+  // configured maintenance route it is one request on the conversation's own prefix,
+  // so the provider serves that from cache.
   async function writeCheckpoint(input, agent, signal) {
     const session = agent.session
-    const route = session?.requestHeader?.()?.config
-    if (!route?.provider || !route?.model) throw new Error('the Session has not called a model yet')
+    const sessionRoute = session?.requestHeader?.()?.config
+    if (!sessionRoute?.provider || !sessionRoute?.model) throw new Error('the Session has not called a model yet')
+    const maintenance = maintenanceRoute()
+    const route = maintenance ?? sessionRoute
     // The results list grows with the work, so the checkpoint may write as much as one
     // of the Bot's own replies.
     const maxTokens = route.maxTokens
@@ -1487,7 +1512,7 @@ export function install(rt) {
       : undefined
     const tail = checkpointTail(head, session.deriveMessages())
     const prompt = tail.length === 0 ? CHECKPOINT_PROMPT : `${CHECKPOINT_PROMPT}\n\n${checkpointTailNote(tail)}`
-    const written = await summaryThrough(session, route, { input, head, tail, prompt, maxTokens, signal })
+    const written = await summaryThrough(session, route, { input, head, tail, prompt, maxTokens, signal, preservePrefix: maintenance === undefined })
     const place = placeOf(session.id)
     const lines = await contextLines(session).catch(() => undefined)
     const number = place === undefined ? 1
@@ -1574,16 +1599,17 @@ export function install(rt) {
     ]
   }
 
-  // The summary request itself. The Session's own route answers it, as it always has. A
-  // range DSH condenses for a model switch is different: the route the Session used last
+  // The summary request itself. The configured maintenance route answers it when set,
+  // else the Session's own route does. A range DSH condenses for a model switch is
+  // different: the route the Session used last
   // is the one being switched away from, and the switch can be because of that route (a
   // model out of quota, for one). So the Bot's own model is tried next, and with no route
   // left the checkpoint carries the messages without a summary rather than fail - a
   // failure there is what DSH reports as MODEL_SWITCH_COMPACTION_FAILED, and it would
   // leave the Bot on the model the user is trying to leave.
-  async function summaryThrough(session, route, { input, head, tail, prompt, maxTokens, signal }) {
+  async function summaryThrough(session, route, { input, head, tail, prompt, maxTokens, signal, preservePrefix = true }) {
     const forSwitch = switchRanges.has(session.id)
-    const routes = [{ ...route, sameRoute: true }]
+    const routes = [{ ...route, sameRoute: preservePrefix === true }]
     if (forSwitch) {
       const bot = rt.selfOf(session.id) === undefined ? undefined : rt.botOf(rt.selfOf(session.id))
       const ref = bot === undefined ? undefined : await Promise.resolve(rt.desiredModel?.(bot)).catch(() => undefined)
@@ -1710,7 +1736,7 @@ export function install(rt) {
 
   // The steward's call: the latest messages of this part, and nothing of the Bot's
   // own prefix, so it stays small. Undefined when its answer names no action.
-  async function askSteward(agent, { midTurn, lines: givenLines, group: givenGroup, checkpoints: givenCheckpoints, roomDecision = false }) {
+  async function askSteward(agent, { midTurn, lines: givenLines, group: givenGroup, checkpoints: givenCheckpoints, roomDecision = false, modelFallback = false }) {
     const session = agent.session
     const local = localPart(session)
     const own = session.requestHeader()?.config
@@ -1750,11 +1776,20 @@ export function install(rt) {
     if (kevResult?.action === 'switch' || kevResult?.action === 'compact') return kevResult.action
     const request = stewardRequest({ lines, midTurn: effectiveMidTurn, checkpoints, group })
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
-    if (local && !roomDecision) return parseDecision(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) }))
+    if (local && !roomDecision) {
+      try {
+        const decision = parseDecision(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) }))
+        if (decision !== undefined || modelFallback !== true || maintenanceRoute() === undefined) return decision
+        rt.warn('ds-bot: the local agent steward of %s gave no usable answer; falling back to the maintenance model', agent.id)
+      } catch (error) {
+        if (modelFallback !== true || maintenanceRoute() === undefined) throw error
+        rt.warn('ds-bot: the local agent steward of %s failed; falling back to the maintenance model: %s', agent.id, error)
+      }
+    }
     // `stewardModel` (a ref such as openai-metered/gpt-6.2-sol) makes the fallback
     // decision on that model through DS Bot's provider setup; the Session's own route
     // stays the default.
-    const route = splitRef(rt.config?.stewardModel) ?? own
+    const route = splitRef(rt.config?.stewardModel) ?? maintenanceRoute() ?? own
     const { effort, limit } = await notePlan(route)
     // The decision needs no long thinking.
     const callOptions = {
@@ -2637,10 +2672,20 @@ export function install(rt) {
   // entry remained unspliced across the flush. Returns false when the handoff is currently
   // claimed mid-preStep (before `user/message` is logged) so the caller defers without
   // duplicating the handoff or clearing `handoffPending`.
-  async function confirmHandoffFlushed(fresh, match, { justQueued = false } = {}) {
+  async function confirmHandoffFlushed(fresh, match, { justQueued = false, waitClaimed = false } = {}) {
     for (let pass = 0; pass < 4; pass += 1) {
-      const before = inspectHandoffState(fresh, match)
-      if (before.state === 'claimed') return false
+      let before = inspectHandoffState(fresh, match)
+      if (before.state === 'claimed') {
+        if (!waitClaimed) return false
+        // A room cannot flip its pointer before the handoff is durable. In the
+        // normal race the successor has only claimed it in preStep; user/message
+        // lands a few dozen milliseconds later, before the first model request.
+        for (let attempt = 0; attempt < 40 && before.state === 'claimed'; attempt += 1) {
+          await new Promise(resolve => setTimeout(resolve, 25))
+          before = inspectHandoffState(fresh, match)
+        }
+        if (before.state === 'claimed') return false
+      }
       if (before.state === 'missing') {
         // Minimal test stubs that record `followup()` without mutating `inbox` or
         // `snapshotEvents` still flush once when called right after `fresh.followup()`.
@@ -3108,13 +3153,13 @@ export function install(rt) {
   // `engine`: because the Bot now runs on something else (see engineMoved).
   // `idle`: initiated after a turn ended (after async checks like decide/canMakeRoom);
   // bail out atomically if a new turn started meanwhile so running work is never killed.
-  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, runtimeLost = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || runtimeLost || folder || engine || cutoff || preset, reason } = {}) {
+  function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, runtimeLost = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || runtimeLost || folder || engine || cutoff || preset, maintenanceFallback = false, reason } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
     if (idle && !isAgentIdle(agent)) return false
     const resumeOrigin = resume || place.botId === undefined ? rt.holdImOrigin?.(agent.id) : undefined
     const resolvedReason = reason ?? (overflow ? 'overflow' : runtimeLost ? 'runtime-lost' : cutoff ? 'cutoff' : engine ? 'engine' : folder ? 'folder' : preset ? 'preset' : failed !== undefined ? 'failure' : 'steward')
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, runtimeLost, failed, bare, folder, engine, preset, hard, cutoff, reason: resolvedReason, since: Date.now() }
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, runtimeLost, failed, bare, folder, engine, preset, hard, cutoff, maintenanceFallback, reason: resolvedReason, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -3435,7 +3480,7 @@ export function install(rt) {
     if (!job.preset && !job.engine && !job.overflow && job.cutoff !== true && job.runtimeLost !== true && job.failed === undefined && !whole && (bot !== undefined || room !== undefined)) {
       try {
         const noteSignal = AbortSignal.any([signal, AbortSignal.timeout(NOTE_TIMEOUT_MS)])
-        written = bot === undefined ? await writeRoomNote(room, noteSignal) : local ? await writeLocalNote(agent, noteSignal, { folder: job.folder }) : await writeNote(agent, noteSignal, { folder: job.folder })
+        written = bot === undefined ? await writeRoomNote(room, noteSignal) : await writeAgentSwitchNote(agent, noteSignal, job, local)
       } catch (error) {
         if (signal.aborted) throw error
         failure = error
@@ -3675,7 +3720,7 @@ export function install(rt) {
       const matchesHandoff = (m) => m?.source?.handoff === true
         && (handoffSrc.exchangeId === undefined || m.source?.exchangeId === handoffSrc.exchangeId)
       fresh.followup(createUserMessage({ content: [{ type: 'text', text }], source: handoffSrc }))
-      const handoffConfirmed = await confirmHandoffFlushed(fresh, matchesHandoff, { justQueued: true })
+      const handoffConfirmed = await confirmHandoffFlushed(fresh, matchesHandoff, { justQueued: true, waitClaimed: bot === undefined })
       if (handoffConfirmed) {
         // Handoff package is now durably flushed to the fresh part: clear the pending flag
         // in memory (persisted on the switch's final save; even on a hard crash before that
@@ -4285,54 +4330,207 @@ export function install(rt) {
     idleMs = SWEEP_IDLE_MS,
     now = Date.now(),
     dryRun = false,
+    ownOnly = false,
+    compact = false,
+    reportSkipped = false,
+    localModelFallback = false,
+    includeRooms = false,
+    roomsOnly = false,
+    reason = 'daily-sweep',
   } = {}) {
     const results = []
-    for (const agent of ctx.get('agents')?.values?.() ?? []) {
+    const baseOf = (agent, place) => ({
+      id: agent.id,
+      ...(place?.botId !== undefined ? { botId: place.botId } : {}),
+      ...(place?.roomId !== undefined ? { roomId: place.roomId } : {}),
+    })
+    const report = (agent, place, entry) => results.push({ ...baseOf(agent, place), ...entry })
+    const skip = (agent, place, status, extra = {}) => {
+      if (reportSkipped === true) report(agent, place, { action: 'none', status, dryRun, ...extra })
+    }
+    const candidates = new Map()
+    for (const agent of ctx.get('agents')?.values?.() ?? []) candidates.set(agent.id, agent)
+    if (ownOnly === true || (includeRooms === true && roomsOnly !== true)) {
+      for (const bot of Object.values(state.bots ?? {})) {
+        const sessionId = rt.chatOf(bot.id)
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          if (reportSkipped === true) results.push({ id: bot.id, botId: bot.id, action: 'none', status: 'unavailable', dryRun })
+          continue
+        }
+        if (candidates.has(sessionId)) continue
+        try {
+          if (typeof rt.resolveAgent !== 'function') throw new Error('agent resolver unavailable')
+          const agent = await rt.resolveAgent(sessionId)
+          if (agent === undefined) throw new Error('session unavailable')
+          candidates.set(sessionId, agent)
+        } catch {
+          if (reportSkipped === true) results.push({ id: sessionId, botId: bot.id, action: 'none', status: 'unavailable', dryRun })
+        }
+      }
+    }
+    // A user-requested room-inclusive sweep resolves the current room member parts as
+    // well as the shared room part. Merely scanning already-hydrated agents would make
+    // the report depend on which chats happened to be open in the UI.
+    if (includeRooms === true) {
+      for (const room of Object.values(state.rooms ?? {})) {
+        const entries = [
+          [room.sessionId, undefined],
+          ...Object.entries(room.sessions ?? {}).map(([botId, sessionId]) => [sessionId, botId]),
+        ]
+        for (const [sessionId, botId] of entries) {
+          if (typeof sessionId !== 'string' || sessionId === '') continue
+          if (candidates.has(sessionId)) continue
+          try {
+            if (typeof rt.resolveAgent !== 'function') throw new Error('agent resolver unavailable')
+            const agent = await rt.resolveAgent(sessionId)
+            if (agent === undefined) throw new Error('session unavailable')
+            candidates.set(sessionId, agent)
+          } catch {
+            if (reportSkipped === true) results.push({ id: sessionId, ...(botId !== undefined ? { botId } : {}), roomId: room.id, action: 'none', status: 'unavailable', dryRun })
+          }
+        }
+      }
+    }
+    for (const agent of candidates.values()) {
       const place = placeOf(agent.id)
-      if (place === undefined) continue
-      if (switches.has(agent.id) || checking.has(agent.id)) continue
-      if (!isAgentIdle(agent)) continue
+      if (place === undefined) {
+        skip(agent, place, 'unplaced')
+        continue
+      }
+      if (ownOnly === true && (place.botId === undefined || place.roomId !== undefined)) {
+        skip(agent, place, 'room-excluded')
+        continue
+      }
+      if (roomsOnly === true && place.roomId === undefined) {
+        skip(agent, place, 'own-excluded')
+        continue
+      }
+      if (switches.has(agent.id) || checking.has(agent.id)) {
+        skip(agent, place, switches.has(agent.id) ? 'switching' : 'checking')
+        continue
+      }
+      if (!isAgentIdle(agent)) {
+        skip(agent, place, 'active')
+        continue
+      }
       if (place.roomId !== undefined) {
         const room = rt.roomOf(place.roomId)
-        if (room === undefined || isRoomBusy(room)) continue
+        if (room === undefined || isRoomBusy(room)) {
+          skip(agent, place, 'room-busy')
+          continue
+        }
       }
       const placeKey = place.botId ?? place.roomId
-      if (placeKey !== undefined && rt.waitingView?.()[placeKey] !== undefined) continue
-      if (state.questions?.[agent.id] !== undefined || state.views?.[agent.id] !== undefined) continue
-      if (activeWorkSignals(agent).hasLiveActivity) continue
+      if (placeKey !== undefined && rt.waitingView?.()[placeKey] !== undefined) {
+        skip(agent, place, 'waiting')
+        continue
+      }
+      if (state.questions?.[agent.id] !== undefined || state.views?.[agent.id] !== undefined) {
+        skip(agent, place, 'pending')
+        continue
+      }
+      const signals = activeWorkSignals(agent)
+      if (signals.hasLiveActivity) {
+        skip(agent, place, 'live-activity', { signals: signals.reasons })
+        continue
+      }
       const events = agent.session?.snapshotEvents?.() ?? []
       const lastEvent = events.at(-1)
       const lastTime = Number(lastEvent?.timestamp ?? lastEvent?.time ?? 0)
-      if (Number.isFinite(lastTime) && lastTime > 0 && now - lastTime < idleMs) continue
+      if (Number.isFinite(lastTime) && lastTime > 0 && now - lastTime < idleMs) {
+        skip(agent, place, 'recently-active', { lastEventAt: lastTime })
+        continue
+      }
 
       if (place.botId === undefined) {
-        const result = await checkIdleRoom(agent, rt.roomOf(place.roomId), { reason: 'daily-sweep', dryRun, idleBefore: now - idleMs })
-        if (result) results.push(result)
+        const result = await checkIdleRoom(agent, rt.roomOf(place.roomId), { reason, dryRun, idleBefore: now - idleMs })
+        if (result) report(agent, place, result)
         continue
       }
       const tokens = tokensOf(agent.session)
-      if (tokens !== undefined && tokens < minTokens) continue
+      if (tokens !== undefined && tokens < minTokens) {
+        skip(agent, place, 'too-few-tokens', { tokens })
+        continue
+      }
       const group = place.roomId !== undefined
       const lines = []
       for await (const line of partLines(agent.id, AbortSignal.timeout(HANDOFF_READ_MS), { group, pages: HISTORY_SCAN_PAGES })) {
         lines.push({ who: line.who, text: line.who === 'you' || line.who === 'user' ? line.text.replace(/^(?:You|User): /, '') : line.text })
         if (lines.length >= STEWARD_LINES) break
       }
-      if (lines.length < minMessages) continue
+      const measured = { ...(tokens !== undefined ? { tokens } : {}), messages: lines.length }
+      if (lines.length < minMessages) {
+        skip(agent, place, 'too-short', measured)
+        continue
+      }
 
       checking.add(agent.id)
       try {
         const local = localPart(agent.session)
         const checkpoints = local ? rt.localAgentContext?.(agent.id)?.compactions ?? 0 : checkpointCount(agent.session.deriveMessages())
-        const action = await askSteward(agent, { midTurn: false, lines, group, checkpoints })
-        if (action !== 'switch') continue
-        const kevResult = lastKevDecisions.get(agent.id)
-        if (!dryRun && !switches.has(agent.id) && await canMakeRoom(agent)) {
-          startSwitch(agent, { reason: 'daily-sweep', idle: true })
+        let action
+        try {
+          action = await askSteward(agent, { midTurn: false, lines, group, checkpoints, modelFallback: localModelFallback === true })
+        } catch (error) {
+          if (reportSkipped !== true) throw error
+          skip(agent, place, 'steward-failed', measured)
+          continue
         }
-        results.push({ id: agent.id, action: 'switch', pSwitch: kevResult?.pSwitch, dryRun })
+        if (action !== 'switch' && !(compact === true && action === 'compact')) {
+          skip(agent, place, 'steward-declined', measured)
+          continue
+        }
+        if (action === 'compact' && !local && engineOf(agent) === undefined) action = 'switch'
+        const kevResult = lastKevDecisions.get(agent.id)
+        let afterCompact = false
+        let overflow = false
+        if (action === 'compact') {
+          if (dryRun) {
+            report(agent, place, { action: 'compact', status: 'preview', pSwitch: kevResult?.pSwitch, dryRun, ...measured })
+            continue
+          }
+          const context = await contextLines(agent.session).catch(() => undefined)
+          if (context === undefined) {
+            report(agent, place, { action: 'compact', status: 'unmeasured', pSwitch: kevResult?.pSwitch, dryRun, ...measured })
+            continue
+          }
+          const outcome = { overflow: false }
+          const condensed = await condense(agent, context, { inTurn: false, outcome })
+          if (condensed !== false) {
+            report(agent, place, { action: 'compact', status: condensed === true ? 'compacted' : 'deferred', pSwitch: kevResult?.pSwitch, dryRun, ...measured })
+            continue
+          }
+          afterCompact = true
+          overflow = outcome.overflow === true
+        }
+        if (!dryRun && !switches.has(agent.id) && isAgentIdle(agent) && await canMakeRoom(agent)) {
+          startSwitch(agent, { reason, idle: true, maintenanceFallback: localModelFallback === true, ...(overflow ? { overflow: true } : {}) })
+        }
+        report(agent, place, {
+          action: 'switch',
+          pSwitch: kevResult?.pSwitch,
+          dryRun,
+          ...measured,
+          ...(afterCompact ? { afterCompact: true } : {}),
+          ...(ownOnly === true || compact === true ? { status: dryRun ? 'preview' : 'started' } : {}),
+        })
+      } catch (error) {
+        if (reportSkipped !== true) throw error
+        report(agent, place, { action: 'none', status: 'maintenance-failed', dryRun, ...measured })
       } finally {
         checking.delete(agent.id)
+      }
+    }
+    if (ownOnly === true && reportSkipped === true) {
+      const reported = new Set(results.map(entry => entry.id))
+      for (const room of Object.values(state.rooms ?? {})) {
+        const add = (sessionId, botId) => {
+          if (typeof sessionId !== 'string' || sessionId === '' || reported.has(sessionId)) return
+          reported.add(sessionId)
+          results.push({ id: sessionId, ...(botId !== undefined ? { botId } : {}), roomId: room.id, action: 'none', status: 'room-excluded', dryRun })
+        }
+        add(room.sessionId)
+        for (const [botId, sessionId] of Object.entries(room.sessions ?? {})) add(sessionId, botId)
       }
     }
     return results

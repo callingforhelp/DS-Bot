@@ -696,6 +696,18 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-ov-new,.bt-ov-more{justify-content:center;background:none;box-shadow:none;border-style:dashed;border-color:var(--bt-line-2);color:var(--bt-ink-2)}
 .bt-ov-new svg{width:20px;height:20px}
 .bt-ov-more-count{font-size:17px;line-height:24px;font-weight:600;color:var(--bt-ink)}
+.bt-ov-report{margin-top:10px;border-radius:12px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:hidden}
+.bt-ov-report-summary{display:flex;align-items:center;gap:8px;padding:10px 12px;font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink);cursor:pointer;list-style:none}
+.bt-ov-report-summary::-webkit-details-marker{display:none}
+.bt-ov-report-count{margin-left:auto;font-weight:400;color:var(--bt-ink-3)}
+.bt-ov-report-rows{max-height:224px;overflow:auto;border-top:.5px solid var(--bt-line)}
+.bt-ov-report-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;padding:8px 12px;font-size:12px;line-height:16px}
+.bt-ov-report-row+.bt-ov-report-row{box-shadow:inset 0 .5px 0 var(--bt-line)}
+.bt-ov-report-name{flex:1 1 130px;min-width:110px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-report-status{flex:none;padding:1px 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:16px;white-space:nowrap}
+.bt-ov-report-status[data-tone=ok]{color:var(--bt-ink)}
+.bt-ov-report-status[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
+.bt-ov-report-detail{flex:1 1 140px;min-width:120px;color:var(--bt-ink-3);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ov-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .bt-ov-tile{min-width:0;display:flex;flex-direction:column;align-items:stretch;gap:6px;min-height:112px;padding:14px 16px;border-radius:12px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-card-shadow);color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;transition:border-color .14s ease}
 .bt-ov-tile:hover{border-color:var(--bt-line-2)}

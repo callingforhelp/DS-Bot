@@ -23787,6 +23787,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     resume: (botId) => after(call2("resume", { botId })),
     // Escape hatch when continuous context overflow prevents auto-switching.
     newPart: (botId, sessionId) => after(call2("new-part", { botId, ...sessionId ? { sessionId } : {} })),
+    sweepIdleParts: (options = {}) => after(call2("sweep-idle-parts", options)),
     folders: () => call2("folders"),
     folderPick: () => call2("folder-pick"),
     folderList: (path2) => call2("folder-list", { path: path2 ?? "" }),
@@ -26381,6 +26382,18 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-ov-new,.bt-ov-more{justify-content:center;background:none;box-shadow:none;border-style:dashed;border-color:var(--bt-line-2);color:var(--bt-ink-2)}
 .bt-ov-new svg{width:20px;height:20px}
 .bt-ov-more-count{font-size:17px;line-height:24px;font-weight:600;color:var(--bt-ink)}
+.bt-ov-report{margin-top:10px;border-radius:12px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-card-shadow);overflow:hidden}
+.bt-ov-report-summary{display:flex;align-items:center;gap:8px;padding:10px 12px;font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink);cursor:pointer;list-style:none}
+.bt-ov-report-summary::-webkit-details-marker{display:none}
+.bt-ov-report-count{margin-left:auto;font-weight:400;color:var(--bt-ink-3)}
+.bt-ov-report-rows{max-height:224px;overflow:auto;border-top:.5px solid var(--bt-line)}
+.bt-ov-report-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;padding:8px 12px;font-size:12px;line-height:16px}
+.bt-ov-report-row+.bt-ov-report-row{box-shadow:inset 0 .5px 0 var(--bt-line)}
+.bt-ov-report-name{flex:1 1 130px;min-width:110px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-report-status{flex:none;padding:1px 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:16px;white-space:nowrap}
+.bt-ov-report-status[data-tone=ok]{color:var(--bt-ink)}
+.bt-ov-report-status[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
+.bt-ov-report-detail{flex:1 1 140px;min-width:120px;color:var(--bt-ink-3);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ov-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .bt-ov-tile{min-width:0;display:flex;flex-direction:column;align-items:stretch;gap:6px;min-height:112px;padding:14px 16px;border-radius:12px;border:.5px solid var(--bt-glass-rim);background:var(--bt-card);box-shadow:var(--bt-card-shadow);color:var(--bt-ink);font:inherit;text-align:left;cursor:pointer;transition:border-color .14s ease}
 .bt-ov-tile:hover{border-color:var(--bt-line-2)}
@@ -64259,11 +64272,87 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
     ) : null
   );
 }
+function maintenanceStatus(entry) {
+  if (entry.action === "compact") {
+    if (entry.status === "compacted") return t("Compacted");
+    if (entry.status === "deferred") return t("Compaction deferred");
+    if (entry.status === "unmeasured") return t("Compaction unmeasured");
+    if (entry.status === "preview") return t("Compaction preview");
+  }
+  if (entry.action === "switch") return entry.status === "preview" ? t("Rotation preview") : t("Rotation started");
+  if (entry.status === "active") return t("Active");
+  if (entry.status === "waiting") return t("Waiting");
+  if (entry.status === "too-short") return t("Too short");
+  if (entry.status === "too-few-tokens") return t("Too few tokens");
+  if (entry.status === "steward-declined") return t("Steward declined");
+  if (entry.status === "steward-failed") return t("Steward failed");
+  if (entry.status === "maintenance-failed") return t("Maintenance failed");
+  if (entry.status === "room-excluded") return t("Group chat excluded");
+  if (entry.status === "room-busy") return t("Group busy");
+  if (entry.status === "pending") return t("Question or view open");
+  if (entry.status === "live-activity") return t("Live work");
+  if (entry.status === "recently-active") return t("Recently active");
+  if (entry.status === "switching") return t("Already moving");
+  if (entry.status === "checking") return t("Check already running");
+  if (entry.status === "unplaced") return t("Not a Bot chat");
+  if (entry.status === "unavailable") return t("Unavailable");
+  return t("No change");
+}
+function maintenanceTone(entry) {
+  if (entry.action === "compact" && entry.status === "compacted") return "ok";
+  if (entry.action === "switch" && entry.status !== "preview") return "ok";
+  if (entry.status === "deferred" || entry.status === "unmeasured") return "warn";
+  return void 0;
+}
+function signalText(signal) {
+  if (signal === "running-jobs") return t("running jobs");
+  if (signal === "running-subagents") return t("running subagents");
+  if (signal === "pending-question") return t("pending question");
+  if (signal === "pending-view") return t("pending view");
+  if (signal === "active-goal") return t("active goal");
+  return signal;
+}
+function maintenanceDetails(entry) {
+  const details = [];
+  if (Number.isFinite(entry.tokens)) details.push(t("{count} tokens", { count: compact(entry.tokens) }));
+  if (Number.isInteger(entry.messages)) details.push(t("{count} messages", { count: entry.messages }));
+  if (entry.afterCompact === true) details.push(t("compaction did not make enough room"));
+  if ((entry.signals ?? []).length > 0) details.push(entry.signals.map(signalText).join(t(", ")));
+  return details.join(" · ");
+}
 function Team({ roster, actions }) {
   const bots = roster.bots ?? [];
   const room2 = bots.length + 1 > TEAM_SLOTS;
   const shown = room2 ? bots.slice(0, TEAM_SLOTS - 2) : bots;
   const main = new Set(roster.mainBotIds ?? []);
+  const [sweeping, setSweeping] = (0, import_react76.useState)(false);
+  const [report, setReport] = (0, import_react76.useState)(null);
+  const botOf = (id) => bots.find((bot) => bot.id === id);
+  const roomOf = (id) => (roster.rooms ?? []).find((entry) => entry.id === id);
+  const nameOf2 = (entry) => {
+    const bot = botOf(entry.botId);
+    const roomName = roomOf(entry.roomId)?.name ?? t("Group chat");
+    if (entry.roomId !== void 0) return bot ? `${bot.name} · ${roomName}` : roomName;
+    return bot?.name ?? entry.botId ?? entry.id;
+  };
+  const sweep = async () => {
+    if (sweeping) return;
+    setSweeping(true);
+    setReport(null);
+    try {
+      const results = await actions.sweepIdleParts();
+      setReport(results ?? []);
+      const compacted = (results ?? []).filter((entry) => entry.action === "compact" && entry.status === "compacted").length;
+      const moving = (results ?? []).filter((entry) => entry.action === "switch").length;
+      actions.notice?.((results ?? []).length === 0 ? t("No running Bot chats were found") : compacted + moving === 0 ? t("Idle chat maintenance: no chats changed") : t("Idle chat maintenance: {compacted} compacted, {moving} moving to a fresh part", { compacted, moving }));
+    } catch (error) {
+      actions.notice?.(error?.message ?? String(error));
+    } finally {
+      setSweeping(false);
+    }
+  };
+  const rank = (entry) => entry.action === "compact" || entry.action === "switch" ? 0 : entry.status === "steward-declined" || entry.status === "steward-failed" || entry.status === "maintenance-failed" ? 1 : 2;
+  const rows2 = [...report ?? []].sort((a, b2) => rank(a) - rank(b2) || nameOf2(a).localeCompare(nameOf2(b2)));
   return (0, import_react76.createElement)(
     "section",
     { className: "bt-ov-section" },
@@ -64271,6 +64360,11 @@ function Team({ roster, actions }) {
       "div",
       { className: "bt-ov-head" },
       (0, import_react76.createElement)("h3", null, t("Team")),
+      (0, import_react76.createElement)(
+        "button",
+        { type: "button", className: "bt-ov-link", disabled: sweeping, onClick: sweep },
+        (0, import_react76.createElement)("span", null, sweeping ? t("Maintaining…") : t("Compact idle chats"))
+      ),
       (0, import_react76.createElement)(
         "button",
         { type: "button", className: "bt-ov-link", onClick: () => actions.openSettings("bots") },
@@ -64305,7 +64399,33 @@ function Team({ roster, actions }) {
         (0, import_react76.createElement)(PlusIcon),
         (0, import_react76.createElement)("span", { className: "bt-ov-bot-name" }, t("New Bot"))
       )
-    )
+    ),
+    report !== null ? (0, import_react76.createElement)(
+      "details",
+      { className: "bt-ov-report", open: true },
+      (0, import_react76.createElement)(
+        "summary",
+        { className: "bt-ov-report-summary" },
+        (0, import_react76.createElement)("span", null, t("Maintenance report")),
+        (0, import_react76.createElement)("span", { className: "bt-ov-report-count" }, t("{count} entries", { count: report.length }))
+      ),
+      (0, import_react76.createElement)(
+        "div",
+        { className: "bt-ov-report-rows" },
+        report.length === 0 ? (0, import_react76.createElement)(
+          "div",
+          { className: "bt-ov-report-row" },
+          (0, import_react76.createElement)("span", { className: "bt-ov-report-detail" }, t("No running Bot chats were found"))
+        ) : null,
+        rows2.map((entry) => (0, import_react76.createElement)(
+          "div",
+          { key: entry.id, className: "bt-ov-report-row" },
+          (0, import_react76.createElement)("span", { className: "bt-ov-report-name" }, nameOf2(entry)),
+          (0, import_react76.createElement)("span", { className: "bt-ov-report-status", "data-tone": maintenanceTone(entry) }, maintenanceStatus(entry)),
+          (0, import_react76.createElement)("span", { className: "bt-ov-report-detail" }, maintenanceDetails(entry))
+        ))
+      )
+    ) : null
   );
 }
 function Chip({ tone, children }) {

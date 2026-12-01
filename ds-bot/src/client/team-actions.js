@@ -325,6 +325,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     resume: botId => after(call('resume', { botId })),
     // Escape hatch when continuous context overflow prevents auto-switching.
     newPart: (botId, sessionId) => after(call('new-part', { botId, ...(sessionId ? { sessionId } : {}) })),
+    sweepIdleParts: (options = {}) => after(call('sweep-idle-parts', options)),
     folders: () => call('folders'),
     folderPick: () => call('folder-pick'),
     folderList: path => call('folder-list', { path: path ?? '' }),

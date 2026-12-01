@@ -90,14 +90,100 @@ function Attention({ roster, actions, run, view, setView, loaded, needsModel, ke
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('bot-models') }, t('Open'))) : null)
 }
 
+function maintenanceStatus(entry) {
+  if (entry.action === 'compact') {
+    if (entry.status === 'compacted') return t('Compacted')
+    if (entry.status === 'deferred') return t('Compaction deferred')
+    if (entry.status === 'unmeasured') return t('Compaction unmeasured')
+    if (entry.status === 'preview') return t('Compaction preview')
+  }
+  if (entry.action === 'switch') return entry.status === 'preview' ? t('Rotation preview') : t('Rotation started')
+  if (entry.status === 'active') return t('Active')
+  if (entry.status === 'waiting') return t('Waiting')
+  if (entry.status === 'too-short') return t('Too short')
+  if (entry.status === 'too-few-tokens') return t('Too few tokens')
+  if (entry.status === 'steward-declined') return t('Steward declined')
+  if (entry.status === 'steward-failed') return t('Steward failed')
+  if (entry.status === 'maintenance-failed') return t('Maintenance failed')
+  if (entry.status === 'room-excluded') return t('Group chat excluded')
+  if (entry.status === 'room-busy') return t('Group busy')
+  if (entry.status === 'pending') return t('Question or view open')
+  if (entry.status === 'live-activity') return t('Live work')
+  if (entry.status === 'recently-active') return t('Recently active')
+  if (entry.status === 'switching') return t('Already moving')
+  if (entry.status === 'checking') return t('Check already running')
+  if (entry.status === 'unplaced') return t('Not a Bot chat')
+  if (entry.status === 'unavailable') return t('Unavailable')
+  return t('No change')
+}
+
+function maintenanceTone(entry) {
+  if (entry.action === 'compact' && entry.status === 'compacted') return 'ok'
+  if (entry.action === 'switch' && entry.status !== 'preview') return 'ok'
+  if (entry.status === 'deferred' || entry.status === 'unmeasured') return 'warn'
+  return undefined
+}
+
+function signalText(signal) {
+  if (signal === 'running-jobs') return t('running jobs')
+  if (signal === 'running-subagents') return t('running subagents')
+  if (signal === 'pending-question') return t('pending question')
+  if (signal === 'pending-view') return t('pending view')
+  if (signal === 'active-goal') return t('active goal')
+  return signal
+}
+
+function maintenanceDetails(entry) {
+  const details = []
+  if (Number.isFinite(entry.tokens)) details.push(t('{count} tokens', { count: compact(entry.tokens) }))
+  if (Number.isInteger(entry.messages)) details.push(t('{count} messages', { count: entry.messages }))
+  if (entry.afterCompact === true) details.push(t('compaction did not make enough room'))
+  if ((entry.signals ?? []).length > 0) details.push(entry.signals.map(signalText).join(t(', ')))
+  return details.join(' · ')
+}
+
 function Team({ roster, actions }) {
   const bots = roster.bots ?? []
   const room = bots.length + 1 > TEAM_SLOTS
   const shown = room ? bots.slice(0, TEAM_SLOTS - 2) : bots
   const main = new Set(roster.mainBotIds ?? [])
+  const [sweeping, setSweeping] = useState(false)
+  const [report, setReport] = useState(null)
+  const botOf = id => bots.find(bot => bot.id === id)
+  const roomOf = id => (roster.rooms ?? []).find(entry => entry.id === id)
+  const nameOf = entry => {
+    const bot = botOf(entry.botId)
+    const roomName = roomOf(entry.roomId)?.name ?? t('Group chat')
+    if (entry.roomId !== undefined) return bot ? `${bot.name} · ${roomName}` : roomName
+    return bot?.name ?? entry.botId ?? entry.id
+  }
+  const sweep = async () => {
+    if (sweeping) return
+    setSweeping(true)
+    setReport(null)
+    try {
+      const results = await actions.sweepIdleParts()
+      setReport(results ?? [])
+      const compacted = (results ?? []).filter(entry => entry.action === 'compact' && entry.status === 'compacted').length
+      const moving = (results ?? []).filter(entry => entry.action === 'switch').length
+      actions.notice?.((results ?? []).length === 0
+        ? t('No running Bot chats were found')
+        : compacted + moving === 0
+          ? t('Idle chat maintenance: no chats changed')
+          : t('Idle chat maintenance: {compacted} compacted, {moving} moving to a fresh part', { compacted, moving }))
+    } catch (error) {
+      actions.notice?.(error?.message ?? String(error))
+    } finally {
+      setSweeping(false)
+    }
+  }
+  const rank = entry => entry.action === 'compact' || entry.action === 'switch' ? 0 : entry.status === 'steward-declined' || entry.status === 'steward-failed' || entry.status === 'maintenance-failed' ? 1 : 2
+  const rows = [...(report ?? [])].sort((a, b) => rank(a) - rank(b) || nameOf(a).localeCompare(nameOf(b)))
   return h('section', { className: 'bt-ov-section' },
     h('div', { className: 'bt-ov-head' },
       h('h3', null, t('Team')),
+      h('button', { type: 'button', className: 'bt-ov-link', disabled: sweeping, onClick: sweep },
+        h('span', null, sweeping ? t('Maintaining…') : t('Compact idle chats'))),
       h('button', { type: 'button', className: 'bt-ov-link', onClick: () => actions.openSettings('bots') },
         h('span', null, t('Bots · {count}', { count: bots.length })),
         h('span', null, t('Group chats · {count}', { count: (roster.rooms ?? []).length })))),
@@ -112,7 +198,18 @@ function Team({ roster, actions }) {
         h('span', { className: 'bt-ov-more-count' }, `+${bots.length - shown.length}`),
         h('span', { className: 'bt-ov-bot-name' }, t('All Bots'))) : null,
       h('button', { type: 'button', className: 'bt-ov-bot bt-ov-new', onClick: () => actions.openSettings('bots', 'new') },
-        h(PlusIcon), h('span', { className: 'bt-ov-bot-name' }, t('New Bot')))))
+        h(PlusIcon), h('span', { className: 'bt-ov-bot-name' }, t('New Bot')))),
+    report !== null ? h('details', { className: 'bt-ov-report', open: true },
+      h('summary', { className: 'bt-ov-report-summary' },
+        h('span', null, t('Maintenance report')),
+        h('span', { className: 'bt-ov-report-count' }, t('{count} entries', { count: report.length }))),
+      h('div', { className: 'bt-ov-report-rows' },
+        report.length === 0 ? h('div', { className: 'bt-ov-report-row' },
+          h('span', { className: 'bt-ov-report-detail' }, t('No running Bot chats were found'))) : null,
+        rows.map(entry => h('div', { key: entry.id, className: 'bt-ov-report-row' },
+          h('span', { className: 'bt-ov-report-name' }, nameOf(entry)),
+          h('span', { className: 'bt-ov-report-status', 'data-tone': maintenanceTone(entry) }, maintenanceStatus(entry)),
+          h('span', { className: 'bt-ov-report-detail' }, maintenanceDetails(entry)))))) : null)
 }
 
 function Chip({ tone, children }) {

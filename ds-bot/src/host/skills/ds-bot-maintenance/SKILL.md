@@ -38,7 +38,8 @@ Load **only** the single reference file under `references/` matching the user's 
 | Task | Load reference | What it covers |
 |---|---|---|
 | Inspect paths, env vars, logs, or import boundaries | `references/deployment-paths.md` | OS default paths for all 4 modes, `DSH_HOME`, `DS_BOT_SHELL_DATA`, workspace, `<bot-home>` layout |
-| Diagnose live team, context, memory, IM, or schedules | `references/online-inspection.md` | `list_bots`, `bot_recall`, `diagnostics.jsonl`, `main.1.log`, steward/handoff `1m/5m/15m` backoff, `memory-tidy.js`, `cursor-cli`, `schedule_*` |
+| Diagnose live team, memory, IM, or schedules | `references/online-inspection.md` | `list_bots`, `bot_recall`, `diagnostics.jsonl`, `main.1.log`, steward/handoff `1m/5m/15m` backoff, `memory-tidy.js`, `cursor-cli`, `schedule_*` |
+| Run, interpret, or automate context compaction/rotation maintenance | `references/context-maintenance.md` | `sweep-idle-parts` scopes, dry-run, per-row statuses, room semantics, maintenance/steward model routing, local CLI fallback |
 | Upgrade, run `doctor`, troubleshoot, or restore backups | `references/upgrades-and-recovery.md` | `verifiedDsh`/`minBot`, 4 upgrade flows, `npx ds-bot doctor --fix`, `pnpm why`, known errors, official DSH docs (`llms.txt` / `dsh_docs`), `dsh-v*` checks, recovery |
 
 ## Standard Execution Protocol
