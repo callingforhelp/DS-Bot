@@ -1861,6 +1861,36 @@ export function install(rt) {
 
   const prunerOf = agent => ctx.get?.('agentPresets')?.serviceFor?.(agent, 'toolResultPruner') ?? ctx.get?.('toolResultPruner')
 
+  // Whether the Session currently has an open turn. The Session-format reader rejects a
+  // tool/result replacement recorded outside one ("tool/result is outside an open turn"),
+  // and that rejection makes the whole log unloadable with no way to heal it — so pruning
+  // may only write its replacement events while a turn is open. Fail closed on idle paths:
+  // when the agents registry cannot answer, treat the turn as closed and prune nothing.
+  // For `inTurn` callers, fall back to scanning session events only when `turnBoundaryOf`
+  // is absent (unit-test mocks without turn events still pass through).
+  const turnIsOpen = (session, { allowSyntheticInTurn = false } = {}) => {
+    if (session === undefined) return false
+    const agents = ctx.get?.('agents')
+    if (typeof agents?.turnBoundaryOf === 'function') {
+      let boundary
+      try {
+        boundary = agents.turnBoundaryOf(session)
+      } catch {
+        return false
+      }
+      return boundary?.openTurnStartSeq !== null && boundary?.openTurnStartSeq !== undefined
+    }
+    if (!allowSyntheticInTurn) return false
+    if (typeof session.eventAt === 'function' && Number.isInteger(session.seq) && session.seq > 0) {
+      for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+        const event = session.eventAt(seq)
+        if (event?.type === 'turn/start') return true
+        if (event?.type === 'turn/end') return false
+      }
+    }
+    return true
+  }
+
   // Sequence boundary of the active turn's start so mid-turn pruning protects every
   // tool output produced in this turn — including ones before a mid-turn steer or
   // runtime-context user/message. Falls back to the last waking user/message only
@@ -1909,12 +1939,13 @@ export function install(rt) {
 
   // Prunes only tool results older than `beforeSeq`, matching ToolResultPruner's
   // exact compaction/prune + tool/result surface replacement events.
-  function pruneOlderToolResults(session, pruner, beforeSeq) {
+  function pruneOlderToolResults(session, pruner, beforeSeq, signal) {
     const nodes = [...(session?.surface?.nodes ?? [])]
     const meter = ctx.get?.('tokenMeter')
     const pruned = []
     let charsRemoved = 0
     for (const seq of nodes) {
+      if (signal?.aborted || !turnIsOpen(session, { allowSyntheticInTurn: true })) break
       if (seq >= beforeSeq) continue
       const event = session.eventAt(seq)
       if (event?.type !== 'tool/result') continue
@@ -1962,12 +1993,19 @@ export function install(rt) {
   // Called only once a part crosses a pressure line so prefix cache stays intact below
   // the line. Mid-turn pruning protects the current turn's tool outputs first and only
   // falls back to pruning them when older results alone cannot drop below `target`.
-  async function pruneToolResults(agent, { inTurn = false, target } = {}) {
+  async function pruneToolResults(agent, { inTurn = false, target, signal } = {}) {
     if (localPart(agent.session)) return { pruned: 0 }
+    if (signal?.aborted) return { pruned: 0, deferred: true }
     if (!inTurn && !isAgentIdle(agent)) return { busy: true, pruned: 0 }
     const pruner = prunerOf(agent)
     if (typeof pruner?.pruneSession !== 'function') return { pruned: 0 }
-    const run = async () => {
+    const canWriteReplacement = activeSignal => !activeSignal?.aborted
+      && turnIsOpen(agent.session, { allowSyntheticInTurn: inTurn })
+    const run = async (activeSignal) => {
+      // A replacement recorded outside an open turn corrupts the whole log (see
+      // turnIsOpen): guard both closed-turn passes and mid-turn passes across awaits
+      // so a cancelled or closed turn can never emit post-turn/end replacements.
+      if (!canWriteReplacement(activeSignal)) return { pruned: 0, deferred: true }
       const before = tokensOf(agent.session)
       let count = 0
       let charsRemoved = 0
@@ -1978,7 +2016,7 @@ export function install(rt) {
           const olderDry = estimatePrunableSavings(agent.session, pruner, { beforeSeq: cutoff })
           const hasProtected = allDry !== undefined && olderDry !== undefined && allDry.count > olderDry.count
           if (hasProtected && olderDry.count > 0) {
-            const olderOutcome = pruneOlderToolResults(agent.session, pruner, cutoff)
+            const olderOutcome = pruneOlderToolResults(agent.session, pruner, cutoff, activeSignal)
             count += olderOutcome.pruned.length
             charsRemoved += olderOutcome.charsRemoved
             if (count > 0) {
@@ -1992,6 +2030,7 @@ export function install(rt) {
           }
         }
       }
+      if (!canWriteReplacement(activeSignal)) return { pruned: count, before, deferred: true }
       const outcome = pruner.pruneSession(agent.session)
       const extra = outcome?.pruned?.length ?? 0
       count += extra
@@ -2005,12 +2044,12 @@ export function install(rt) {
     let entered = false
     let maintenanceSignal
     try {
-      if (inTurn) return await run()
-      return await agent.runMaintenance(async (signal) => {
+      if (inTurn) return await run(signal)
+      return await agent.runMaintenance(async (maintSignal) => {
         entered = true
-        maintenanceSignal = signal
-        if (signal?.aborted) return { busy: true, pruned: 0 }
-        return run()
+        maintenanceSignal = maintSignal
+        if (maintSignal?.aborted) return { busy: true, pruned: 0 }
+        return run(maintSignal)
       })
     } catch (error) {
       if (!inTurn && (!entered || maintenanceSignal?.aborted || error?.code === 'busy' || error?.code === 'cancelled')) {
@@ -2057,7 +2096,7 @@ export function install(rt) {
           }
           const afterRetained = tokensOf(agent.session)
           if (!fellBack && result !== null && afterRetained !== undefined && afterRetained >= target) {
-            await pruneToolResults(agent, { inTurn: true })
+            await pruneToolResults(agent, { inTurn: true, signal })
             const afterTailPrune = tokensOf(agent.session)
             if (afterTailPrune === undefined || afterTailPrune >= target) {
               try {
@@ -3902,7 +3941,7 @@ export function install(rt) {
     // When an explicit binding checkTokens cap lowers check well below hard, condense
     // in place past the mid-turn soft line without tearing down the active turn.
     if (tokens < lines.hard) {
-      const pruned = await pruneToolResults(agent, { inTurn: true, target: midTurnSoft })
+      const pruned = await pruneToolResults(agent, { inTurn: true, target: midTurnSoft, signal: payload.signal })
       const afterPrune = pruned.pruned > 0 ? tokensOf(agent.session) : tokens
       if (afterPrune !== undefined && afterPrune < midTurnSoft) {
         if (afterPrune < lines.check) partBase.set(agent.id, afterPrune)
@@ -3919,7 +3958,7 @@ export function install(rt) {
       }
       return next()
     }
-    const pruned = await pruneToolResults(agent, { inTurn: true, target: lines.hard })
+    const pruned = await pruneToolResults(agent, { inTurn: true, target: lines.hard, signal: payload.signal })
     if (pruned.pruned > 0) {
       const afterPrune = tokensOf(agent.session)
       if (afterPrune !== undefined && afterPrune < lines.hard) {
@@ -4194,21 +4233,19 @@ export function install(rt) {
       // prefix cache intact so writeNote / writeCheckpoint run on the hot KV prefix.
       const pruner = prunerOf(agent)
       const dry = pruner === undefined ? { count: 0, saved: 0 } : estimatePrunableSavings(agent.session, pruner)
-      const shouldPruneFirst = pruner !== undefined && (dry === undefined || (dry.count > 0 && tokens - dry.saved < lines.check))
-      if (shouldPruneFirst) {
-        const pruned = await pruneToolResults(agent, { inTurn: false })
-        if (pruned.busy === true) return
-        if (pruned.pruned > 0) {
-          const afterPrune = tokensOf(agent.session)
-          if (afterPrune !== undefined && afterPrune < lines.check) {
-            midTurnCondensed.delete(agent.id)
-            partBase.set(agent.id, afterPrune)
-            return
-          }
-        }
-      } else if (!await tryMaintenanceIdle(agent)) {
+      // Defer only when the dry run positively says pruning alone would land below the line:
+      // an unknown saving is not that promise, and treating it as one would skip every idle
+      // maintenance pass for a part this check cannot measure.
+      const prunableOnly = pruner !== undefined && dry !== undefined && dry.count > 0 && tokens - dry.saved < lines.check
+      if (prunableOnly) {
+        // Pruning alone may land below the line, but its replacement records may only be
+        // written inside an open turn (see turnIsOpen): leave the history alone here and let
+        // a later turn's pre-step reclaim it once that turn grows past the mid-turn soft
+        // line. Still no LLM pass for a size pruning covers.
+        ctx.logger.info('ds-bot: deferring tool-result pruning for %s to its next turn (%d tokens at the check line %d)', agent.id, tokens, lines.check)
         return
       }
+      if (!await tryMaintenanceIdle(agent)) return
       if (!isAgentIdle(agent)) return
       midTurnCondensed.delete(agent.id)
       if (engineOf(agent) === undefined && !await canMakeRoom(agent)) {

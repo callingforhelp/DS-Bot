@@ -150,6 +150,35 @@ export class CodeModeExecutor {
     }
   }
 
+  canAppendToolEvent(agent, log) {
+    const session = agent?.session
+    if (session === undefined) return false
+    const hasEventLog = typeof session.eventAt === 'function' && Number.isInteger(session.seq)
+    if (!hasEventLog) return true
+    const agents = this.ctx.get?.('agents')
+    if (typeof agents?.turnBoundaryOf === 'function') {
+      try {
+        const boundary = agents.turnBoundaryOf(session)
+        if (boundary?.openTurnStartSeq === null || boundary?.openTurnStartSeq === undefined) return false
+      } catch {
+        return false
+      }
+    }
+    if (session.seq > 0) {
+      for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+        const ev = session.eventAt(seq)
+        if (ev?.type === 'step/end' || ev?.type === 'turn/end') return false
+        if (ev?.type === 'step/start') {
+          if (log?.turn !== undefined && ev.data?.turn !== log.turn) return false
+          if (log?.step !== undefined && ev.data?.step !== log.step) return false
+          return true
+        }
+        if (ev?.type === 'turn/start') return false
+      }
+    }
+    return true
+  }
+
   async execute(input) {
     if (input.maxParallelToolCalls !== undefined && (!Number.isInteger(input.maxParallelToolCalls) || input.maxParallelToolCalls < 1)) {
       throw new RangeError('maxParallelToolCalls must be a positive integer')
@@ -158,7 +187,7 @@ export class CodeModeExecutor {
     const collect = (batch, program, callSeq) => {
       for (const item of batch.results) {
         const result = program ? { ...item.result, content: capContent(item.result.content, this.config.maxResultChars) } : item.result
-        if (program && input.log) {
+        if (program && input.log && callSeq !== undefined && this.canAppendToolEvent(input.agent, input.log)) {
           input.agent.session.append('tool/result', {
             ...input.log,
             message: createToolResultMessage({ callId: item.callId, content: result.content, isError: result.isError }),
@@ -183,16 +212,18 @@ export class CodeModeExecutor {
       // also covers pre-dispatch denials.
       let callSeq
       try {
-        if (program && input.log) callSeq = input.agent.session.append('tool/call', {
-          ...input.log, callId: block.id, name: block.name, arguments: block.arguments,
-        }).seq
+        if (program && input.log && this.canAppendToolEvent(input.agent, input.log)) {
+          callSeq = input.agent.session.append('tool/call', {
+            ...input.log, callId: block.id, name: block.name, arguments: block.arguments,
+          }).seq
+        }
         const result = await (program ? this.program : this.native).execute({ ...input, calls: input.calls.slice(offset, end), toolSet, ...(program ? { log: undefined } : {}) })
         collect(result, program, callSeq)
       } catch (error) {
         const isBatchError = error instanceof ToolBatchExecutionError
         if (isBatchError) collect(error.partial, program, callSeq)
         const cause = isBatchError ? error.cause : error
-        if (!isBatchError && program && input.log && callSeq !== undefined && !combined.results.some(item => item.callId === block.id)) {
+        if (!isBatchError && program && input.log && callSeq !== undefined && !combined.results.some(item => item.callId === block.id) && this.canAppendToolEvent(input.agent, input.log)) {
           const message = cause instanceof Error ? cause.message : String(cause)
           input.agent.session.append('tool/result', {
             ...input.log,
