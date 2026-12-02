@@ -653,7 +653,7 @@ function decide(body) {
   }
   // The voice-refinement prompt: correct the transcript inside <transcript>…</transcript>.
   // The mock treats the raw transcript as already correct and returns it unchanged.
-  if (/^Correct this raw voice transcript for a coding assistant prompt\./.test(userText)) {
+  if (userText.startsWith('Correct this raw voice transcript for a coding assistant prompt.')) {
     const transcript = /<transcript>\n([\s\S]*?)\n<\/transcript>/.exec(userText)?.[1]
     if (transcript !== undefined && transcript.trim() !== '') return [text(transcript.trim())]
   }
