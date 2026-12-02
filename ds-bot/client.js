@@ -24055,6 +24055,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
       text,
       ...options.images?.length ? { images: options.images } : {},
       ...options.files?.length ? { files: options.files } : {},
+      ...typeof options.requestId === "string" && options.requestId.trim() !== "" ? { requestId: options.requestId.trim() } : {},
       ...options.voiceInterruption === true ? { voiceInterruption: true } : {},
       ...typeof options.voiceInterruptionText === "string" && options.voiceInterruptionText.trim() !== "" ? { voiceInterruptionText: options.voiceInterruptionText } : {}
     })),
@@ -68567,6 +68568,17 @@ function closingReplyText(chat, turn) {
   if (closing === null) return "";
   return (closing.blocks ?? []).filter((block) => block.kind === "text" && block.text.trim() !== "").map((block) => block.text).join("\n\n");
 }
+function turnForRequest(chat, requestId) {
+  if (typeof requestId !== "string" || requestId === "") return void 0;
+  for (const key of chat?.order ?? []) {
+    const node = chat?.nodes?.get?.(key);
+    const source = node?.data?.source;
+    if (source?.kind !== "user" || source.rpcId !== requestId) continue;
+    const location2 = node?.location;
+    if ((location2?.kind === "turn" || location2?.kind === "step") && Number.isInteger(location2.turn?.turn)) return location2.turn.turn;
+  }
+  return void 0;
+}
 function turnDetector({ loud = 0.12, quiet = 0.06, quietMs = 1200 } = {}) {
   let spokeAt = 0;
   let quietSince = 0;
@@ -72945,7 +72957,7 @@ async function prepareVoiceMessage({ actions, sessionId, text }) {
   }
   return { text: finalText, refineFailed };
 }
-async function sendVoiceMessage({ actions, sessionId, text, wave: wave2, voiceInterruption = false, voiceInterruptionText }) {
+async function sendVoiceMessage({ actions, sessionId, text, wave: wave2, requestId, voiceInterruption = false, voiceInterruptionText }) {
   const files = [];
   if (wave2?.byteLength > 0 && typeof actions.stageFile === "function") {
     try {
@@ -72960,6 +72972,7 @@ async function sendVoiceMessage({ actions, sessionId, text, wave: wave2, voiceIn
   }
   return actions.send(sessionId, text, {
     files,
+    ...typeof requestId === "string" && requestId.trim() !== "" ? { requestId: requestId.trim() } : {},
     ...voiceInterruption === true ? { voiceInterruption: true } : {},
     ...voiceInterruption === true && typeof voiceInterruptionText === "string" && voiceInterruptionText.trim() !== "" ? { voiceInterruptionText } : {}
   });
@@ -72983,6 +72996,32 @@ function watchReply(read, watch2, consume) {
     off();
   };
 }
+function watchVoiceReply(readTurn, readReply, watch2, consume) {
+  let off = () => {
+  };
+  let consumed = false;
+  let turn;
+  const attempt = () => {
+    if (consumed) return;
+    if (turn === void 0) {
+      const found = readTurn();
+      if (found === void 0) return;
+      turn = found;
+    }
+    const text = readReply(turn);
+    if (text === void 0) return;
+    consumed = true;
+    off();
+    consume(text);
+  };
+  off = watch2(attempt);
+  attempt();
+  return () => {
+    consumed = true;
+    off();
+  };
+}
+var voiceRequestId = () => globalThis.crypto?.randomUUID?.() ?? `voice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 function useMicLevel(enabled, targetRef) {
   (0, import_react94.useEffect)(() => {
     if (!enabled || !navigator.mediaDevices?.getUserMedia) return void 0;
@@ -73038,17 +73077,11 @@ function useMicLevel(enabled, targetRef) {
     };
   }, [enabled]);
 }
-function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay = false, onOwnConversation = true, paneRight, roster, actions, useSessions, useSessionStatus }) {
+function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay = false, onOwnConversation = true, paneRight, roster, actions }) {
   const bot = roster.byId[sessionId];
   const room2 = roster.roomsById[sessionId];
   const name = bot?.name ?? room2?.name ?? t("Bot");
   const runtime = runtimeOf(roster, sessionId);
-  const running = useSessionStatus((map) => map.get(sessionId)?.running === true);
-  const lastReply = useSessions((list) => {
-    const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline;
-    const entry = Array.isArray(outline2) ? outline2[outline2.length - 1] : void 0;
-    return entry ? `${outline2.length}|${entry.turn}` : "0|";
-  });
   const [speech] = (0, import_react94.useState)(() => actions.speech());
   const hasVoiceStatus = typeof actions.voiceStatus === "function";
   const [engine, setEngine] = (0, import_react94.useState)(() => hasVoiceStatus ? "probing" : "legacy");
@@ -73069,8 +73102,7 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
   const toggleFocusRef = (0, import_react94.useRef)(null);
   const restoreToggleFocus = (0, import_react94.useRef)(false);
   const waiting = (0, import_react94.useRef)(null);
-  const reply = (0, import_react94.useRef)(lastReply);
-  reply.current = lastReply;
+  const [replyWait, setReplyWait] = (0, import_react94.useState)(null);
   const liveRef = (0, import_react94.useRef)(null);
   const pendingDelegation = (0, import_react94.useRef)(null);
   const prevLocation = (0, import_react94.useRef)(runtime.location);
@@ -73248,15 +73280,19 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
     setHeard(raw);
     setQueuedDelivery(false);
     setPhase("thinking");
-    waiting.current = reply.current.split("|")[0];
+    const requestId = voiceRequestId();
+    waiting.current = { requestId };
+    setReplyWait(waiting.current);
     void (async () => {
       const prepared = await prepareVoiceMessage({ actions, sessionId, text: raw });
       if (prepared.text !== raw) setHeard(prepared.text);
-      const sent = await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave: wave2, voiceInterruption: true, voiceInterruptionText: interruptionText });
+      const sent = await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave: wave2, requestId, voiceInterruption: true, voiceInterruptionText: interruptionText });
       const delivery = typeof sent === "object" && sent !== null ? sent.delivery : void 0;
       if (delivery === "steered") setNote(t("Interrupting…"));
       else if (delivery === "queued") setQueuedDelivery(true);
     })().catch(() => {
+      waiting.current = null;
+      setReplyWait(null);
       setQueuedDelivery(false);
       setPhase("listening");
     });
@@ -73486,12 +73522,13 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
     };
   }, [engine, speech, catalog, listen, cycle]);
   (0, import_react94.useEffect)(() => {
-    if (engine !== "live" && phase !== "thinking" || running || waiting.current === null) return void 0;
-    const count = lastReply.slice(0, lastReply.indexOf("|"));
-    const turn2 = Number(lastReply.slice(lastReply.indexOf("|") + 1));
-    if (count === waiting.current) return void 0;
-    const speak = (text) => {
+    if (engine !== "live" && phase !== "thinking" || replyWait?.requestId === void 0) return void 0;
+    const clearWaiting = () => {
       waiting.current = null;
+      setReplyWait(null);
+    };
+    const speak = (text) => {
+      clearWaiting();
       if (engine === "live" && liveRef.current) {
         const delegationId = pendingDelegation.current;
         pendingDelegation.current = null;
@@ -73533,13 +73570,14 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
     };
-    return watchReply(
-      () => actions.closingReply(sessionId, turn2),
+    return watchVoiceReply(
+      () => actions.turnForRequest?.(sessionId, replyWait.requestId),
+      (turn2) => actions.closingReply(sessionId, turn2),
       (listener) => actions.watchTurns(sessionId, listener),
       (text) => {
         setQueuedDelivery(false);
         if (text === null) {
-          waiting.current = null;
+          clearWaiting();
           pendingDelegation.current = null;
           setPhase("listening");
           return;
@@ -73547,7 +73585,7 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
         speak(text);
       }
     );
-  }, [phase, running, lastReply, engine]);
+  }, [phase, replyWait, engine, sessionId]);
   (0, import_react94.useEffect)(() => () => {
     turn.current += 1;
     transcribeCtl.current?.abort();
@@ -79841,6 +79879,15 @@ function apply(ctx) {
       return closingReplyText(ctx.uiConversation.binding(binding).target("chat").getSnapshot(), turn);
     } catch {
       return null;
+    }
+  };
+  actions.turnForRequest = (sessionId, requestId) => {
+    try {
+      const binding = ctx.sessions.binding(sessionId);
+      if (binding === void 0) return void 0;
+      return turnForRequest(ctx.uiConversation.binding(binding).target("chat").getSnapshot(), requestId);
+    } catch {
+      return void 0;
     }
   };
   actions.seatAccount = (on) => ui.set((state) => state.accountSeated === on ? state : { ...state, accountSeated: on });

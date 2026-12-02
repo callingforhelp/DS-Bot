@@ -163,6 +163,20 @@ export function closingReplyText(chat, turn) {
   return (closing.blocks ?? []).filter(block => block.kind === 'text' && block.text.trim() !== '').map(block => block.text).join('\n\n')
 }
 
+// The durable prompt rpc identity of one admitted user input, read from the
+// chat view's materialized nodes. undefined until that input enters a turn.
+export function turnForRequest(chat, requestId) {
+  if (typeof requestId !== 'string' || requestId === '') return undefined
+  for (const key of chat?.order ?? []) {
+    const node = chat?.nodes?.get?.(key)
+    const source = node?.data?.source
+    if (source?.kind !== 'user' || source.rpcId !== requestId) continue
+    const location = node?.location
+    if ((location?.kind === 'turn' || location?.kind === 'step') && Number.isInteger(location.turn?.turn)) return location.turn.turn
+  }
+  return undefined
+}
+
 // Voice activity on the loudness of each animation frame: speech starts above
 // `loud`, and the turn ends after `quietMs` below `quiet`.
 export function turnDetector({ loud = 0.12, quiet = 0.06, quietMs = 1200 } = {}) {

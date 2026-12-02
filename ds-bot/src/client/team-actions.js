@@ -347,6 +347,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       text,
       ...(options.images?.length ? { images: options.images } : {}),
       ...(options.files?.length ? { files: options.files } : {}),
+      ...(typeof options.requestId === 'string' && options.requestId.trim() !== '' ? { requestId: options.requestId.trim() } : {}),
       ...(options.voiceInterruption === true ? { voiceInterruption: true } : {}),
       ...(typeof options.voiceInterruptionText === 'string' && options.voiceInterruptionText.trim() !== '' ? { voiceInterruptionText: options.voiceInterruptionText } : {}),
     })),

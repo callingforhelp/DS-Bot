@@ -22,7 +22,7 @@ const loadRealReactDom = () => {
 // voice.js imports react; the client tests bundle it and stub react, as the
 // other client tests do.
 const bundle = await build({
-  stdin: { contents: "export { watchReply, transcribeUtterance, prepareVoiceMessage, sendVoiceMessage, VoiceMode } from './src/client/voice.js'; export { Overlays } from './src/client/overlays.js'", resolveDir: PLUGIN },
+  stdin: { contents: "export { watchReply, watchVoiceReply, transcribeUtterance, prepareVoiceMessage, sendVoiceMessage, VoiceMode } from './src/client/voice.js'; export { Overlays } from './src/client/overlays.js'", resolveDir: PLUGIN },
   bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -44,7 +44,7 @@ runInNewContext(bundle.outputFiles[0].text, {
   AbortController, AbortSignal, btoa, atob, performance, setTimeout, clearTimeout, setInterval, clearInterval,
   require: name => platform[name] ?? {},
 })
-const { watchReply, transcribeUtterance, prepareVoiceMessage, sendVoiceMessage } = module.exports
+const { watchReply, watchVoiceReply, transcribeUtterance, prepareVoiceMessage, sendVoiceMessage } = module.exports
 
 function makeVoiceHarness({ live = false } = {}) {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
@@ -368,6 +368,40 @@ test('watchReply waits for the reply, speaks it once, then stops', () => {
   assert.deepEqual(consumed, ['first'])
   assert.equal(calls.length, 1)
   off()
+})
+
+test('watchVoiceReply waits for the exact turn before waiting for its closing reply', () => {
+  const consumed = []
+  const listeners = new Set()
+  let turn
+  let reply
+  const replyReads = []
+  const off = watchVoiceReply(
+    () => turn,
+    (value) => { replyReads.push(value); return reply },
+    (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+    text => consumed.push(text),
+  )
+  assert.deepEqual(consumed, [])
+  turn = 4
+  for (const listener of listeners) listener()
+  assert.deepEqual(replyReads, [4])
+  assert.deepEqual(consumed, [])
+  reply = 'the queued reply'
+  for (const listener of listeners) listener()
+  assert.deepEqual(consumed, ['the queued reply'])
+  assert.equal(listeners.size, 0)
+  reply = 'a later reply'
+  assert.deepEqual(consumed, ['the queued reply'])
+  off()
+})
+
+test('watchVoiceReply consumes an already materialized exact reply once', () => {
+  const consumed = []
+  const off = watchVoiceReply(() => 2, () => 'the steered reply', listener => { listener(); return () => {} }, text => consumed.push(text))
+  assert.deepEqual(consumed, ['the steered reply'])
+  off()
+  assert.deepEqual(consumed, ['the steered reply'])
 })
 
 test('VoiceMode defaults to compact bottom bar, coordinates body dataset, and honors panelShown', () => {

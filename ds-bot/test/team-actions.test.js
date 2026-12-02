@@ -136,8 +136,8 @@ test('the details status line asks the host for one Bot\'s current part', async 
 
 test('send carries the voice interruption classification opt-in to the host', async () => {
   const { actions, sent, pulls } = bench()
-  await actions.send('s1', 'use the other file', { files: ['file-1'], voiceInterruption: true, voiceInterruptionText: 'wait, use the other file' })
-  assert.deepEqual(sent, [['send', { sessionId: 's1', text: 'use the other file', files: ['file-1'], voiceInterruption: true, voiceInterruptionText: 'wait, use the other file' }]])
+  await actions.send('s1', 'use the other file', { files: ['file-1'], requestId: 'voice-request-1', voiceInterruption: true, voiceInterruptionText: 'wait, use the other file' })
+  assert.deepEqual(sent, [['send', { sessionId: 's1', text: 'use the other file', files: ['file-1'], requestId: 'voice-request-1', voiceInterruption: true, voiceInterruptionText: 'wait, use the other file' }]])
   assert.equal(pulls(), 1)
 })
 

@@ -391,6 +391,13 @@ validation is claimed, streaming ASR and true audio barge-in are still separate 
 and modality stickiness outside explicit Voice Chat is still unimplemented. The browser
 fixture deliberately validates queue/steer semantics without those realtime-service
 variables. Spokenness-aware reply style and speaking every reply of the shared
-conversation also remain open: today the pane consumes one reply per utterance, so a reply
-to a queued utterance behind a running turn can go unspoken — an interim limitation of the
-turn-scoped watcher, not of the message path.
+conversation also remain open.
+
+Reply consumption no longer depends on turn-position guessing. The voice pane generates a
+prompt rpc identity for each utterance, the existing send lane carries it onto the durable
+user message, and the pane waits for that exact identity to enter a turn before reading
+that turn's closing reply. A steered utterance therefore resolves to the turn it joined,
+while a queued utterance waits for the later turn that actually claimed it; it cannot
+consume the reply to the running turn it was behind. The Chromium regression drives the
+real client send path and proves that the running turn's reply is ignored, then the
+queued utterance's own later reply is spoken.

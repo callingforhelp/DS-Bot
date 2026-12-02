@@ -20,7 +20,7 @@ import { ComposerRuntimeChip, CloudHandoffDock, RUNTIME_CSS } from './runtime-pi
 import { CHATS_SOURCE, atSources } from './at-menu.js'
 import { BtwDock, BtwTurnTail } from './btw.js'
 import { SIDE_CSS, sideSource } from './side-chat.js'
-import { VOICE_BUNDLE, closingReplyText, requestPreparation } from './speech.js'
+import { VOICE_BUNDLE, closingReplyText, requestPreparation, turnForRequest as turnForRequestInChat } from './speech.js'
 import { sameVersion } from './dsh-offer.js'
 import { QuestionCard, QuestionDock } from './questions.js'
 import { AnsweredReply, WidgetDock, WIDGET_CSS } from './widget-cell.js'
@@ -1084,6 +1084,15 @@ export function apply(ctx) {
       return closingReplyText(ctx.uiConversation.binding(binding).target('chat').getSnapshot(), turn)
     } catch {
       return null
+    }
+  }
+  actions.turnForRequest = (sessionId, requestId) => {
+    try {
+      const binding = ctx.sessions.binding(sessionId)
+      if (binding === undefined) return undefined
+      return turnForRequestInChat(ctx.uiConversation.binding(binding).target('chat').getSnapshot(), requestId)
+    } catch {
+      return undefined
     }
   }
   actions.seatAccount = on => ui.set(state => (state.accountSeated === on ? state : { ...state, accountSeated: on }))
