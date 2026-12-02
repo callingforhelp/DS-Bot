@@ -73,8 +73,10 @@ const voiceBundle = () => (bundlePromise ??= build({
         ui,
         live: {}, cards: {}, heldCards: {}, turnClock: {}, panelFolded: () => false,
       })
-      window.publishVoiceTurns = () => {
-        for (const listener of window.voiceTurnListeners ?? []) listener()
+      const voiceTurnListeners = new Map()
+      window.watchesVoiceTurns = sessionId => (voiceTurnListeners.get(sessionId)?.size ?? 0) > 0
+      window.publishVoiceTurns = sessionId => {
+        for (const listener of voiceTurnListeners.get(sessionId) ?? []) listener()
       }
       const actions = {
         ...base,
@@ -101,12 +103,13 @@ const voiceBundle = () => (bundlePromise ??= build({
         speech: () => null,
         voiceSetup: () => null,
         closeVoice: () => { window.voiceClosed = true },
-        closingReply: (sessionId, turn) => window.voiceReplies?.[turn],
-        turnForRequest: (sessionId, requestId) => window.voiceReplyTurns?.[requestId],
+        closingReply: (sessionId, turn) => window.voiceReplies?.[sessionId]?.[turn],
+        turnForRequest: (sessionId, requestId) => window.voiceReplyTurns?.[sessionId]?.[requestId],
         watchTurns: (sessionId, listener) => {
-          window.voiceTurnListeners ??= new Set()
-          window.voiceTurnListeners.add(listener)
-          return () => window.voiceTurnListeners.delete(listener)
+          const listeners = voiceTurnListeners.get(sessionId) ?? new Set()
+          voiceTurnListeners.set(sessionId, listeners)
+          listeners.add(listener)
+          return () => listeners.delete(listener)
         },
       }
       window.renderVoice = (sessionId) => {
@@ -310,7 +313,7 @@ async function voiceFixture(t, { live = false } = {}) {
   await page.goto(`http://127.0.0.1:${host.server.address().port}/`)
   await page.waitForFunction(() => typeof window.renderVoice === 'function')
   if (live) await installFakeLive(page)
-  await page.evaluate(id => window.renderVoice(id), chief)
+  await page.evaluate(id => window.renderVoice(id), sessionId)
   if (live) await page.waitForFunction(() => window.fakeLive?.pc?.dataChannel != null, null, { timeout: 5_000 })
   else await page.waitForFunction(() => window.fakeRecognition.started != null, null, { timeout: 5_000 })
   return { ...host, agent, chief, page, sessionId }
@@ -352,10 +355,8 @@ test('a spoken deferral stays queued through the real client/host path and the U
   assert.equal(await note.isVisible(), true)
 })
 
-test('a queued voice utterance waits for its own reply instead of speaking the running turn', async (t) => {
-  const fixture = await voiceFixture(t)
-  if (!fixture) return
-  await fixture.page.evaluate(() => {
+async function recordSpokenReplies(page) {
+  await page.evaluate(() => {
     window.spokenReplies = []
     window.SpeechSynthesisUtterance = class {
       constructor(text) { this.text = text }
@@ -371,25 +372,57 @@ test('a queued voice utterance waits for its own reply instead of speaking the r
       },
     })
   })
+}
+
+test('a queued voice utterance waits for its own reply instead of speaking the running turn', async (t) => {
+  const fixture = await voiceFixture(t)
+  if (!fixture) return
+  await recordSpokenReplies(fixture.page)
   await fixture.page.evaluate(() => window.fakeRecognition.say("when you're done, use the other file"))
   const prompt = await waitForPrompt(fixture.sent)
   assert.equal(prompt.mode, 'queue')
   assert.equal(typeof prompt.requestId, 'string')
 
-  await fixture.page.evaluate(() => {
-    window.voiceReplies = { 2: 'reply to the running turn' }
-    window.publishVoiceTurns()
-  })
+  await fixture.page.evaluate((sessionId) => {
+    window.voiceReplies = { [sessionId]: { 2: 'reply to the running turn' } }
+    window.publishVoiceTurns(sessionId)
+  }, fixture.sessionId)
   await fixture.page.waitForTimeout(150)
   assert.deepEqual(await fixture.page.evaluate(() => window.spokenReplies), [])
 
-  await fixture.page.evaluate((requestId) => {
-    window.voiceReplyTurns = { [requestId]: 4 }
-    window.voiceReplies = { 2: 'reply to the running turn', 4: 'reply to the queued utterance' }
-    window.publishVoiceTurns()
-  }, prompt.requestId)
+  await fixture.page.evaluate(({ sessionId, requestId }) => {
+    window.voiceReplyTurns = { [sessionId]: { [requestId]: 4 } }
+    window.voiceReplies[sessionId][4] = 'reply to the queued utterance'
+    window.publishVoiceTurns(sessionId)
+  }, prompt)
   await fixture.page.waitForFunction(() => window.spokenReplies?.includes('reply to the queued utterance'), null, { timeout: 2_000 })
   assert.deepEqual(await fixture.page.evaluate(() => window.spokenReplies), ['reply to the queued utterance'])
+})
+
+test('voice speaks the reply from the session that receives a foreground handoff', async (t) => {
+  const fixture = await voiceFixture(t)
+  if (!fixture) return
+  const newSessionId = 's-foreground'
+  fixture.rt.mustIsolateHiddenWork = () => true
+  fixture.rt.handoffForeground = async () => newSessionId
+  await recordSpokenReplies(fixture.page)
+  await fixture.page.evaluate(() => window.fakeRecognition.say('use the foreground chat'))
+  const prompt = await waitForPrompt(fixture.sent)
+  assert.equal(prompt.sessionId, newSessionId)
+  assert.equal(typeof prompt.requestId, 'string')
+  await fixture.page.waitForFunction(id => window.watchesVoiceTurns(id), newSessionId, { timeout: 2_000 })
+
+  await fixture.page.evaluate(({ oldSessionId, newSessionId, requestId }) => {
+    window.voiceReplyTurns = { [newSessionId]: { [requestId]: 2 } }
+    window.voiceReplies = {
+      [oldSessionId]: { 2: 'reply from the previous session' },
+      [newSessionId]: { 2: 'reply from the new foreground session' },
+    }
+    window.publishVoiceTurns(oldSessionId)
+    window.publishVoiceTurns(newSessionId)
+  }, { oldSessionId: fixture.sessionId, newSessionId, requestId: prompt.requestId })
+  await fixture.page.waitForFunction(() => window.spokenReplies?.length > 0, null, { timeout: 2_000 })
+  assert.deepEqual(await fixture.page.evaluate(() => window.spokenReplies), ['reply from the new foreground session'])
 })
 
 test('a GPT-Live delegation uses the complete raw transcript for steering while sending the clean query', async (t) => {

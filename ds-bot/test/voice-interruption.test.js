@@ -24,6 +24,13 @@ test('high-confidence spoken interruption phrases steer only while the Bot is ru
   }
 })
 
+test('standalone interruption commands accept transcript punctuation', () => {
+  for (const text of ['Wait.', 'Stop!', 'Stop that.', 'Interrupt!', 'Scratch that…']) {
+    assert.equal(decision(text), 'steer', text)
+    assert.equal(decision(text, false), 'queue', text)
+  }
+})
+
 test('ordinary tasks and dangerous keyword lookalikes queue', () => {
   for (const text of [
     'stop the server and restart it',

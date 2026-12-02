@@ -130,7 +130,8 @@ export function watchVoiceReply(readTurn, readReply, watch, consume) {
     consume(text)
   }
   off = watch(attempt)
-  attempt()
+  if (consumed) off()
+  else attempt()
   return () => { consumed = true; off() }
 }
 
@@ -412,19 +413,23 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
     setQueuedDelivery(false)
     setPhase('thinking')
     const requestId = voiceRequestId()
-    waiting.current = { requestId }
-    setReplyWait(waiting.current)
+    const pending = { requestId }
+    waiting.current = pending
+    setReplyWait(null)
     void (async () => {
       const prepared = await prepareVoiceMessage({ actions, sessionId, text: raw })
-      if (prepared.text !== raw) setHeard(prepared.text)
+      if (waiting.current === pending && prepared.text !== raw) setHeard(prepared.text)
       const sent = await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave, requestId, voiceInterruption: true, voiceInterruptionText: interruptionText })
+      if (waiting.current !== pending) return
       // The host decides queue vs steer with the authoritative agent state. A
       // queued utterance can wait indefinitely, so that state must outlive the
       // transient note timeout instead of decaying back to a misleading "Thinking".
-      const delivery = typeof sent === 'object' && sent !== null ? sent.delivery : undefined
-      if (delivery === 'steered') setNote(t('Interrupting…'))
-      else if (delivery === 'queued') setQueuedDelivery(true)
+      if (sent?.delivery === 'steered') setNote(t('Interrupting…'))
+      else if (sent?.delivery === 'queued') setQueuedDelivery(true)
+      waiting.current = { requestId, sessionId: sent?.sessionId ?? sessionId }
+      setReplyWait(waiting.current)
     })().catch(() => {
+      if (waiting.current !== pending) return
       waiting.current = null
       setReplyWait(null)
       setQueuedDelivery(false)
@@ -696,11 +701,13 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
     // The exact prompt rpc first identifies the turn (the same turn for a
     // steer, or the later claimed turn for a queue). The full closing text can
     // still trail the turn boundary, so the chat view's own changes drive both reads.
+    const replySession = replyWait.sessionId
     return watchVoiceReply(
-      () => actions.turnForRequest?.(sessionId, replyWait.requestId),
-      turn => actions.closingReply(sessionId, turn),
-      listener => actions.watchTurns(sessionId, listener),
+      () => actions.turnForRequest?.(replySession, replyWait.requestId),
+      turn => actions.closingReply(replySession, turn),
+      listener => (actions.watchVoiceTurns ?? actions.watchTurns)(replySession, listener),
       (text) => {
+        if (waiting.current !== replyWait) return
         setQueuedDelivery(false)
         if (text === null) {
           clearWaiting()
@@ -710,11 +717,11 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
         }
         speak(text)
       })
-  }, [phase, replyWait, engine, sessionId])
+  }, [phase, replyWait, engine])
   // Unmount (close, or the pane's key moving to another Session) invalidates
   // every pending completion before it settles: the late transcript drops and
   // the say's then is stale before its state writes would land.
-  useEffect(() => () => { turn.current += 1; transcribeCtl.current?.abort(); stopSpeech() }, [])
+  useEffect(() => () => { waiting.current = null; turn.current += 1; transcribeCtl.current?.abort(); stopSpeech() }, [])
   useMicLevel(engine === 'legacy' && !speech && phase === 'listening' && dictation.listening, orbRef)
   const markState = phase === 'thinking' || phase === 'transcribing' || phase === 'connecting' ? 'thinking' : phase === 'speaking' ? 'sending' : 'idle'
   const blocked = phase === 'unsupported' || phase === 'setup' || phase === 'starting' || phase === 'preparing' || phase === 'connecting'

@@ -39,8 +39,7 @@ payload. Everything rebuilt in the room-compaction chapter — ledger, rotation
 sizing, notes, search — operates on text. If transcription is canonical,
 voice messages survive compaction, appear in room notes, stay searchable, and
 count correctly in token accounting WITH ZERO CHANGES to that machinery.
-Audio lives in blob storage (attachments/, blob_storage/ already exist in the
-data home), never enters token accounting, playback only.
+Audio lives in the existing blob storage for playback, outside token accounting.
 
 ## Behavior levels, in build order
 

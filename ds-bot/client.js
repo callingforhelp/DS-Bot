@@ -73015,7 +73015,8 @@ function watchVoiceReply(readTurn, readReply, watch2, consume) {
     consume(text);
   };
   off = watch2(attempt);
-  attempt();
+  if (consumed) off();
+  else attempt();
   return () => {
     consumed = true;
     off();
@@ -73281,16 +73282,20 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
     setQueuedDelivery(false);
     setPhase("thinking");
     const requestId = voiceRequestId();
-    waiting.current = { requestId };
-    setReplyWait(waiting.current);
+    const pending = { requestId };
+    waiting.current = pending;
+    setReplyWait(null);
     void (async () => {
       const prepared = await prepareVoiceMessage({ actions, sessionId, text: raw });
-      if (prepared.text !== raw) setHeard(prepared.text);
+      if (waiting.current === pending && prepared.text !== raw) setHeard(prepared.text);
       const sent = await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave: wave2, requestId, voiceInterruption: true, voiceInterruptionText: interruptionText });
-      const delivery = typeof sent === "object" && sent !== null ? sent.delivery : void 0;
-      if (delivery === "steered") setNote(t("Interrupting…"));
-      else if (delivery === "queued") setQueuedDelivery(true);
+      if (waiting.current !== pending) return;
+      if (sent?.delivery === "steered") setNote(t("Interrupting…"));
+      else if (sent?.delivery === "queued") setQueuedDelivery(true);
+      waiting.current = { requestId, sessionId: sent?.sessionId ?? sessionId };
+      setReplyWait(waiting.current);
     })().catch(() => {
+      if (waiting.current !== pending) return;
       waiting.current = null;
       setReplyWait(null);
       setQueuedDelivery(false);
@@ -73570,11 +73575,13 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
     };
+    const replySession = replyWait.sessionId;
     return watchVoiceReply(
-      () => actions.turnForRequest?.(sessionId, replyWait.requestId),
-      (turn2) => actions.closingReply(sessionId, turn2),
-      (listener) => actions.watchTurns(sessionId, listener),
+      () => actions.turnForRequest?.(replySession, replyWait.requestId),
+      (turn2) => actions.closingReply(replySession, turn2),
+      (listener) => (actions.watchVoiceTurns ?? actions.watchTurns)(replySession, listener),
       (text) => {
+        if (waiting.current !== replyWait) return;
         setQueuedDelivery(false);
         if (text === null) {
           clearWaiting();
@@ -73585,8 +73592,9 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
         speak(text);
       }
     );
-  }, [phase, replyWait, engine, sessionId]);
+  }, [phase, replyWait, engine]);
   (0, import_react94.useEffect)(() => () => {
+    waiting.current = null;
     turn.current += 1;
     transcribeCtl.current?.abort();
     stopSpeech();
@@ -80189,6 +80197,35 @@ function apply(ctx) {
       return () => {
       };
     }
+  };
+  actions.watchVoiceTurns = (sessionId, listener) => {
+    const list = ctx.sessions.list;
+    let retained;
+    let connecting = false;
+    let offTurns = () => {
+    };
+    const connect = () => {
+      if (connecting || retained !== void 0 || list.getSnapshot().byId?.[sessionId] === void 0) return;
+      connecting = true;
+      try {
+        retained = ctx.sessions.retain(sessionId, { source: "ds-bot-voice" });
+      } catch (error) {
+        quietly("retain voice reply session")(error);
+        return;
+      } finally {
+        connecting = false;
+      }
+      offTurns = actions.watchTurns(sessionId, listener);
+      void retained.ready.then(listener, quietly("open voice reply session"));
+    };
+    const offList = list.subscribe(connect);
+    connect();
+    if (retained === void 0) void Promise.resolve(ctx.sessions.refresh?.()).catch(quietly("refresh sessions"));
+    return () => {
+      offList();
+      offTurns();
+      retained?.release();
+    };
   };
   actions.steerQueued = async (sessionId) => {
     const session = ctx.sessions.binding(sessionId)?.session;

@@ -714,18 +714,34 @@ test('send reports delivery: steered into the running turn, queued behind it, st
   ctx.get = name => (name === 'agents' ? { get: id => (id === sessionId ? agent : undefined) } : prevGet(name))
 
   const steered = await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })
-  assert.deepEqual(steered.value, { sent: true, delivery: 'steered' })
+  assert.deepEqual(steered.value, { sent: true, sessionId, delivery: 'steered' })
 
   const queued = await call('send', { sessionId: chief, text: 'Summarize it when you are done', voiceInterruption: true })
-  assert.deepEqual(queued.value, { sent: true, delivery: 'queued' })
+  assert.deepEqual(queued.value, { sent: true, sessionId, delivery: 'queued' })
 
   const typed = await call('send', { sessionId: chief, text: 'a typed message' })
   assert.equal(typed.value, true, 'typed sends keep the long-standing boolean response')
 
   agent.status = 'idle'
   const started = await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })
-  assert.deepEqual(started.value, { sent: true, delivery: 'started' })
+  assert.deepEqual(started.value, { sent: true, sessionId, delivery: 'started' })
   await stop()
+})
+
+test('voice sends return the session that admitted the prompt after foreground handoff', async () => {
+  const { rt, call, sent, stop } = start()
+  try {
+    const { chief } = await team(call)
+    rt.mustIsolateHiddenWork = () => true
+    rt.handoffForeground = async () => 's-rolled-over'
+    const requestId = 'voice-handoff'
+    const result = await call('send', { sessionId: chief, text: 'Read my note', requestId, voiceInterruption: true })
+    const prompt = sent.find(entry => entry.prompt?.requestId === requestId)?.prompt
+    assert.equal(prompt?.sessionId, 's-rolled-over')
+    assert.deepEqual(result.value, { sent: true, sessionId: prompt.sessionId, delivery: 'started' })
+  } finally {
+    await stop()
+  }
 })
 
 test('voice interruption shadow mode classifies and logs but never steers; off mode skips classification', async () => {

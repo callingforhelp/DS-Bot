@@ -1131,9 +1131,12 @@ export function install(rt) {
               ],
               ...(files.length > 0 ? { files } : {}),
             })
-            // Keep the long-standing boolean response for typed/API sends; only
-            // voice-interruption callers need the richer delivery feedback.
-            return ok(sent?.delivery === undefined || body.voiceInterruption !== true ? true : { sent: true, delivery: sent.delivery })
+            // Voice Chat follows the prompt to the session that admitted it, even after a handoff.
+            return ok(body.voiceInterruption !== true ? true : {
+              sent: true,
+              sessionId: sent.sessionId,
+              ...(sent.delivery === undefined ? {} : { delivery: sent.delivery }),
+            })
           } catch (error) {
             const now = Date.now()
             for (const [id, entry] of claimedImages) {

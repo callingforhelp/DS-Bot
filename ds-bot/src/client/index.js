@@ -1368,6 +1368,31 @@ export function apply(ctx) {
       return () => {}
     }
   }
+  actions.watchVoiceTurns = (sessionId, listener) => {
+    const list = ctx.sessions.list
+    let retained
+    let connecting = false
+    let offTurns = () => {}
+    const connect = () => {
+      if (connecting || retained !== undefined || list.getSnapshot().byId?.[sessionId] === undefined) return
+      connecting = true
+      try {
+        retained = ctx.sessions.retain(sessionId, { source: 'ds-bot-voice' })
+      } catch (error) {
+        quietly('retain voice reply session')(error)
+        return
+      } finally {
+        connecting = false
+      }
+      offTurns = actions.watchTurns(sessionId, listener)
+      void retained.ready.then(listener, quietly('open voice reply session'))
+    }
+    // A foreground handoff can create a session before it reaches the client list.
+    const offList = list.subscribe(connect)
+    connect()
+    if (retained === undefined) void Promise.resolve(ctx.sessions.refresh?.()).catch(quietly('refresh sessions'))
+    return () => { offList(); offTurns(); retained?.release() }
+  }
   // Enter on an empty composer while the Bot works sends the user's queued
   // messages into the running turn (the "+" owns the key; #839).
   actions.steerQueued = async (sessionId) => {

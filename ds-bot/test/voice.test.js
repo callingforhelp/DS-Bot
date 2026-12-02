@@ -398,8 +398,14 @@ test('watchVoiceReply waits for the exact turn before waiting for its closing re
 
 test('watchVoiceReply consumes an already materialized exact reply once', () => {
   const consumed = []
-  const off = watchVoiceReply(() => 2, () => 'the steered reply', listener => { listener(); return () => {} }, text => consumed.push(text))
+  const listeners = new Set()
+  const off = watchVoiceReply(() => 2, () => 'the steered reply', listener => {
+    listeners.add(listener)
+    listener()
+    return () => listeners.delete(listener)
+  }, text => consumed.push(text))
   assert.deepEqual(consumed, ['the steered reply'])
+  assert.equal(listeners.size, 0)
   off()
   assert.deepEqual(consumed, ['the steered reply'])
 })
