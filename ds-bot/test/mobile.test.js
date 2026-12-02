@@ -925,6 +925,18 @@ test('file-download sends a file attachment and refuses an unknown session or at
   assert.deepEqual([unowned.ok, unowned.error.code], [false, 'bot/not-found'])
 })
 
+test('file-download types wav audio for in-browser playback', async (t) => {
+  const { call, ctx, history, stop } = start()
+  t.after(stop)
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const ref = await ctx.get('attachments').saveFile({ data: Buffer.from('RIFF....WAVE'), name: 'voice-message-1.wav' })
+  history[sessionId] = [{ seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }] } }]
+  const saved = await call('file-download', { sessionId, attachmentId: ref.attachmentId })
+  assert.equal(saved.ok, true)
+  assert.deepEqual([saved.value.name, saved.value.mime], ['voice-message-1.wav', 'audio/wav'])
+})
+
 test('image and file-download serve a DSH Agent Session to the phone', async (t) => {
   const { rt, call, ctx, history, stop } = start()
   t.after(stop)

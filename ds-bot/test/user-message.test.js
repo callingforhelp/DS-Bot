@@ -46,6 +46,7 @@ const load = (primitives) => {
       },
     },
     setTimeout: () => 0,
+    atob: value => Buffer.from(value, 'base64').toString('binary'),
     require: (name) => {
       const platform = { react, 'react-dom': { createPortal: node => node }, '@deepseek-ai/dsh-client-ui-primitives': primitives }
       if (!(name in platform)) throw new Error(`no platform module ${name}`)
@@ -91,7 +92,7 @@ const hostProps = (content, { sessionId = 'room', data = {} } = {}) => {
     },
   }
 }
-const render = (exports, props) => { at = 0; return expand(exports.UserMessageCell(props), ['UserText', 'ProjectedContent', 'HostContent']) }
+const render = (exports, props) => { at = 0; return expand(exports.UserMessageCell(props), ['UserText', 'ProjectedContent', 'HostContent', 'Attachments']) }
 const fresh = () => { hooks = [] }
 
 test('the bubble mounts on a DSH with the old text projection or with a user-text registry', () => {
@@ -147,6 +148,47 @@ test('attachments, references and skills go to the host as it draws them itself'
   assert.equal(input.loadImage, props.loadImage)
   assert.equal(input.interactive, true)
   assert.match(words(find(tree, node => node.props?.className === 'bt-urefs')[0]), /Docs/)
+})
+
+test('audio file attachments become DS Bot voice players and leave the host factory', () => {
+  fresh()
+  const voice = { attachmentId: 'a1', name: 'voice-message-1.wav', bytes: 32044 }
+  const pdf = { attachmentId: 'f1', name: 'notes.pdf', bytes: 10 }
+  const { props, drawn } = hostProps([
+    { type: 'file', attachment: voice }, { type: 'file', attachment: pdf }, { type: 'text', text: 'spoken words' },
+  ])
+  const tree = render(current, props)
+  const { input } = drawn.find(item => item.name === 'conversation.chat.user.content')
+  assert.deepEqual(JSON.parse(JSON.stringify(input.content.attachments)), [{ type: 'file', file: pdf }], 'ordinary files still use the host file chip')
+  const players = find(tree, node => node.type?.name === 'VoiceAttachment')
+  assert.equal(players.length, 1, 'the wav renders through DS Bot instead of the generic host chip')
+  assert.equal(players[0].props.file, voice)
+  assert.equal(players[0].props.sessionId, 'room')
+})
+
+test('the old projection path also renders audio attachments as voice players', () => {
+  fresh()
+  const voice = { attachmentId: 'a1', name: 'voice-message-1.wav', bytes: 32044 }
+  const { props } = hostProps([{ type: 'file', attachment: voice }, { type: 'text', text: 'spoken words' }])
+  const tree = render(older, props)
+  const players = find(tree, node => node.type?.name === 'VoiceAttachment')
+  assert.equal(players.length, 1)
+  assert.equal(players[0].props.file, voice)
+})
+
+test('readAudioAttachment assembles file chunks and keeps the audio mime from the filename', async () => {
+  const bytes = Uint8Array.from([1, 2, 3, 4])
+  const calls = []
+  const callApi = async (endpoint, payload) => {
+    calls.push({ endpoint, payload })
+    return { name: 'voice-message-1.wav', mime: 'application/octet-stream', bytes: btoa(String.fromCharCode(...bytes)), size: bytes.length, version: 'v1', nextOffset: bytes.length, done: true }
+  }
+  const result = await current.readAudioAttachment(callApi, 's1', { attachmentId: 'a1', name: 'voice-message-1.wav', bytes: bytes.length })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].payload)), { sessionId: 's1', attachmentId: 'a1', offset: 0 })
+  assert.equal(result.mime, 'audio/wav')
+  assert.equal(result.parts.length, 1)
+  assert.deepEqual([...result.parts[0]], [...bytes])
 })
 
 test('text blocks join as the host joins them, and no facts are made up', () => {

@@ -34,6 +34,16 @@ test('isVoiceFile recognises audio media types and nothing else', () => {
   assert.equal(api.isVoiceFile(undefined), false)
 })
 
+test('isVoiceFile recognises a real DSH file reference by its audio filename', () => {
+  const { api } = fixture(async () => ({ text: 'x' }))
+  // FileAttachmentRef carries attachmentId, name and bytes; the store does not
+  // preserve the browser MIME that the draft File had at upload time.
+  const voice = { attachmentId: 'sha256:voice', name: 'voice-message-1.wav', bytes: 32044 }
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: voice }), true)
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: { ...voice, name: 'notes.pdf' } }), false)
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: { ...voice, mediaType: 'text/plain' } }), false)
+})
+
 test('the transcription cache still serves the composer-side backstop', async () => {
   let calls = 0
   const { api } = fixture(async () => { calls += 1; return { text: 'backstop words', providerId: 'sensevoice' } })

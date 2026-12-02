@@ -214,3 +214,27 @@ the DSH slots registry (the full registry scan was not yet done), or accept that
 player rendering needs a different hook — and if none exists, that is a hard-rule-1
 finding to report, not work around. Interim truth: audio files open/playback through
 the generic file chip's download path — functional, not first-class.
+
+## Rendering resolution on the 2026-12-02 integration branch
+
+The finer slot is DS Bot's existing ownership of the user row, not a new DSH patch or
+message-content registry. On current DSH, `conversation.chat.user.content` still owns
+text and ordinary attachments, but audio file attachments are removed from the
+attachment list handed to that factory and drawn by DS Bot itself immediately above
+the host bubble. On the older projection path, DS Bot already drew attachments and now
+uses the same component there. This preserves the host path for images, ordinary files,
+text rules, folding, quote/copy behavior and non-audio blocks; no DSH file is patched.
+
+The player is a native `<audio controls>` whose source is a short-lived object URL
+assembled through the existing authorized `file-download` / `fileChunks` lane. It does
+not introduce a second byte lane or bypass session ownership. Two integration defects
+were fixed before rendering: durable DSH file references do not carry the browser MIME,
+so audio recognition falls back to the filename extension; and `file-download` now
+types `.wav` as `audio/wav` rather than `application/octet-stream`.
+
+Verified in Chromium with a valid WAV served through the `file-download` response
+shape: the transcript text remains visible, the audio row becomes a blob-backed native
+control, the browser decodes the duration and playback starts, ordinary file
+attachments still stay with the host renderer, and the console stays clean. The bench
+smoke test remains unrun because this worktree does not have the required pinned
+`../deepseek-harness` checkout.

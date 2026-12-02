@@ -1334,6 +1334,8 @@ export const ES = {
   'At least {count} characters.': 'Al menos {count} caracteres.',
   'Replace value': 'Reemplazar valor',
   'Saving…': 'Guardando…',
+  'Voice message': 'Mensaje de voz',
+  'Audio unavailable': 'Audio no disponible',
   'Could not save this file': 'No se pudo guardar este archivo',
   Save: 'Guardar',
   'Allowing…': 'Permitiendo…',

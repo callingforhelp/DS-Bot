@@ -1445,6 +1445,8 @@ var JA = {
   "At least {count} characters.": "{count} 文字以上で入力してください。",
   "Replace value": "値を変更",
   "Saving…": "保存中…",
+  "Voice message": "音声メッセージ",
+  "Audio unavailable": "音声を利用できません",
   "Could not save this file": "このファイルを保存できませんでした",
   "Save": "保存",
   "Allowing…": "許可中…",
@@ -5215,6 +5217,8 @@ var KO = {
   "At least {count} characters.": "최소 {count}자 이상이어야 합니다.",
   "Replace value": "값 교체",
   "Saving…": "저장 중…",
+  "Voice message": "음성 메시지",
+  "Audio unavailable": "오디오를 사용할 수 없습니다",
   "Could not save this file": "이 파일을 저장하지 못했습니다",
   Save: "저장",
   "Allowing…": "허용 중…",
@@ -8997,6 +9001,8 @@ var ES = {
   "At least {count} characters.": "Al menos {count} caracteres.",
   "Replace value": "Reemplazar valor",
   "Saving…": "Guardando…",
+  "Voice message": "Mensaje de voz",
+  "Audio unavailable": "Audio no disponible",
   "Could not save this file": "No se pudo guardar este archivo",
   Save: "Guardar",
   "Allowing…": "Permitiendo…",
@@ -12746,6 +12752,8 @@ var FR = {
   "At least {count} characters.": "Au moins {count} caractères.",
   "Replace value": "Remplacer la valeur",
   "Saving…": "Enregistrement…",
+  "Voice message": "Message vocal",
+  "Audio unavailable": "Audio indisponible",
   "Could not save this file": "Impossible d’enregistrer ce fichier",
   "Save": "Enregistrer",
   "Allowing…": "Autorisation…",
@@ -16516,6 +16524,8 @@ var DE = {
   "At least {count} characters.": "Mindestens {count} Zeichen.",
   "Replace value": "Wert ersetzen",
   "Saving…": "Wird gespeichert…",
+  "Voice message": "Sprachnachricht",
+  "Audio unavailable": "Audio nicht verfügbar",
   "Could not save this file": "Diese Datei konnte nicht gespeichert werden",
   Save: "Speichern",
   "Allowing…": "Wird erlaubt…",
@@ -20367,6 +20377,8 @@ var ZH = {
   "At least {count} characters.": "至少 {count} 个字符。",
   "Replace value": "替换值",
   "Saving…": "保存中…",
+  "Voice message": "语音消息",
+  "Audio unavailable": "音频不可用",
   "Could not save this file": "保存这个文件失败",
   Save: "保存",
   "Allowing…": "允许中…",
@@ -45474,6 +45486,32 @@ function BtwTurnTail({ turn, sessionId, useRoster, actions }) {
   return (0, import_react37.createElement)("div", { className: "bt-btw-stack" }, cards.map((card) => (0, import_react37.createElement)(BtwCardView, { key: card.id, card, sessionId, actions })));
 }
 
+// src/shared/audio-files.js
+var AUDIO_FILE_MIMES = {
+  aac: "audio/aac",
+  amr: "audio/amr",
+  flac: "audio/flac",
+  m4a: "audio/mp4",
+  mp3: "audio/mpeg",
+  oga: "audio/ogg",
+  ogg: "audio/ogg",
+  opus: "audio/opus",
+  wav: "audio/wav",
+  wave: "audio/wav",
+  weba: "audio/webm"
+};
+function audioMimeOfName(name) {
+  if (typeof name !== "string") return void 0;
+  const extension = name.split(/[\\/]/).pop()?.split(".").pop()?.toLowerCase();
+  return AUDIO_FILE_MIMES[extension];
+}
+function audioMimeOf(file) {
+  const declared = file?.mediaType ?? file?.mime ?? file?.mimeType;
+  if (typeof declared === "string" && declared !== "") return declared.startsWith("audio/") ? declared : void 0;
+  return audioMimeOfName(file?.name);
+}
+var isAudioFileAttachment = (file) => audioMimeOf(file) !== void 0;
+
 // src/shared/file-chunks.js
 async function* fileChunks(call2, target) {
   let offset = 0;
@@ -45708,13 +45746,82 @@ function BotMention({ node, raw, interactive, sessionId, useRoster, actions }) {
   const mark2 = (0, import_react38.createElement)(BotMark, { bot, size: 16 });
   return interactive ? (0, import_react38.createElement)("button", { type: "button", className: "bt-umention", title: `@${bot.name}`, onClick: () => actions.openSession(bot.id) }, mark2, node.data.label) : (0, import_react38.createElement)("span", { className: "bt-umention", "data-static": "", title: `@${bot.name}` }, mark2, node.data.label);
 }
-function Attachments({ attachments, renderMessageImages }) {
+async function readAudioAttachment(callApi, sessionId, file) {
+  if (file?.attachmentId === void 0) throw new Error("audio attachment has no id");
+  const parts = [];
+  let mime = audioMimeOf(file);
+  let size = file.bytes;
+  let name = file.name;
+  for await (const part of fileChunks(callApi, { sessionId, attachmentId: String(file.attachmentId) })) {
+    parts.push(part.data);
+    mime ??= part.mime;
+    size = part.size ?? size;
+    name = part.name ?? name;
+  }
+  return { parts, mime, size, name };
+}
+function VoiceAttachment({ file, sessionId }) {
+  const [state, setState] = (0, import_react38.useState)({ status: "loading" });
+  const objectUrl = (0, import_react38.useRef)(null);
+  (0, import_react38.useEffect)(() => {
+    let alive = true;
+    void readAudioAttachment(call, sessionId, file).then(({ parts, mime }) => {
+      const url = URL.createObjectURL(new Blob(parts, { type: mime ?? "application/octet-stream" }));
+      if (!alive) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      objectUrl.current = url;
+      setState({ status: "ready", url });
+    }, () => {
+      if (alive) setState({ status: "error" });
+    });
+    return () => {
+      alive = false;
+      if (objectUrl.current !== null) {
+        URL.revokeObjectURL(objectUrl.current);
+        objectUrl.current = null;
+      }
+    };
+  }, [sessionId, file]);
+  const name = typeof file.name === "string" && file.name !== "" ? file.name : t("Voice message");
+  const meta = [import_dsh_client_ui_primitives.fileExtension?.(file.name)?.toUpperCase().slice(0, 8), import_dsh_client_ui_primitives.fileSizeText?.(file.bytes)].filter(Boolean).join(" · ");
+  return (0, import_react38.createElement)(
+    "span",
+    { className: "bt-ufile bt-uaudio", "data-state": state.status, title: name },
+    (0, import_react38.createElement)(
+      "span",
+      { className: "bt-uaudio-head" },
+      import_dsh_client_ui_primitives.FileTypeIcon ? (0, import_react38.createElement)(import_dsh_client_ui_primitives.FileTypeIcon, { path: file.name, className: "bt-ufile-icon" }) : null,
+      (0, import_react38.createElement)("span", { className: "bt-ufile-text" }, (0, import_react38.createElement)("span", { className: "bt-ufile-name" }, name), meta ? (0, import_react38.createElement)("span", { className: "bt-ufile-meta" }, meta) : null)
+    ),
+    state.status === "ready" ? (0, import_react38.createElement)("audio", {
+      className: "bt-uaudio-el",
+      src: state.url,
+      controls: true,
+      preload: "metadata",
+      "aria-label": t("Voice message"),
+      onClick: (event) => event.stopPropagation()
+    }) : (0, import_react38.createElement)("span", { className: "bt-uaudio-state" }, state.status === "error" ? t("Audio unavailable") : t("Loading…"))
+  );
+}
+function splitAudioAttachments(attachments) {
+  const audio = [];
+  const rest = [];
+  for (const item of attachments ?? []) {
+    if (item?.type === "file" && isAudioFileAttachment(item.file)) audio.push(item.file);
+    else rest.push(item);
+  }
+  return { audio, rest };
+}
+function Attachments({ attachments, renderMessageImages, sessionId }) {
   const compact2 = attachments.length > 1;
   return (0, import_react38.createElement)("div", { className: "bt-uattach" }, attachments.map((block, index) => {
     if (block.type === "image") {
       return renderMessageImages ? (0, import_react38.createElement)(import_react38.Fragment, { key: index }, renderMessageImages({ images: [{ attachment: block.attachment }], align: "end", compact: compact2 })) : null;
     }
     const file = block.attachment;
+    if (block.type === "file" && isAudioFileAttachment(file)) return (0, import_react38.createElement)(VoiceAttachment, { key: index, file, sessionId });
     const meta = [import_dsh_client_ui_primitives.fileExtension?.(file.name)?.toUpperCase().slice(0, 8), import_dsh_client_ui_primitives.fileSizeText?.(file.bytes)].filter(Boolean).join(" · ");
     return (0, import_react38.createElement)(
       "span",
@@ -45814,7 +45921,7 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
   return (0, import_react38.createElement)(
     import_react38.Fragment,
     null,
-    attachments.length > 0 ? (0, import_react38.createElement)(Attachments, { attachments, renderMessageImages }) : null,
+    attachments.length > 0 ? (0, import_react38.createElement)(Attachments, { attachments, renderMessageImages, sessionId }) : null,
     text !== "" || rest.length > 0 ? (0, import_react38.createElement)(
       "div",
       { className: "bt-ubody", title: clock4(data.time), "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
@@ -45825,10 +45932,11 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     referenceLabels.length > 0 ? (0, import_react38.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null
   );
 }
-function HostContent({ data, prepared, shown, folded, control, loadImage, renderFactorySlot, onClick }) {
+function HostContent({ data, prepared, shown, folded, control, loadImage, renderFactorySlot, sessionId, onClick }) {
   const referenceLabels = data.referenceLabels ?? [];
+  const split = splitAudioAttachments(prepared.attachments);
   const content = renderFactorySlot("conversation.chat.user.content", {
-    content: { text: shown, attachments: prepared.attachments, extraBlocks: prepared.extraBlocks },
+    content: { text: shown, attachments: split.rest, extraBlocks: prepared.extraBlocks },
     loadImage,
     facts: prepared.facts,
     interactive: true
@@ -45836,6 +45944,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage, render
   return (0, import_react38.createElement)(
     import_react38.Fragment,
     null,
+    split.audio.length > 0 ? (0, import_react38.createElement)("div", { className: "bt-uattach bt-uaudio-row" }, split.audio.map((file, index) => (0, import_react38.createElement)(VoiceAttachment, { key: `${file.attachmentId ?? "file"}:${index}`, file, sessionId }))) : null,
     (0, import_react38.createElement)(
       "div",
       { className: "bt-uhost", title: clock4(data.time), "data-folded": folded || void 0, onClick },
@@ -45909,7 +46018,7 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
     (0, import_react38.createElement)(
       "div",
       { className: "bt-ustack" },
-      prepared === void 0 ? (0, import_react38.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill }) : (0, import_react38.createElement)(HostContent, { ...fold, prepared, loadImage, renderFactorySlot }),
+      prepared === void 0 ? (0, import_react38.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill }) : (0, import_react38.createElement)(HostContent, { ...fold, prepared, loadImage, renderFactorySlot, sessionId }),
       sentAt || via ? (0, import_react38.createElement)("div", { className: "bt-utime", title: clockLabel(data.time) }, ...via ? [(0, import_react38.createElement)(ViaTag, { key: "via", via })] : [], sentAt) : null
     ),
     text === "" ? null : (0, import_react38.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react38.createElement)(CopyButton, { text: copyText }))
@@ -45937,6 +46046,12 @@ var USER_MESSAGE_CSS = `
 .bt-ufile-text{display:flex;flex-direction:column;min-width:0}
 .bt-ufile-name{font-size:14px;line-height:22px;font-weight:500;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ufile-meta{font-size:12px;line-height:15px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-uaudio{width:320px;max-width:100%;flex-direction:column;align-items:stretch;gap:8px}
+.bt-uaudio-head{display:flex;align-items:center;gap:10px;min-width:0}
+.bt-uaudio-el{display:block;width:100%;height:32px;min-width:0;border-radius:8px;outline:none}
+.bt-uaudio-el:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-uaudio-state{font-size:12px;line-height:20px;color:var(--bt-ink-3)}
+.bt-uaudio[data-state=error] .bt-uaudio-state{color:var(--bt-danger,var(--bt-ink-3))}
 .bt-pfiles{display:flex;flex-wrap:wrap;gap:8px;max-width:100%}
 .bt-pfiles-row{display:flex;align-items:flex-end;gap:8px;max-width:100%}
 .bt-pfiles-row>.bt-lead{margin-bottom:3px}
