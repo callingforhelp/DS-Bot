@@ -4,6 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { serviceOf } from './services.js'
 
 export const CHATGPT_PROVIDER = 'openai-chatgpt'
+export const CHATGPT_SOL = 'gpt-6.2-sol'
+export const CHATGPT_SOL_ULTRAFAST = 'gpt-6.2-sol-dsbot-ultrafast'
+export const CHATGPT_SOL_ULTRAFAST_REF = `${CHATGPT_PROVIDER}/${CHATGPT_SOL_ULTRAFAST}`
 const KEY_REF = 'OPENAI_CHATGPT_API_KEY'
 const unsupported = () => ({ state: 'unsupported' })
 const unavailable = () => Object.assign(new Error('The desktop ChatGPT connection did not respond.'), { code: 'bot/refused' })
@@ -124,7 +127,13 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
         rt.dropCatalog()
       }
       if (previous) await write(models)
-      if (refreshModels || status.state === 'connected') models = await call('chatgpt:models')
+      if (refreshModels || status.state === 'connected') {
+        models = await call('chatgpt:models')
+        if (models.length === 0 && previous?.models?.length) {
+          const retained = previous.models.filter(model => (typeof model === 'string' ? model : model?.id) !== CHATGPT_SOL_ULTRAFAST)
+          if (retained.length > 0 && retained.length < previous.models.length) await write(retained)
+        }
+      }
       // Seed the route with bare ids/names so saveProviderModels writes the normalized
       // pi-ai fields (input, contextWindow, reasoningEfforts) without leaving extra keys.
       if (!previous && models.length) {

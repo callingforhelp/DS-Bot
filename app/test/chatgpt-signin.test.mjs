@@ -81,7 +81,9 @@ async function fixture(t, options = {}) {
     if (req.url === '/models') {
       if (behavior.modelsStatus) return send({ error: 'server_error' }, behavior.modelsStatus)
       assert.equal(req.headers.authorization, `Bearer ${refreshCount ? 'synthetic-access-rotated' : 'synthetic-access'}`)
-      return send({ models: behavior.models ?? [{ slug: 'z-model', display_name: 'Z', visibility: 'list' }, { slug: 'hidden', display_name: 'Hidden', visibility: 'hidden' }, { slug: 'a-model', display_name: 'A', visibility: 'list' }] })
+      const models = behavior.models ?? [{ slug: 'z-model', display_name: 'Z', visibility: 'list' }, { slug: 'hidden', display_name: 'Hidden', visibility: 'hidden' }, { slug: 'a-model', display_name: 'A', visibility: 'list' }]
+      if (behavior.beforeModelResponse) await behavior.beforeModelResponse()
+      return send({ models })
     }
     send({}, 404)
   })
@@ -503,4 +505,70 @@ test('isReasoningModel tracks /v1/models reasoning capability and clears on sign
 
   await f.client.signOut()
   assert.equal(f.client.isReasoningModel('gpt-4o'), undefined)
+})
+
+test('model discovery offers GPT-6.2 Sol Ultrafast only when the account catalog advertises it', async t => {
+  const sol = { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list',
+    context_window: 400_000, input_modalities: ['text', 'image'], supported_reasoning_levels: ['medium', 'high'] }
+  const astra = { slug: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', visibility: 'list', additional_speed_tiers: ['ultrafast'] }
+  const f = await fixture(t, { models: [sol, astra] })
+  await f.login()
+  assert.equal(await f.client.getSolUltrafastAccessToken(), undefined)
+  assert.deepEqual((await f.client.listModels()).map(model => model.id), [sol.slug, astra.slug])
+
+  for (const tiers of [{ service_tiers: [{ id: 'ultrafast', name: 'Ultrafast' }] }, { additional_speed_tiers: ['ultrafast'] }]) {
+    f.behavior.models = [{ ...sol, ...tiers }, astra]
+    const [standard, ultrafast, third] = await f.client.listModels()
+    assert.deepEqual(ultrafast, { ...standard, id: 'gpt-6.2-sol-dsbot-ultrafast', name: 'GPT-6.2 Sol (Ultrafast)' })
+    assert.equal(third.id, astra.slug)
+    assert.equal(await f.client.getSolUltrafastAccessToken(), 'synthetic-access')
+  }
+
+  f.behavior.models = [{ ...sol, visibility: 'hidden', additional_speed_tiers: ['ultrafast'] }, astra]
+  assert.deepEqual((await f.client.listModels()).map(model => model.id), [astra.slug])
+  assert.equal(await f.client.getSolUltrafastAccessToken(), undefined)
+  await f.client.signOut()
+  await assert.rejects(f.client.getSolUltrafastAccessToken(), typed('signed-out', 'sign-in-required'))
+})
+
+test('an old catalog response cannot grant Ultrafast to rotated ChatGPT credentials', async t => {
+  const sol = { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list' }
+  const f = await fixture(t, { models: [{ ...sol, additional_speed_tiers: ['ultrafast'] }] })
+  await f.login()
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  f.behavior.beforeModelResponse = () => { entered.resolve(); return release.promise }
+  const oldCatalog = f.client.listModels()
+  try {
+    await entered.promise
+    await f.client.refresh()
+    f.behavior.models = [sol]
+    delete f.behavior.beforeModelResponse
+    assert.equal(await f.client.getSolUltrafastAccessToken(), undefined)
+  } finally {
+    release.resolve()
+  }
+  await assert.rejects(oldCatalog, typed('connected', 'model-catalog-session-changed'))
+  assert.equal(await f.client.getSolUltrafastAccessToken(), undefined)
+})
+
+test('an older catalog cannot restore Ultrafast after a newer refresh removes it', async t => {
+  const sol = { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list' }
+  const f = await fixture(t, { models: [{ ...sol, additional_speed_tiers: ['ultrafast'] }] })
+  await f.login()
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  f.behavior.beforeModelResponse = () => { entered.resolve(); return release.promise }
+  const oldCatalog = f.client.listModels()
+  let updated
+  try {
+    await entered.promise
+    f.behavior.models = [sol]
+    delete f.behavior.beforeModelResponse
+    updated = await f.client.listModels()
+  } finally {
+    release.resolve()
+  }
+  assert.deepEqual(await oldCatalog, updated)
+  assert.equal(await f.client.getSolUltrafastAccessToken(), undefined)
 })

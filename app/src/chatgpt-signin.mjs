@@ -5,6 +5,8 @@ import { createChatGPTStore } from './chatgpt-store.mjs'
 const RESOURCE = 'https://api.openai.com/v1'
 const PLAN_SCOPE = 'chatgpt.tokens.use.direct'
 const SCOPES = `openid profile email offline_access resource.invoke ${PLAN_SCOPE}`
+export const SOL_MODEL = 'gpt-6.2-sol'
+export const SOL_ULTRAFAST_MODEL = 'gpt-6.2-sol-dsbot-ultrafast'
 const TERMINAL = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused'])
 const REASONING_LEVELS = {
   none: ['off', 'none'],
@@ -65,6 +67,13 @@ function modelSummary(model) {
   }
 }
 
+function offersSolUltrafast(model) {
+  return model.slug === SOL_MODEL && (
+    (Array.isArray(model.service_tiers) && model.service_tiers.some(tier => tier?.id === 'ultrafast')) ||
+    (Array.isArray(model.additional_speed_tiers) && model.additional_speed_tiers.includes('ultrafast'))
+  )
+}
+
 export class ChatGPTSignInError extends Error {
   constructor(state, code = 'request-failed') {
     super('ChatGPT sign-in could not complete. Please check the connection status.')
@@ -87,6 +96,8 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
   let activeSignIn
   let signingOut = false
   let credentialWriteFailed = false
+  let modelCatalog
+  let modelListRequest = 0
   const modelReasoning = new Map()
   let queue = Promise.resolve()
   const exclusive = work => {
@@ -113,6 +124,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
     }
     credentialWriteFailed = false
     record = next
+    modelCatalog = undefined
   }
   const clearTokens = async needsSignIn => {
     if (!record) return
@@ -321,7 +333,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
     }).finally(() => { refreshInFlight = undefined })
     return refreshInFlight
   }
-  const getAccessToken = async () => {
+  const getPlanTokens = async () => {
     supported()
     if (credentialWriteFailed) throw fail('temporarily-unavailable', 'secure-storage-failed')
     if (signingOut || !record?.tokens || state === 'needs-sign-in' || state === 'signing-in') throw new ChatGPTSignInError(state, 'sign-in-required')
@@ -331,8 +343,9 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
     if (signingOut || !record?.tokens) throw new ChatGPTSignInError(state, 'sign-in-required')
     recoverConnection()
     if (!record.tokens.scopes.includes(PLAN_SCOPE)) throw fail('plan-usage-off', 'plan-usage-required')
-    return record.tokens.accessToken
+    return record.tokens
   }
+  const getAccessToken = async () => (await getPlanTokens()).accessToken
   const signOut = () => {
     signingOut = true
     activeSignIn?.abort()
@@ -354,12 +367,20 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
       return { ...status(), remoteRevocationConfirmed: revoked }
     }).finally(() => { signingOut = false })
   }
-  const listModels = async () => {
-    const token = await getAccessToken()
-    const response = await request(endpoints.models_endpoint ?? `${RESOURCE}/models`, { headers: { authorization: `Bearer ${token}` } })
+  const assertCurrentPlan = tokens => {
+    if (signingOut || credentialWriteFailed || state === 'signing-in' || state === 'needs-sign-in' || record?.tokens !== tokens) {
+      throw new ChatGPTSignInError(state, 'model-catalog-session-changed')
+    }
+  }
+  const listModelsFor = async tokens => {
+    const requestId = ++modelListRequest
+    const response = await request(endpoints.models_endpoint ?? `${RESOURCE}/models`, { headers: { authorization: `Bearer ${tokens.accessToken}` } })
+    assertCurrentPlan(tokens)
     success(response)
     const body = await json(response)
+    assertCurrentPlan(tokens)
     if (!Array.isArray(body?.models)) throw fail('temporarily-unavailable', 'invalid-models')
+    if (modelCatalog?.tokens === tokens && modelCatalog.requestId > requestId) return modelCatalog.models
     recoverConnection()
     modelReasoning.clear()
     for (const model of body.models) {
@@ -369,9 +390,24 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
       if (efforts === false) modelReasoning.set(slug, false)
       else if (efforts !== undefined) modelReasoning.set(slug, true)
     }
-    return body.models.filter(model => model?.visibility === 'list' && typeof model.slug === 'string' && typeof model.display_name === 'string')
-      .map(modelSummary)
+    const visible = body.models.filter(model => model?.visibility === 'list' && typeof model.slug === 'string'
+      && typeof model.display_name === 'string' && model.slug !== SOL_ULTRAFAST_MODEL)
+    const models = visible.flatMap(model => {
+      const standard = modelSummary(model)
+      return offersSolUltrafast(model)
+        ? [standard, { ...standard, id: SOL_ULTRAFAST_MODEL, name: `${standard.name} (Ultrafast)` }]
+        : [standard]
+    })
+    modelCatalog = { tokens, requestId, models, solUltrafast: visible.some(offersSolUltrafast) }
+    return models
+  }
+  const listModels = async () => listModelsFor(await getPlanTokens())
+  const getSolUltrafastAccessToken = async () => {
+    const tokens = await getPlanTokens()
+    if (modelCatalog?.tokens !== tokens) await listModelsFor(tokens)
+    assertCurrentPlan(tokens)
+    if (modelCatalog?.solUltrafast) return tokens.accessToken
   }
   const isReasoningModel = id => (typeof id === 'string' ? modelReasoning.get(id.trim().toLowerCase()) : undefined)
-  return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, status }
+  return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, getSolUltrafastAccessToken, status }
 }
