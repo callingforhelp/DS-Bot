@@ -172,6 +172,7 @@ function startHost(t, config = {}) {
     }))
     return response.json()
   }
+  const sockets = new Set()
   const server = createServer(async (request, response) => {
     if (request.url === '/') {
       response.writeHead(200, { 'content-type': 'text/html' })
@@ -202,7 +203,12 @@ function startHost(t, config = {}) {
     response.writeHead(404)
     response.end()
   })
+  server.on('connection', socket => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
   t.after(async () => {
+    for (const socket of sockets) socket.destroy()
     await new Promise(resolve => server.close(resolve))
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
