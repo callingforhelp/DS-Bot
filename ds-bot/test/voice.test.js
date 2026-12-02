@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { base64Of } from '../src/client/speech.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
 const requireHere = createRequire(import.meta.url)
@@ -21,7 +22,7 @@ const loadRealReactDom = () => {
 // voice.js imports react; the client tests bundle it and stub react, as the
 // other client tests do.
 const bundle = await build({
-  stdin: { contents: "export { watchReply, transcribeUtterance, VoiceMode } from './src/client/voice.js'; export { Overlays } from './src/client/overlays.js'", resolveDir: PLUGIN },
+  stdin: { contents: "export { watchReply, transcribeUtterance, sendVoiceMessage, VoiceMode } from './src/client/voice.js'; export { Overlays } from './src/client/overlays.js'", resolveDir: PLUGIN },
   bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -43,7 +44,7 @@ runInNewContext(bundle.outputFiles[0].text, {
   AbortController, AbortSignal, btoa, atob, performance, setTimeout, clearTimeout, setInterval, clearInterval,
   require: name => platform[name] ?? {},
 })
-const { watchReply, transcribeUtterance } = module.exports
+const { watchReply, transcribeUtterance, sendVoiceMessage } = module.exports
 
 function makeVoiceHarness({ live = false } = {}) {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
@@ -230,11 +231,43 @@ const utterance = ({ isCurrent = () => true, transcribe, finish, ...calls }) => 
   fail: calls.fail ?? (() => {}),
 })
 
-test('a finished recording is transcribed once and submitted', async () => {
+test('a finished recording is transcribed once and submitted with its wave', async () => {
   const events = []
   const speech = { transcribe: async (request, signal) => { events.push(['transcribe', signal.aborted]); return { ok: true, value: { text: 'hello' } } } }
-  await utterance({ transcribe: speech.transcribe, submit: text => events.push(['submit', text]), resume: () => events.push(['resume']), fail: () => events.push(['fail']) })
-  assert.deepEqual(events, [['transcribe', false], ['submit', 'hello']])
+  await utterance({ transcribe: speech.transcribe, submit: (text, wave) => events.push(['submit', text, wave]), resume: () => events.push(['resume']), fail: () => events.push(['fail']) })
+  assert.deepEqual(events, [['transcribe', false], ['submit', 'hello', wave]])
+})
+
+test('a voice-mode utterance stages its wave and sends it as a file with the transcript', async () => {
+  const calls = []
+  const bytes = Uint8Array.from([82, 73, 70, 70, 1, 2, 3])
+  await sendVoiceMessage({
+    sessionId: 'b1', text: 'hello', wave: bytes,
+    actions: {
+      stageFile: async (name, data, mediaType) => { calls.push(['stage', name, data, mediaType]); return { id: 'staged-voice' } },
+      send: async (sessionId, text, options) => { calls.push(['send', sessionId, text, options]) },
+    },
+  })
+  assert.equal(calls[0][0], 'stage')
+  assert.match(calls[0][1], /^voice-message-.*\.wav$/)
+  assert.equal(calls[0][2], base64Of(bytes))
+  assert.equal(calls[0][3], 'audio/wav')
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['send', 'b1', 'hello', { files: ['staged-voice'] }])
+})
+
+test('a voice-mode utterance keeps the transcript when its audio cannot be staged', async () => {
+  const calls = []
+  const notices = []
+  await sendVoiceMessage({
+    sessionId: 'b1', text: 'hello', wave: Uint8Array.from([1]),
+    actions: {
+      stageFile: async () => { throw new Error('no file uploads') },
+      send: async (sessionId, text, options) => { calls.push([sessionId, text, options]) },
+      notice: text => notices.push(text),
+    },
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['b1', 'hello', { files: [] }]])
+  assert.deepEqual(notices, ['Audio unavailable'])
 })
 
 test('a recording with nothing in it goes back to listening without a request', async () => {

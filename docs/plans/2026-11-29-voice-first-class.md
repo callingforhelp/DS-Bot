@@ -291,3 +291,19 @@ host check sent a WAV and text, restarted the host, switched the Bot's working
 folder to open a new part, and downloaded identical bytes through the earlier
 message's reference. Searching for a word from the transcript with `read_own_chat`
 returned the original user message with its earlier-part anchor.
+
+
+## Voice-mode recording admission (2026-12-02 continuation)
+
+The fallback voice pane now keeps the utterance it already records instead of dropping it
+after transcription: when the plugin recognizer finishes a wave, the pane stages that WAV
+through the existing `stage-file` lane and sends the refined transcript with the staged file
+on the same `send` call. The browser speech-recognition fallback has no recording bytes, and
+GPT-Live hears the microphone upstream rather than through a local WAV capture; those paths
+still send text only. If file staging fails, the transcript still sends and the user is told
+the audio is unavailable.
+
+This narrows the voice-mode gap without changing context accounting: the model still receives
+the transcript as canonical text, while the WAV is durable attachment payload outside token
+accounting. Spokenness-aware replies and modality stickiness outside the open voice pane
+remain unimplemented.

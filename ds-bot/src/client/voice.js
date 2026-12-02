@@ -6,7 +6,7 @@ import { speechApi, useDictation } from './composer.js'
 import { Shimmer } from './cells.js'
 import { useEscape } from './overlay-hooks.js'
 import { t } from './i18n.js'
-import { openCapture, preparationStep, speechCatalog, transcribeWave, turnDetector } from './speech.js'
+import { base64Of, openCapture, preparationStep, speechCatalog, transcribeWave, turnDetector } from './speech.js'
 import { createSpeechPlayer, replyVoice, settleSpeech } from './speech-playback.js'
 import { openLiveVoiceSession } from './voice-live.js'
 import { runtimeOf } from './runtime-pill.js'
@@ -37,7 +37,7 @@ export async function transcribeUtterance({ speech, catalog, capture, isCurrent,
     ctl.current = controller
     const text = await transcribeWave(speech, catalog, wave, controller.signal)
     if (!isCurrent() || controller.signal.aborted) return
-    if (text) submit(text)
+    if (text) submit(text, wave)
     else resume()
   } catch (error) {
     if (!isCurrent() || controller.signal.aborted) return
@@ -45,6 +45,26 @@ export async function transcribeUtterance({ speech, catalog, capture, isCurrent,
   } finally {
     if (ctl.current === controller) ctl.current = null
   }
+}
+
+// Voice-mode utterances use the same first-class shape as composer dictation:
+// the transcript is the message text and the recording rides as a WAV file.
+// If the host cannot stage files, the words still send and the pane says what
+// was lost instead of dropping the whole utterance.
+export async function sendVoiceMessage({ actions, sessionId, text, wave }) {
+  const files = []
+  if (wave?.byteLength > 0 && typeof actions.stageFile === 'function') {
+    try {
+      const staged = await actions.stageFile(`voice-message-${Date.now()}.wav`, base64Of(wave), 'audio/wav')
+      const id = typeof staged === 'string' ? staged : staged?.id
+      if (typeof id !== 'string' || id === '') throw new Error('the host returned no staged file id')
+      files.push(id)
+    } catch (error) {
+      void actions.voiceDiag?.(sessionId, `voice attachment unavailable; transcript sent without audio: ${error?.message ?? error}`, 'error')
+      actions.notice?.(t('Audio unavailable'))
+    }
+  }
+  return actions.send(sessionId, text, { files })
 }
 
 // Reads the reply until it lands, then consumes it once. The chat target can
@@ -342,7 +362,7 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
       wrap.removeAttribute('data-dragging')
     }
   }, [expanded, panelShown, panelOverlay, paneRight])
-  const submit = (text) => {
+  const submit = (text, wave) => {
     const raw = text.trim()
     setHeard(raw)
     setPhase('thinking')
@@ -358,7 +378,7 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
           void actions.voiceDiag?.(sessionId, 'voice refinement failed; raw transcript used', 'error')
         }
       }
-      await actions.send(sessionId, finalText)
+      await sendVoiceMessage({ actions, sessionId, text: finalText, wave })
     })().catch(() => setPhase('listening'))
   }
   const dictation = useDictation((text, final) => {

@@ -72861,7 +72861,7 @@ async function transcribeUtterance({ speech, catalog, capture, isCurrent, ctl, s
     ctl.current = controller;
     const text = await transcribeWave(speech, catalog, wave2, controller.signal);
     if (!isCurrent() || controller.signal.aborted) return;
-    if (text) submit(text);
+    if (text) submit(text, wave2);
     else resume();
   } catch (error) {
     if (!isCurrent() || controller.signal.aborted) return;
@@ -72869,6 +72869,21 @@ async function transcribeUtterance({ speech, catalog, capture, isCurrent, ctl, s
   } finally {
     if (ctl.current === controller) ctl.current = null;
   }
+}
+async function sendVoiceMessage({ actions, sessionId, text, wave: wave2 }) {
+  const files = [];
+  if (wave2?.byteLength > 0 && typeof actions.stageFile === "function") {
+    try {
+      const staged = await actions.stageFile(`voice-message-${Date.now()}.wav`, base64Of(wave2), "audio/wav");
+      const id = typeof staged === "string" ? staged : staged?.id;
+      if (typeof id !== "string" || id === "") throw new Error("the host returned no staged file id");
+      files.push(id);
+    } catch (error) {
+      void actions.voiceDiag?.(sessionId, `voice attachment unavailable; transcript sent without audio: ${error?.message ?? error}`, "error");
+      actions.notice?.(t("Audio unavailable"));
+    }
+  }
+  return actions.send(sessionId, text, { files });
 }
 function watchReply(read, watch2, consume) {
   let off = () => {
@@ -73147,7 +73162,7 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
       wrap2.removeAttribute("data-dragging");
     };
   }, [expanded, panelShown, panelOverlay, paneRight]);
-  const submit = (text) => {
+  const submit = (text, wave2) => {
     const raw = text.trim();
     setHeard(raw);
     setPhase("thinking");
@@ -73163,7 +73178,7 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
           void actions.voiceDiag?.(sessionId, "voice refinement failed; raw transcript used", "error");
         }
       }
-      await actions.send(sessionId, finalText);
+      await sendVoiceMessage({ actions, sessionId, text: finalText, wave: wave2 });
     })().catch(() => setPhase("listening"));
   };
   const dictation = useDictation((text, final) => {
