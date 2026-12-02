@@ -22,7 +22,7 @@ const loadRealReactDom = () => {
 // voice.js imports react; the client tests bundle it and stub react, as the
 // other client tests do.
 const bundle = await build({
-  stdin: { contents: "export { watchReply, transcribeUtterance, sendVoiceMessage, VoiceMode } from './src/client/voice.js'; export { Overlays } from './src/client/overlays.js'", resolveDir: PLUGIN },
+  stdin: { contents: "export { watchReply, transcribeUtterance, prepareVoiceMessage, sendVoiceMessage, VoiceMode } from './src/client/voice.js'; export { Overlays } from './src/client/overlays.js'", resolveDir: PLUGIN },
   bundle: true, format: 'cjs', platform: 'node', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
@@ -44,7 +44,7 @@ runInNewContext(bundle.outputFiles[0].text, {
   AbortController, AbortSignal, btoa, atob, performance, setTimeout, clearTimeout, setInterval, clearInterval,
   require: name => platform[name] ?? {},
 })
-const { watchReply, transcribeUtterance, sendVoiceMessage } = module.exports
+const { watchReply, transcribeUtterance, prepareVoiceMessage, sendVoiceMessage } = module.exports
 
 function makeVoiceHarness({ live = false } = {}) {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
@@ -238,11 +238,31 @@ test('a finished recording is transcribed once and submitted with its wave', asy
   assert.deepEqual(events, [['transcribe', false], ['submit', 'hello', wave]])
 })
 
+test('prepareVoiceMessage refines the final utterance once before sending', async () => {
+  const calls = []
+  const actions = {
+    voiceRefine: async (sessionId, text) => { calls.push([sessionId, text]); return { text: 'use the other file' } },
+  }
+  const prepared = await prepareVoiceMessage({ actions, sessionId: 'b1', text: 'use other file' })
+  assert.equal(prepared.text, 'use the other file')
+  assert.equal(prepared.refineFailed, false)
+  assert.deepEqual(calls, [['b1', 'use other file']])
+})
+
+test('prepareVoiceMessage keeps the raw transcript when refinement fails', async () => {
+  const prepared = await prepareVoiceMessage({
+    actions: { voiceRefine: async () => { throw new Error('refine down') } },
+    sessionId: 'b1', text: 'wait, use the other file',
+  })
+  assert.equal(prepared.text, 'wait, use the other file')
+  assert.equal(prepared.refineFailed, true)
+})
+
 test('a voice-mode utterance stages its wave and sends it as a file with the transcript', async () => {
   const calls = []
   const bytes = Uint8Array.from([82, 73, 70, 70, 1, 2, 3])
   await sendVoiceMessage({
-    sessionId: 'b1', text: 'hello', wave: bytes,
+    sessionId: 'b1', text: 'hello', wave: bytes, voiceInterruption: true, voiceInterruptionText: 'wait, hello',
     actions: {
       stageFile: async (name, data, mediaType) => { calls.push(['stage', name, data, mediaType]); return { id: 'staged-voice' } },
       send: async (sessionId, text, options) => { calls.push(['send', sessionId, text, options]) },
@@ -252,7 +272,7 @@ test('a voice-mode utterance stages its wave and sends it as a file with the tra
   assert.match(calls[0][1], /^voice-message-.*\.wav$/)
   assert.equal(calls[0][2], base64Of(bytes))
   assert.equal(calls[0][3], 'audio/wav')
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['send', 'b1', 'hello', { files: ['staged-voice'] }])
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['send', 'b1', 'hello', { files: ['staged-voice'], voiceInterruption: true, voiceInterruptionText: 'wait, hello' }])
 })
 
 test('a voice-mode utterance keeps the transcript when its audio cannot be staged', async () => {

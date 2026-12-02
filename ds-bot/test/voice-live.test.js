@@ -632,6 +632,7 @@ test('gpt-live-1.1 delta-only multi-turn flow debounces back to listening, reset
   assert.equal(delegations.length, 1)
   assert.equal(delegations[0].delegationId, 'del_2')
   assert.equal(delegations[0].query, 'Check git status')
+  assert.equal(delegations[0].rawText, 'Check git status')
 
   // Barge-in during speaking commits partial assistant output and returns to listening immediately
   emit({ type: 'session.output_transcript.delta', delta: 'Checking your repo' })

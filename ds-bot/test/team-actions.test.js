@@ -134,6 +134,13 @@ test('the details status line asks the host for one Bot\'s current part', async 
   assert.equal(pulls(), 0)
 })
 
+test('send carries the voice interruption classification opt-in to the host', async () => {
+  const { actions, sent, pulls } = bench()
+  await actions.send('s1', 'use the other file', { files: ['file-1'], voiceInterruption: true, voiceInterruptionText: 'wait, use the other file' })
+  assert.deepEqual(sent, [['send', { sessionId: 's1', text: 'use the other file', files: ['file-1'], voiceInterruption: true, voiceInterruptionText: 'wait, use the other file' }]])
+  assert.equal(pulls(), 1)
+})
+
 test('computerAppAnswer refreshes team state and approval island stays mutually exclusive with goal panels (#1623)', async () => {
   const { actions, sent, ui, pulls } = bench()
   await actions.computerAppAnswer('ask-1', 'once')

@@ -347,6 +347,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       text,
       ...(options.images?.length ? { images: options.images } : {}),
       ...(options.files?.length ? { files: options.files } : {}),
+      ...(options.voiceInterruption === true ? { voiceInterruption: true } : {}),
+      ...(typeof options.voiceInterruptionText === 'string' && options.voiceInterruptionText.trim() !== '' ? { voiceInterruptionText: options.voiceInterruptionText } : {}),
     })),
     stageImage: (mediaType, data, name) => call('stage-image', { mediaType, data, ...(name ? { name } : {}) }),
     stageFile: (name, data, mediaType) => call('stage-file', { name, data, ...(mediaType ? { mediaType } : {}) }),

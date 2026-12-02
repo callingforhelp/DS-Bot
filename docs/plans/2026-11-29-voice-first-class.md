@@ -307,3 +307,29 @@ This narrows the voice-mode gap without changing context accounting: the model s
 the transcript as canonical text, while the WAV is durable attachment payload outside token
 accounting. Spokenness-aware replies and modality stickiness outside the open voice pane
 remain unimplemented.
+
+## Interruption-intent prototype (2026-12-02 continuation)
+
+The voice pane now carries an interruption-intent experiment on final utterances.
+The client refines the transcript once and marks the send as voice-originated; it does not
+pre-decide steering. Because refinement may remove discourse markers such as “wait” or
+“hold on”, the send also carries the bounded raw spoken text only as classification input;
+the refined text remains the canonical message. GPT-Live delegations pass their raw input
+transcript through the same lane when the live session exposes one. The host classifies that
+control text with a deliberately narrow deterministic corpus and uses its own authoritative
+Agent state before admission: only a high-confidence interruption while that Agent is
+running becomes `mode: 'steer'`; uncertain, ordinary, deferred, idle-Bot,
+handoff-fallback and local-CLI cases remain queued. If DSH reports
+`session/steer-unavailable`, the existing same-request queue retry is used. Non-ordinary
+voice classifications write a bounded diagnostic entry with the decision, reason, state,
+queued count, transcript length and matched rule so shadow evidence can be reviewed without
+copying the utterance into the public diagnostics report.
+
+The first corpus is precision-oriented rather than comprehensive. It recognizes leading
+conversational control or correction phrases in English and Chinese, such as “wait, …”,
+“hold on, …”, “scratch that”, “cancel that”, “that's wrong”, “等等…”, “先别…” and
+“不对…”. Bare imperative correction shapes that are also ordinary task instructions —
+“use … instead”, “change that…”, “stop using…”, “改成…” and “换成…” — are uncertain and
+therefore queue. Bare task uses such as “stop the server”, “cancel the job”, “hold on to
+the artifact” and “actually implement …” remain queued. The classifier is not a general
+semantic intent model; misses are expected and are safer than false steering.

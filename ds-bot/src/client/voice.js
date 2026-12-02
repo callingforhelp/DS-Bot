@@ -47,11 +47,27 @@ export async function transcribeUtterance({ speech, catalog, capture, isCurrent,
   }
 }
 
+export async function prepareVoiceMessage({ actions, sessionId, text }) {
+  let finalText = text.trim()
+  let refineFailed = false
+  if (finalText !== '' && typeof actions.voiceRefine === 'function') {
+    try {
+      const refined = await actions.voiceRefine(sessionId, finalText)
+      const refinedText = typeof refined === 'string' ? refined : refined?.text
+      if (typeof refinedText === 'string' && refinedText.trim() !== '') finalText = refinedText.trim()
+    } catch {
+      refineFailed = true
+      void actions.voiceDiag?.(sessionId, 'voice refinement failed; raw transcript used', 'error')
+    }
+  }
+  return { text: finalText, refineFailed }
+}
+
 // Voice-mode utterances use the same first-class shape as composer dictation:
 // the transcript is the message text and the recording rides as a WAV file.
 // If the host cannot stage files, the words still send and the pane says what
 // was lost instead of dropping the whole utterance.
-export async function sendVoiceMessage({ actions, sessionId, text, wave }) {
+export async function sendVoiceMessage({ actions, sessionId, text, wave, voiceInterruption = false, voiceInterruptionText }) {
   const files = []
   if (wave?.byteLength > 0 && typeof actions.stageFile === 'function') {
     try {
@@ -64,7 +80,11 @@ export async function sendVoiceMessage({ actions, sessionId, text, wave }) {
       actions.notice?.(t('Audio unavailable'))
     }
   }
-  return actions.send(sessionId, text, { files })
+  return actions.send(sessionId, text, {
+    files,
+    ...(voiceInterruption === true ? { voiceInterruption: true } : {}),
+    ...(voiceInterruption === true && typeof voiceInterruptionText === 'string' && voiceInterruptionText.trim() !== '' ? { voiceInterruptionText } : {}),
+  })
 }
 
 // Reads the reply until it lands, then consumes it once. The chat target can
@@ -362,23 +382,16 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
       wrap.removeAttribute('data-dragging')
     }
   }, [expanded, panelShown, panelOverlay, paneRight])
-  const submit = (text, wave) => {
+  const submit = (text, wave, controlText) => {
     const raw = text.trim()
+    const interruptionText = typeof controlText === 'string' && controlText.trim() !== '' ? controlText.trim() : raw
     setHeard(raw)
     setPhase('thinking')
     waiting.current = reply.current.split('|')[0]
     void (async () => {
-      let finalText = raw
-      if (raw !== '' && typeof actions.voiceRefine === 'function') {
-        try {
-          const refined = await actions.voiceRefine(sessionId, raw)
-          if (typeof refined?.text === 'string' && refined.text.trim() !== '') finalText = refined.text.trim()
-          if (finalText !== raw) setHeard(finalText)
-        } catch {
-          void actions.voiceDiag?.(sessionId, 'voice refinement failed; raw transcript used', 'error')
-        }
-      }
-      await sendVoiceMessage({ actions, sessionId, text: finalText, wave })
+      const prepared = await prepareVoiceMessage({ actions, sessionId, text: raw })
+      if (prepared.text !== raw) setHeard(prepared.text)
+      await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave, voiceInterruption: true, voiceInterruptionText: interruptionText })
     })().catch(() => setPhase('listening'))
   }
   const dictation = useDictation((text, final) => {
@@ -440,10 +453,10 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
         void actions.voiceTranscriptAppend?.(sessionId, role, text)
       },
       onLevel: (value) => { if (!disposed) orbRef.current?.style.setProperty('--bt-level', String(value)) },
-      onDelegation: ({ delegationId, query }) => {
+      onDelegation: ({ delegationId, query, rawText }) => {
         if (disposed || !query) return
         pendingDelegation.current = delegationId ?? null
-        submit(query)
+        submit(query, undefined, rawText)
       },
       onDiag: text => void actions.voiceDiag?.(sessionId, text, 'info'),
       onError: (msg) => {

@@ -24042,7 +24042,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
       sessionId: partFor(sessionId),
       text,
       ...options.images?.length ? { images: options.images } : {},
-      ...options.files?.length ? { files: options.files } : {}
+      ...options.files?.length ? { files: options.files } : {},
+      ...options.voiceInterruption === true ? { voiceInterruption: true } : {},
+      ...typeof options.voiceInterruptionText === "string" && options.voiceInterruptionText.trim() !== "" ? { voiceInterruptionText: options.voiceInterruptionText } : {}
     })),
     stageImage: (mediaType, data, name) => call2("stage-image", { mediaType, data, ...name ? { name } : {} }),
     stageFile: (name, data, mediaType) => call2("stage-file", { name, data, ...mediaType ? { mediaType } : {} }),
@@ -72727,7 +72729,7 @@ async function openLiveVoiceSession({
           delegatedThisTurn = true;
           const delegationId = event.delegation?.id ?? event.delegation_id ?? null;
           const query = String(event.delegation?.query ?? event.delegation?.input ?? event.delegation?.prompt ?? inputText2).trim();
-          onDelegation?.({ delegationId, query, event });
+          onDelegation?.({ delegationId, query, rawText: inputText2, event });
           break;
         }
         case "error":
@@ -72870,7 +72872,22 @@ async function transcribeUtterance({ speech, catalog, capture, isCurrent, ctl, s
     if (ctl.current === controller) ctl.current = null;
   }
 }
-async function sendVoiceMessage({ actions, sessionId, text, wave: wave2 }) {
+async function prepareVoiceMessage({ actions, sessionId, text }) {
+  let finalText = text.trim();
+  let refineFailed = false;
+  if (finalText !== "" && typeof actions.voiceRefine === "function") {
+    try {
+      const refined = await actions.voiceRefine(sessionId, finalText);
+      const refinedText = typeof refined === "string" ? refined : refined?.text;
+      if (typeof refinedText === "string" && refinedText.trim() !== "") finalText = refinedText.trim();
+    } catch {
+      refineFailed = true;
+      void actions.voiceDiag?.(sessionId, "voice refinement failed; raw transcript used", "error");
+    }
+  }
+  return { text: finalText, refineFailed };
+}
+async function sendVoiceMessage({ actions, sessionId, text, wave: wave2, voiceInterruption = false, voiceInterruptionText }) {
   const files = [];
   if (wave2?.byteLength > 0 && typeof actions.stageFile === "function") {
     try {
@@ -72883,7 +72900,11 @@ async function sendVoiceMessage({ actions, sessionId, text, wave: wave2 }) {
       actions.notice?.(t("Audio unavailable"));
     }
   }
-  return actions.send(sessionId, text, { files });
+  return actions.send(sessionId, text, {
+    files,
+    ...voiceInterruption === true ? { voiceInterruption: true } : {},
+    ...voiceInterruption === true && typeof voiceInterruptionText === "string" && voiceInterruptionText.trim() !== "" ? { voiceInterruptionText } : {}
+  });
 }
 function watchReply(read, watch2, consume) {
   let off = () => {
@@ -73162,23 +73183,16 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
       wrap2.removeAttribute("data-dragging");
     };
   }, [expanded, panelShown, panelOverlay, paneRight]);
-  const submit = (text, wave2) => {
+  const submit = (text, wave2, controlText) => {
     const raw = text.trim();
+    const interruptionText = typeof controlText === "string" && controlText.trim() !== "" ? controlText.trim() : raw;
     setHeard(raw);
     setPhase("thinking");
     waiting.current = reply.current.split("|")[0];
     void (async () => {
-      let finalText = raw;
-      if (raw !== "" && typeof actions.voiceRefine === "function") {
-        try {
-          const refined = await actions.voiceRefine(sessionId, raw);
-          if (typeof refined?.text === "string" && refined.text.trim() !== "") finalText = refined.text.trim();
-          if (finalText !== raw) setHeard(finalText);
-        } catch {
-          void actions.voiceDiag?.(sessionId, "voice refinement failed; raw transcript used", "error");
-        }
-      }
-      await sendVoiceMessage({ actions, sessionId, text: finalText, wave: wave2 });
+      const prepared = await prepareVoiceMessage({ actions, sessionId, text: raw });
+      if (prepared.text !== raw) setHeard(prepared.text);
+      await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave: wave2, voiceInterruption: true, voiceInterruptionText: interruptionText });
     })().catch(() => setPhase("listening"));
   };
   const dictation = useDictation((text, final) => {
@@ -73244,10 +73258,10 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
       onLevel: (value) => {
         if (!disposed) orbRef.current?.style.setProperty("--bt-level", String(value));
       },
-      onDelegation: ({ delegationId, query }) => {
+      onDelegation: ({ delegationId, query, rawText }) => {
         if (disposed || !query) return;
         pendingDelegation.current = delegationId ?? null;
-        submit(query);
+        submit(query, void 0, rawText);
       },
       onDiag: (text) => void actions.voiceDiag?.(sessionId, text, "info"),
       onError: (msg) => {

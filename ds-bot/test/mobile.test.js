@@ -606,6 +606,105 @@ test('stage-file validates inputs, uploads via fileUploads after handoffForegrou
   await stop()
 })
 
+test('voice interruption classification steers only high-confidence voice interruptions into a running turn', async () => {
+  const { ctx, rt, call, sent, stop } = start()
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const prevGet = ctx.get
+  const agent = { status: 'running', inbox: { nextTurn: [{}, {}], nextStep: [{}] } }
+  ctx.get = name => (name === 'agents' ? { get: id => (id === sessionId ? agent : undefined) } : prevGet(name))
+  const notes = []
+  const previousNote = rt.noteFailure
+  rt.noteFailure = (entry) => {
+    notes.push(entry)
+    return previousNote?.(entry)
+  }
+
+  const before = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })).ok, true)
+  const steered = sent.slice(before).find(entry => entry.prompt !== undefined).prompt
+  assert.equal(steered.mode, 'steer')
+  const steerNote = notes.find(entry => entry.source === 'voice-interruption')
+  assert.ok(steerNote)
+  assert.match(steerNote.text, /decision=steer/)
+  assert.match(steerNote.text, /queued=3/)
+  assert.equal(steerNote.text.includes('other file'), false, 'diagnostics must not copy the utterance')
+  const noteCount = () => notes.filter(entry => entry.source === 'voice-interruption').length
+
+  const refinedBefore = sent.length
+  assert.equal((await call('send', {
+    sessionId: chief,
+    text: 'Use the other file',
+    voiceInterruption: true,
+    voiceInterruptionText: 'wait, use the other file',
+  })).ok, true)
+  assert.equal(sent.slice(refinedBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'steer', 'the raw spoken control phrase survives transcript refinement')
+
+  const beforeOrdinaryNoteCount = noteCount()
+  const ordinaryBefore = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Stop the server on port 3000', voiceInterruption: true })).ok, true)
+  assert.equal(sent.slice(ordinaryBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'queue')
+  assert.equal(noteCount(), beforeOrdinaryNoteCount, 'ordinary voice work must not flood the diagnostics log')
+
+  const explicitBefore = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Stop the server on port 3000', mode: 'steer', voiceInterruption: true })).ok, true)
+  assert.equal(sent.slice(explicitBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'steer', 'automatic classification must not downgrade an explicit steer')
+
+  const unmarkedBefore = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Wait, use the other file' })).ok, true)
+  assert.equal(sent.slice(unmarkedBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'queue')
+
+  agent.status = 'idle'
+  const idleBefore = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })).ok, true)
+  assert.equal(sent.slice(idleBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'queue')
+
+  const previousIsLocalCliSession = rt.isLocalCliSession
+  rt.isLocalCliSession = () => true
+  agent.status = 'running'
+  const localBefore = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })).ok, true)
+  assert.equal(sent.slice(localBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'queue', 'a local CLI turn stays queue-only')
+  rt.isLocalCliSession = previousIsLocalCliSession
+  await stop()
+})
+
+test('voice interruption steering falls back to queue with the same prompt request', async () => {
+  const { ctx, rt, call, sent, stop } = start()
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const prevGet = ctx.get
+  const agent = { status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  ctx.get = name => (name === 'agents' ? { get: id => (id === sessionId ? agent : undefined) } : prevGet(name))
+  const notes = []
+  const previousNote = rt.noteFailure
+  rt.noteFailure = (entry) => {
+    notes.push(entry)
+    return previousNote?.(entry)
+  }
+  const originalPrompt = ctx.sessionController.prompt
+  let refuseSteer = true
+  ctx.sessionController.prompt = async (request) => {
+    if (refuseSteer && request.mode === 'steer') {
+      refuseSteer = false
+      sent.push({ sessionId: request.sessionId, prompt: request })
+      throw Object.assign(new Error('current turn no longer accepts steering'), { code: 'session/steer-unavailable' })
+    }
+    return originalPrompt(request)
+  }
+
+  const before = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })).ok, true)
+  const prompts = sent.slice(before).filter(entry => entry.prompt !== undefined).map(entry => entry.prompt)
+  assert.deepEqual(prompts.map(prompt => prompt.mode), ['steer', 'queue'])
+  assert.equal(prompts[0].requestId, prompts[1].requestId)
+  const fallbackNote = notes.find(entry => entry.source === 'voice-interruption')
+  assert.ok(fallbackNote)
+  assert.match(fallbackNote.text, /mode=queue/)
+  assert.match(fallbackNote.text, /outcome=steer-unavailable/)
+  await stop()
+})
+
 test('image endpoint passes throughSeq from resolveAgent to sessionController.page for strict DSH compatibility', async () => {
   const { ctx, call, history, stop } = start()
   const { chief } = await team(call)

@@ -373,7 +373,7 @@ export async function openLiveVoiceSession({
           delegatedThisTurn = true
           const delegationId = event.delegation?.id ?? event.delegation_id ?? null
           const query = String(event.delegation?.query ?? event.delegation?.input ?? event.delegation?.prompt ?? inputText).trim()
-          onDelegation?.({ delegationId, query, event })
+          onDelegation?.({ delegationId, query, rawText: inputText, event })
           break
         }
         case 'error':
