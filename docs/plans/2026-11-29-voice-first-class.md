@@ -214,3 +214,44 @@ the DSH slots registry (the full registry scan was not yet done), or accept that
 player rendering needs a different hook — and if none exists, that is a hard-rule-1
 finding to report, not work around. Interim truth: audio files open/playback through
 the generic file chip's download path — functional, not first-class.
+
+## Rendering implementation — second build session (2026-12-02)
+
+The finer-slot scan ended in a negative but useful result: `conversation.chat.user.content`
+is a whole-message factory, not a per-attachment slot, and its DSH implementation renders
+all non-image files as one generic attachment row. DS Bot already owns the user-message row
+through `conversation.chat.node` for both modern and legacy DSH versions, so the legitimate
+seam is DS Bot's own row renderer rather than a DSH patch.
+
+Implemented shape:
+- In the modern host-factory path, audio file entries are removed from the attachment list
+  passed to the host. A message whose content is only voice attachments plus transcription
+  renders as one voice bubble: player plus host-ruled transcript. Mixed messages render the
+  players beside the same bubble while ordinary files and images still go through DSH's
+  factory unchanged.
+- In the legacy projection path, DS Bot already draws attachments itself; audio entries render
+  as the same player in their original attachment order.
+- The player is lazy: rendering a transcript row downloads nothing. On first play it fetches
+  bytes through the existing authenticated `file-download` client channel, chunked with
+  `fileChunks`, creates an object URL, and owns play/pause/seek cleanup. Starting one voice
+  message pauses another.
+- Because DSH's durable file reference does not preserve browser media types after restart,
+  audio recognition is shared in `src/shared/audio-files.js`: explicit `audio/*` metadata wins,
+  and common unambiguous audio extensions are the durable fallback. `.mp4` and `.webm` remain
+  video/ambiguous files, while `.weba` is audio-only WebM. `file-download` now returns audio
+  MIME types for these extensions.
+- The transcription remains the canonical text in the same user message. Copy, search,
+  compaction, restart and token accounting therefore remain unchanged.
+
+Trade-off accepted at this seam: on modern DSH, mixed non-audio files and audio files cannot
+interleave exactly because the host factory is monolithic. Audio players render in their own
+row before the host's ordinary attachment row; the legacy path preserves exact order. This is
+a rendering-order limitation only, not a content or persistence change.
+
+Verification for this increment: failing-first tests covered modern user-message rendering,
+filename-based voice recognition, and `file-download` WAV metadata. After implementation the
+targeted user-message, voice-message, mobile and i18n suites pass (75/75), the generated
+client check passes, lint exits 0, and the focused style/theme/motion suites pass (54/54). The full suite was also run; its failures are in
+pre-existing unrelated host/bench areas and are reproduced individually without touching the
+voice path (details in the session handoff). No live-build playback verification has happened
+yet; that remains the next end-to-end check.

@@ -158,6 +158,59 @@ test('text blocks join as the host joins them, and no facts are made up', () => 
   assert.deepEqual(JSON.parse(JSON.stringify(input.facts)), {})
 })
 
+test('a voice-only message is one bubble with the player and its transcript', () => {
+  fresh()
+  const voice = { attachmentId: 'voice-1', name: 'voice-message-1.wav', bytes: 1200 }
+  const { props, drawn } = hostProps([
+    { type: 'file', attachment: voice }, { type: 'text', text: 'the spoken words' },
+  ])
+  const tree = expand(render(current, props), ['VoiceAudio'])
+  assert.equal(drawn.some(item => item.name === 'conversation.chat.user.content'), false, 'a pure voice message does not split through the generic content factory')
+  const textFactory = drawn.find(item => item.name === 'conversation.user.text')
+  assert.ok(textFactory, 'the transcript still uses the host user-text rules')
+  assert.equal(textFactory.input.text, 'the spoken words')
+  const bubble = find(tree, node => node.props?.className === 'bt-voice-message')
+  assert.equal(bubble.length, 1, 'one unified voice bubble renders')
+  assert.equal(find(bubble, node => node.props?.className === 'bt-voice-clip').length, 1, 'the player lives inside that bubble')
+  assert.equal(find(bubble, node => node.props?.['data-text-interaction-source'] !== undefined).length, 1, 'the transcript remains quotable')
+  assert.equal(find(tree, node => node.props?.className === 'bt-voice-clip')[0].props['data-audio-state'], 'idle', 'audio bytes are not downloaded before the user plays them')
+})
+
+test('a voice file leaves the host file lane and renders as an audio player beside the transcript', () => {
+  fresh()
+  const voice = { attachmentId: 'voice-1', name: 'voice-message-1.wav', bytes: 1200 }
+  const pdf = { attachmentId: 'pdf-1', name: 'notes.pdf', bytes: 10 }
+  const { props, drawn } = hostProps([
+    { type: 'file', attachment: voice }, { type: 'file', attachment: pdf }, { type: 'text', text: 'the spoken words' },
+  ])
+  const tree = expand(render(current, props), ['VoiceAudio'])
+  const { input } = drawn.find(item => item.name === 'conversation.chat.user.content')
+  assert.deepEqual(JSON.parse(JSON.stringify(input.content.attachments)), [{ type: 'file', file: pdf }], 'ordinary files still use the host attachment row')
+  assert.equal(input.content.text, 'the spoken words', 'the transcription stays canonical inside the same bubble')
+  const players = find(tree, node => node.props?.className === 'bt-voice-clip')
+  assert.equal(players.length, 1)
+  assert.equal(players[0].props['data-audio-state'], 'idle')
+})
+
+test('every common audio attachment filename is a player, while other files stay chips', () => {
+  for (const name of ['voice.wav', 'note.mp3', 'memo.m4a', 'sound.ogg', 'music.flac', 'compressed.weba']) {
+    fresh()
+    const file = { attachmentId: `a-${name}`, name, bytes: 4 }
+    const { props, drawn } = hostProps([{ type: 'file', attachment: file }, { type: 'text', text: 'x' }])
+    const tree = render(current, props)
+    assert.equal(drawn.some(item => item.name === 'conversation.chat.user.content'), false, `${name} should leave the generic file lane`)
+    assert.equal(find(tree, node => node.type?.name === 'VoiceAudio').length, 1, `${name} should render as audio`)
+  }
+  for (const videoName of ['clip.mp4', 'movie.webm']) {
+    fresh()
+    const video = { attachmentId: `video-${videoName}`, name: videoName, bytes: 4 }
+    const { props, drawn } = hostProps([{ type: 'file', attachment: video }, { type: 'text', text: 'x' }])
+    render(current, props)
+    const contentCall = drawn.find(item => item.name === 'conversation.chat.user.content')
+    assert.deepEqual(JSON.parse(JSON.stringify(contentCall.input.content.attachments)), [{ type: 'file', file: video }], `${videoName} is video or ambiguous, so it stays a file chip`)
+  }
+})
+
 test('the shell keeps the time, the copy of the whole text and the steering mark', () => {
   fresh()
   const text = lines(60)

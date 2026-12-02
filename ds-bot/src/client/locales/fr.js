@@ -1,6 +1,9 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  'Could not load this audio': 'Impossible de charger cet audio',
+  'Play audio': 'Lire l’audio',
+  'Pause audio': 'Mettre l’audio en pause',
   'Auto review': 'Validation automatique',
   'Session only': 'Cette session uniquement',
   'Permission preset': 'Préréglage de permissions',

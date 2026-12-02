@@ -1,13 +1,14 @@
 import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import * as ui from './dsh-primitives.js'
 import { fileChunks } from '../shared/file-chunks.js'
+import { audioMediaType, isAudioFile } from '../shared/audio-files.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { imPlatform } from '../shared/im-platforms.js'
 import { mentionSpans } from '../shared/mentions.js'
 import { detectSecrets, maskSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { call } from './api.js'
 import { BotMark } from './mark.js'
-import { CheckIcon, CopyIcon, EyeIcon, FileIcon, HideIcon } from './icons.js'
+import { CheckIcon, CopyIcon, EyeIcon, FileIcon, HideIcon, PauseIcon, ResumeIcon, SpinnerIcon } from './icons.js'
 import { dateLocale, t } from './i18n.js'
 import { noHover } from './motion.js'
 import { clockLabel, messageClock } from './text.js'
@@ -168,13 +169,159 @@ export function BotMention({ node, raw, interactive, sessionId, useRoster, actio
     : h('span', { className: 'bt-umention', 'data-static': '', title: `@${bot.name}` }, mark, node.data.label)
 }
 
-function Attachments({ attachments, renderMessageImages }) {
+const fileOf = attachment => attachment?.file ?? attachment?.attachment
+const audioAttachment = attachment => attachment?.type === 'file' && isAudioFile(fileOf(attachment))
+const splitAudioAttachments = (attachments) => {
+  const audio = []
+  const rest = []
+  for (const attachment of attachments ?? []) (audioAttachment(attachment) ? audio : rest).push(attachment)
+  return { audio, rest }
+}
+
+const voiceTime = (value) => {
+  if (!Number.isFinite(value) || value < 0) return '--:--'
+  const total = Math.floor(value)
+  const minutes = Math.floor(total / 60)
+  const seconds = String(total % 60).padStart(2, '0')
+  return minutes < 60
+    ? `${minutes}:${seconds}`
+    : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}:${seconds}`
+}
+
+let activeVoiceAudio = null
+
+function VoiceAudio({ file, sessionId, actions }) {
+  const [clip, setClip] = useState(null)
+  const [failed, setFailed] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const [time, setTime] = useState(0)
+  const [duration, setDuration] = useState(undefined)
+  const audioRef = useRef(null)
+  const urlRef = useRef(null)
+  const mountedRef = useRef(true)
+  useEffect(() => () => {
+    mountedRef.current = false
+    if (audioRef.current !== null) {
+      if (activeVoiceAudio === audioRef.current) activeVoiceAudio = null
+      audioRef.current.pause()
+    }
+    if (urlRef.current !== null) URL.revokeObjectURL(urlRef.current)
+  }, [])
+  const loadAndPlay = async () => {
+    if (loading) return
+    setLoading(true)
+    try {
+      let url = urlRef.current
+      if (url === null) {
+        const parts = []
+        let mime = audioMediaType(file.name) ?? 'application/octet-stream'
+        for await (const part of fileChunks(call, { sessionId, attachmentId: file.attachmentId })) {
+          parts.push(part.data)
+          if (typeof part.mime === 'string' && part.mime !== '') mime = part.mime
+        }
+        url = URL.createObjectURL(new Blob(parts, { type: mime }))
+        if (!mountedRef.current) {
+          URL.revokeObjectURL(url)
+          return
+        }
+        urlRef.current = url
+        setClip({ url })
+      }
+      const audio = audioRef.current
+      if (audio === null) return
+      if (activeVoiceAudio !== null && activeVoiceAudio !== audio) activeVoiceAudio.pause()
+      activeVoiceAudio = audio
+      audio.src = url
+      await audio.play()
+    } catch {
+      if (mountedRef.current) {
+        setFailed(true)
+        actions?.notice?.(t('Could not load this audio'))
+      }
+    } finally {
+      if (mountedRef.current) setLoading(false)
+    }
+  }
+  const seekable = clip !== null && !failed
+  const toggle = () => {
+    const audio = audioRef.current
+    if (audio === null || loading || failed) return
+    if (playing) {
+      audio.pause()
+      return
+    }
+    if (clip === null) {
+      void loadAndPlay()
+      return
+    }
+    if (activeVoiceAudio !== null && activeVoiceAudio !== audio) activeVoiceAudio.pause()
+    activeVoiceAudio = audio
+    void audio.play().catch(() => {
+      setFailed(true)
+      actions?.notice?.(t('Could not load this audio'))
+    })
+  }
+  const state = failed ? 'failed' : playing ? 'playing' : loading ? 'loading' : clip === null ? 'idle' : 'ready'
+  const actionLabel = playing ? t('Pause audio') : t('Play audio')
+  return h('span', { className: 'bt-voice-clip', 'data-audio-state': state, title: file.name },
+    h('audio', {
+      ref: audioRef,
+      src: clip?.url,
+      preload: 'metadata',
+      hidden: true,
+      onLoadedMetadata: event => setDuration(event.currentTarget.duration),
+      onTimeUpdate: event => setTime(event.currentTarget.currentTime),
+      onPlay: () => setPlaying(true),
+      onPause: (event) => {
+        if (activeVoiceAudio === event.currentTarget) activeVoiceAudio = null
+        setPlaying(false)
+      },
+      onEnded: (event) => {
+        event.currentTarget.currentTime = 0
+        setTime(0)
+        setPlaying(false)
+        if (activeVoiceAudio === event.currentTarget) activeVoiceAudio = null
+      },
+      onError: () => {
+        setFailed(true)
+        actions?.notice?.(t('Could not load this audio'))
+      },
+    }),
+    h('button', {
+      type: 'button',
+      className: 'bt-voice-clip-button',
+      'aria-label': actionLabel,
+      title: actionLabel,
+      disabled: loading || failed,
+      onClick: toggle,
+    }, failed ? h(FileIcon) : playing ? h(PauseIcon) : loading ? h(SpinnerIcon) : h(ResumeIcon)),
+    h('input', {
+      className: 'bt-voice-clip-progress',
+      type: 'range',
+      min: 0,
+      max: Number.isFinite(duration) && duration > 0 ? duration : 1,
+      step: 0.01,
+      value: Number.isFinite(duration) && duration > 0 ? Math.min(time, duration) : 0,
+      disabled: !seekable,
+      'aria-label': file.name,
+      onChange: (event) => {
+        const next = Number(event.target.value)
+        if (audioRef.current !== null && Number.isFinite(next)) audioRef.current.currentTime = next
+        setTime(Number.isFinite(next) ? next : 0)
+      },
+    }),
+    h('span', { className: 'bt-voice-clip-time' }, voiceTime(Number.isFinite(duration) ? time : undefined), ' / ', voiceTime(duration)))
+}
+
+function Attachments({ attachments, renderMessageImages, sessionId, actions }) {
   const compact = attachments.length > 1
   return h('div', { className: 'bt-uattach' }, attachments.map((block, index) => {
     if (block.type === 'image') {
       return renderMessageImages ? h(Fragment, { key: index }, renderMessageImages({ images: [{ attachment: block.attachment }], align: 'end', compact })) : null
     }
     const file = block.attachment
+    if (isAudioFile(file)) return h(VoiceAudio, { key: file.attachmentId ?? index, file, sessionId, actions })
     const meta = [ui.fileExtension?.(file.name)?.toUpperCase().slice(0, 8), ui.fileSizeText?.(file.bytes)].filter(Boolean).join(' · ')
     return h('span', { key: index, className: 'bt-ufile', title: file.name },
       ui.FileTypeIcon ? h(ui.FileTypeIcon, { path: file.name, className: 'bt-ufile-icon' }) : null,
@@ -281,7 +428,7 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     actions,
   })
   return h(Fragment, null,
-    attachments.length > 0 ? h(Attachments, { attachments, renderMessageImages }) : null,
+    attachments.length > 0 ? h(Attachments, { attachments, renderMessageImages, sessionId, actions }) : null,
     text !== '' || rest.length > 0 ? h('div', { className: 'bt-ubody', title: clock(data.time), 'data-folded': folded || undefined, 'data-text-interaction-source': text !== '' ? '' : undefined, onClick },
       control ? h('div', { className: 'bt-fold-body' }, body) : body,
       control,
@@ -294,19 +441,34 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
 // mentions) and the other blocks, in its own bubble. The fold control sits under it.
 // The reference line is DS Bot's, so the fold's fade lands on the text, the last thing
 // the factory draws.
-function HostContent({ data, prepared, shown, folded, control, loadImage, renderFactorySlot, onClick }) {
+function HostContent({ data, prepared, shown, folded, control, loadImage, renderFactorySlot, sessionId, actions, onClick }) {
   const referenceLabels = data.referenceLabels ?? []
+  const { audio, rest } = splitAudioAttachments(prepared.attachments)
+  const players = audio.map((attachment, index) => h(VoiceAudio, { key: fileOf(attachment)?.attachmentId ?? index, file: fileOf(attachment), sessionId, actions }))
+  const references = referenceLabels.length > 0 ? h('div', { className: 'bt-urefs' }, t('Referenced {labels}', { labels: referenceLabels.join(t(', ')) })) : null
+  if (players.length > 0 && rest.length === 0 && prepared.extraBlocks.length === 0) {
+    const transcript = renderFactorySlot('conversation.user.text', { text: shown, facts: prepared.facts, interactive: true })
+    const bubble = h('div', { className: 'bt-voice-message', 'data-folded': folded || undefined },
+      h('div', { className: 'bt-voice-clip-row' }, players),
+      h('div', { className: 'bt-voice-transcript', 'data-text-interaction-source': '' }, transcript))
+    return h(Fragment, null,
+      h('div', { className: 'bt-uhost', title: clock(data.time), onClick },
+        control ? h('div', { className: 'bt-fold-body' }, bubble) : bubble,
+        control),
+      references)
+  }
   const content = renderFactorySlot('conversation.chat.user.content', {
-    content: { text: shown, attachments: prepared.attachments, extraBlocks: prepared.extraBlocks },
+    content: { text: shown, attachments: rest, extraBlocks: prepared.extraBlocks },
     loadImage,
     facts: prepared.facts,
     interactive: true,
   })
   return h(Fragment, null,
+    players.length > 0 ? h('div', { className: 'bt-uattach' }, players) : null,
     h('div', { className: 'bt-uhost', title: clock(data.time), 'data-folded': folded || undefined, onClick },
       control ? h('div', { className: 'bt-fold-body' }, content) : content,
       control),
-    referenceLabels.length > 0 ? h('div', { className: 'bt-urefs' }, t('Referenced {labels}', { labels: referenceLabels.join(t(', ')) })) : null)
+    references)
 }
 
 const USER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'imVia', 'apiVia', 'api']
@@ -371,7 +533,7 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
     h('div', { className: 'bt-ustack' },
       prepared === undefined
         ? h(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill })
-        : h(HostContent, { ...fold, prepared, loadImage, renderFactorySlot }),
+        : h(HostContent, { ...fold, prepared, loadImage, renderFactorySlot, sessionId, actions }),
       (sentAt || via) ? h('div', { className: 'bt-utime', title: clockLabel(data.time) }, ...(via ? [h(ViaTag, { key: 'via', via })] : []), sentAt) : null),
     text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyButton, { text: copyText })))
 }
@@ -398,6 +560,21 @@ export const USER_MESSAGE_CSS = `
 .bt-ufile-text{display:flex;flex-direction:column;min-width:0}
 .bt-ufile-name{font-size:14px;line-height:22px;font-weight:500;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ufile-meta{font-size:12px;line-height:15px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-voice-message{max-width:100%;box-sizing:border-box;background:var(--bt-user);color:var(--bt-user-ink);border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:8px;font-size:var(--dsh-content-font-size,14px);line-height:calc(var(--dsh-content-font-size,14px) + 10px)}
+.bt-voice-clip-row{display:flex;flex-wrap:wrap;gap:8px;max-width:100%}
+.bt-voice-clip{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:280px;max-width:100%;min-height:56px;padding:8px 10px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-ink)}
+.bt-voice-message .bt-voice-clip{border-color:color-mix(in srgb,var(--bt-user-ink) 22%,transparent);background:color-mix(in srgb,var(--bt-user-ink) 7%,transparent);color:inherit}
+.bt-voice-clip-button{flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:50%;corner-shape:round;background:var(--bt-accent);color:var(--bt-accent-ink);cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-voice-clip-button:disabled{background:var(--bt-hover);color:var(--bt-ink-3);cursor:default}
+.bt-voice-message .bt-voice-clip-button:disabled{background:color-mix(in srgb,var(--bt-user-ink) 12%,transparent);color:color-mix(in srgb,var(--bt-user-ink) 48%,transparent)}
+.bt-voice-clip-button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-voice-clip-button svg{width:16px;height:16px}
+.bt-voice-clip-progress{flex:1;min-width:0;height:28px;margin:0;accent-color:var(--bt-accent);cursor:pointer}
+.bt-voice-clip-progress:disabled{cursor:default;opacity:.55}
+.bt-voice-clip-time{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-voice-message .bt-voice-clip-time{color:inherit;opacity:.66}
+.bt-voice-transcript{padding:0 4px 2px;white-space:pre-wrap;word-break:break-word;text-wrap:pretty;text-autospace:normal}
+.bt-voice-transcript a{color:inherit}
 .bt-pfiles{display:flex;flex-wrap:wrap;gap:8px;max-width:100%}
 .bt-pfiles-row{display:flex;align-items:flex-end;gap:8px;max-width:100%}
 .bt-pfiles-row>.bt-lead{margin-bottom:3px}

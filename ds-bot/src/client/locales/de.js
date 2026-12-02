@@ -1,6 +1,9 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
+  'Could not load this audio': 'Dieses Audio konnte nicht geladen werden',
+  'Play audio': 'Audio abspielen',
+  'Pause audio': 'Audio pausieren',
   'Auto review': 'Automatische Prüfung',
   'Session only': 'Nur diese Sitzung',
   'Permission preset': 'Berechtigungsprofil',
