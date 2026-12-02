@@ -365,7 +365,18 @@ live service's event ordering:
   `/api/bot` send endpoint and the real host classifier. “wait, use the other file” reaches
   `sessionController.prompt` as `mode: 'steer'` and shows **Interrupting…**;
   “when you're done, use the other file” reaches it as `mode: 'queue'` and still shows
-  **Queued** after the 2.6-second transient note timeout.
+  **Queued** after the 2.6-second transient note timeout. A second fixture drives the
+  GPT-Live data-channel events: the delegation arrives after only “wait, use ” and its
+  clean query is “Use the other file”, then the trailing transcript delta completes the
+  raw utterance. The host still receives enough raw control text to steer while the
+  canonical message remains the clean query.
+
+  A full mock-model bench then validated the path against a real DSH Web 0.2.2-rc.5
+  agent loop in Chromium. The steered utterance was admitted into the active turn
+  (both user entries had the same turn number), the endpoint returned `steered` and
+  the pane showed **Interrupting…**. An ordinary utterance returned `queued`, the
+  pane showed **Queued**, and its user entry started the following turn after the
+  active turn completed. The browser console stayed clean.
 
 What remains outside this slice is unchanged: no real-microphone or paid live-service
 validation is claimed, streaming ASR and true audio barge-in are still separate projects,

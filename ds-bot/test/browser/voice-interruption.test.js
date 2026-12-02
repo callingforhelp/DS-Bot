@@ -75,9 +75,25 @@ const voiceBundle = () => (bundlePromise ??= build({
       })
       const actions = {
         ...base,
-        voiceStatus: undefined,
-        voiceSessionCreate: undefined,
-        voiceSessionClose: undefined,
+        voiceStatus: async () => window.fakeLive?.enabled === true
+          ? {
+              available: true,
+              provider: 'openai',
+              model: 'gpt-live-fake',
+              models: ['gpt-live-fake'],
+              defaultVoice: 'stella',
+              voices: ['stella'],
+              standby: { enabled: true, wakePolicy: 'speech', idleTimeoutS: 300, vadThreshold: 0.5 },
+            }
+          : { available: false },
+        voiceSessionCreate: async payload => ({
+          liveSessionId: 'fake-live-1',
+          sdp: 'fake-sdp',
+          model: payload?.model ?? 'gpt-live-fake',
+          voice: payload?.voice ?? 'stella',
+          standby: { enabled: true, wakePolicy: 'speech', idleTimeoutS: 300, vadThreshold: 0.5 },
+        }),
+        voiceSessionClose: async () => ({ closed: true }),
         voiceRefine: async (sessionId, text) => ({ text }),
         speech: () => null,
         voiceSetup: () => null,
@@ -206,7 +222,64 @@ async function launchBrowser(t) {
   }
 }
 
-async function voiceFixture(t) {
+
+async function installFakeLive(page) {
+  await page.evaluate(() => {
+    const store = { enabled: true, pcs: [], events: [] }
+    Object.defineProperty(window, 'fakeLive', { value: store, configurable: true })
+    class FakeTrack {
+      constructor() {
+        this.kind = 'audio'
+        this.label = 'fake microphone'
+        this.readyState = 'live'
+        this.enabled = true
+        this.muted = false
+      }
+      stop() { this.readyState = 'ended' }
+      getSettings() { return { sampleRate: 48000 } }
+    }
+    class FakeMediaStream {
+      constructor() { this.tracks = [new FakeTrack()] }
+      getTracks() { return this.tracks }
+      getAudioTracks() { return this.tracks }
+    }
+    class FakeDataChannel {
+      constructor() { this.readyState = 'open' }
+      send() {}
+      close() { this.readyState = 'closed' }
+    }
+    class FakeRTCPeerConnection {
+      constructor() {
+        this.iceGatheringState = 'complete'
+        this.connectionState = 'connected'
+        this.iceConnectionState = 'connected'
+        this.localDescription = null
+        store.pcs.push(this)
+        store.pc = this
+      }
+      addTrack() {}
+      createDataChannel() {
+        this.dataChannel = new FakeDataChannel()
+        return this.dataChannel
+      }
+      async createOffer() { return { type: 'offer', sdp: 'v=0\r\nfake-offer' } }
+      async setLocalDescription(description) { this.localDescription = description }
+      async setRemoteDescription() {}
+      close() { this.connectionState = 'closed' }
+    }
+    Object.defineProperty(window, 'RTCPeerConnection', { value: FakeRTCPeerConnection, configurable: true, writable: true })
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: async () => new FakeMediaStream() },
+      configurable: true,
+    })
+    store.emit = event => {
+      store.events.push(event)
+      store.pc?.dataChannel?.onmessage?.({ data: JSON.stringify(event) })
+    }
+  })
+}
+
+async function voiceFixture(t, { live = false } = {}) {
   const host = startHost(t)
   const state = await host.call('state', {})
   assert.equal(state.ok, true)
@@ -222,8 +295,10 @@ async function voiceFixture(t) {
   const page = await browser.newPage({ viewport: { width: 900, height: 620 } })
   await page.goto(`http://127.0.0.1:${host.server.address().port}/`)
   await page.waitForFunction(() => typeof window.renderVoice === 'function')
+  if (live) await installFakeLive(page)
   await page.evaluate(id => window.renderVoice(id), chief)
-  await page.waitForFunction(() => window.fakeRecognition.started != null, null, { timeout: 5_000 })
+  if (live) await page.waitForFunction(() => window.fakeLive?.pc?.dataChannel != null, null, { timeout: 5_000 })
+  else await page.waitForFunction(() => window.fakeRecognition.started != null, null, { timeout: 5_000 })
   return { ...host, agent, chief, page, sessionId }
 }
 
@@ -261,4 +336,29 @@ test('a spoken deferral stays queued through the real client/host path and the U
   // because the wait behind running work can be much longer.
   await fixture.page.waitForTimeout(2_900)
   assert.equal(await note.isVisible(), true)
+})
+
+test('a GPT-Live delegation uses the complete raw transcript for steering while sending the clean query', async (t) => {
+  const fixture = await voiceFixture(t, { live: true })
+  if (!fixture) return
+  await fixture.page.waitForFunction(() => window.fakeLive?.pc?.dataChannel != null, null, { timeout: 5_000 })
+  await fixture.page.evaluate(async () => {
+    const emit = event => window.fakeLive.emit(event)
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+    emit({ type: 'session.started' })
+    emit({ type: 'input_audio_buffer.speech_started' })
+    await pause(20)
+    emit({ type: 'conversation.item.input_audio_transcription.delta', delta: 'wait, use ' })
+    await pause(20)
+    emit({ type: 'session.delegation.created', delegation: { id: 'del_live', type: 'client', query: 'Use the other file' } })
+    await pause(120)
+    emit({ type: 'conversation.item.input_audio_transcription.delta', delta: 'the other file' })
+    await pause(20)
+    emit({ type: 'session.input_transcript.done' })
+  })
+  const prompt = await waitForPrompt(fixture.sent)
+  assert.equal(prompt.mode, 'steer')
+  assert.equal(prompt.sessionId, fixture.sessionId)
+  assert.equal(prompt.content[0]?.text, 'Use the other file')
+  await fixture.page.getByText('Interrupting…').waitFor({ timeout: 2_000 })
 })
