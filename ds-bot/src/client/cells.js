@@ -699,7 +699,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const hasRich = typeof renderUserAttachments === 'function' && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0)
   const files = row.fileRefs ?? []
   const attachments = hasRich ? renderUserAttachments(row) : files.length > 0
-    ? h(Attachments, { sessionId, attachments: files.map(attachment => ({ type: 'file', attachment })) })
+    ? h(Attachments, { sessionId, actions, attachments: files.map(attachment => ({ type: 'file', attachment })) })
     : null
   const showBubble = Boolean(body || code !== undefined || (!hasRich && row.images))
   const hasMeta = row.via !== undefined || (showTime && Number.isFinite(row.time))

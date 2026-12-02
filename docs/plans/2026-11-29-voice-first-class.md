@@ -215,27 +215,66 @@ player rendering needs a different hook — and if none exists, that is a hard-r
 finding to report, not work around. Interim truth: audio files open/playback through
 the generic file chip's download path — functional, not first-class.
 
-## Rendering resolution on the 2026-12-02 integration branch
+## Rendering implementation — second build session (2026-12-02)
 
-The finer slot is DS Bot's existing ownership of the user row, not a new DSH patch or
-message-content registry. On current DSH, `conversation.chat.user.content` still owns
-text and ordinary attachments, but audio file attachments are removed from the
-attachment list handed to that factory and drawn by DS Bot itself immediately above
-the host bubble. On the older projection path, DS Bot already drew attachments and now
-uses the same component there. This preserves the host path for images, ordinary files,
-text rules, folding, quote/copy behavior and non-audio blocks; no DSH file is patched.
+The finer-slot scan ended in a negative but useful result: `conversation.chat.user.content`
+is a whole-message factory, not a per-attachment slot, and its DSH implementation renders
+all non-image files as one generic attachment row. DS Bot already owns the user-message row
+through `conversation.chat.node` for both modern and legacy DSH versions, so the legitimate
+seam is DS Bot's own row renderer rather than a DSH patch.
 
-The player is a native `<audio controls>` whose source is a short-lived object URL
-assembled through the existing authorized `file-download` / `fileChunks` lane. It does
-not introduce a second byte lane or bypass session ownership. Two integration defects
-were fixed before rendering: durable DSH file references do not carry the browser MIME,
-so audio recognition falls back to the filename extension; and `file-download` now
-types `.wav` as `audio/wav` rather than `application/octet-stream`.
+Implemented shape:
+- In the modern host-factory path, audio file entries are removed from the attachment list
+  passed to the host. A message whose content is only voice attachments plus transcription
+  renders as one voice bubble: player plus host-ruled transcript. Mixed messages render the
+  players beside the same bubble while ordinary files and images still go through DSH's
+  factory unchanged.
+- In the legacy projection path, DS Bot already draws attachments itself; audio entries render
+  as the same player in their original attachment order.
+- The player is lazy: rendering a transcript row downloads nothing. On first play it fetches
+  bytes through the existing authenticated `file-download` client channel, chunked with
+  `fileChunks`, creates an object URL, and owns play/pause/seek cleanup. Starting one voice
+  message pauses another. React deliberately does not rewrite the audio element's `src`:
+  the first click assigns it imperatively because even rewriting the same URL starts a new
+  load and aborts that play request.
+- Because DSH's durable file reference does not preserve browser media types after restart,
+  audio recognition is shared in `src/shared/audio-files.js`: explicit `audio/*` metadata wins,
+  and common unambiguous audio extensions are the durable fallback. `.mp4` and `.webm` remain
+  video/ambiguous files, while `.weba` is audio-only WebM. `file-download` now returns audio
+  MIME types for these extensions.
+- The transcription remains the canonical text in the same user message. Copy, search,
+  compaction, restart and token accounting therefore remain unchanged.
 
-Verified in Chromium with a valid WAV served through the `file-download` response
-shape: the transcript text remains visible, the audio row becomes a blob-backed native
-control, the browser decodes the duration and playback starts, ordinary file
-attachments still stay with the host renderer, and the console stays clean.
+Trade-off accepted at this seam: on modern DSH, mixed non-audio files and audio files cannot
+interleave exactly because the host factory is monolithic. Audio players render in their own
+row before the host's ordinary attachment row; the legacy path preserves exact order. This is
+a rendering-order limitation only, not a content or persistence change.
+
+Verification for this increment: failing-first tests covered modern user-message rendering,
+filename-based voice recognition, and `file-download` WAV metadata. The first live-browser
+check exposed a real playback bug harness rendering could not see: after the lazy download,
+React rewrote the same `src`, started a second media load, and the first click always ended in
+the failed state until a second click. The fix keeps `src` out of React's rewrite loop. The
+same live check also hardened the player lifecycle for StrictMode remounts, concurrent first
+clicks, empty transcripts, and retry after a failed load.
+
+Current evidence after those fixes: the targeted user-message, voice-message, voice-draft,
+voice-wave integration, mobile and i18n suites pass (82/82); the generated client check passes;
+lint exits 0. In a disposable DSH Web bench with the mock model, a real 1.4-second PCM WAV was
+uploaded with the text `browser voice transcript`. The durable `user/message` record contained
+exactly the file attachment (`voice-fixture.wav`, 44,844 bytes, no durable media type) plus the
+canonical text. The row rendered as one bubble with player and transcript, with no generic file
+chip and no `file-download` request before interaction. The first click used the authenticated
+`file-download` lane once, created a blob URL, played the audio (duration 1.4), pause returned
+the control to `ready`, and the browser console stayed clean. After the web process was fully
+restarted, the same durable row still rendered as a player and played again. Both bench
+processes were stopped afterward.
+
+The full unit suite was also run after the fix: 5,920 of 5,937 tests passed, with 11 failures
+and one cancellation in unrelated host/bench areas and no failure in a voice, user-message,
+mobile, or i18n test. That failure count matches the branch baseline recorded before this
+increment, so it is evidence of no new unit-test regression rather than a clean full-suite
+pass claim.
 
 ## Desktop dictation and earlier chat parts
 

@@ -1,6 +1,9 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  'Could not load this audio': 'No se pudo cargar este audio',
+  'Play audio': 'Reproducir audio',
+  'Pause audio': 'Pausar audio',
   'Auto review': 'Revisión automática',
   'Session only': 'Solo esta sesión',
   'Permission preset': 'Preajuste de permisos',

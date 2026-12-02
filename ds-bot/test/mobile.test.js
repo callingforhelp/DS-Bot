@@ -914,11 +914,15 @@ test('file-download sends a file attachment and refuses an unknown session or at
   const { chief } = await team(call)
   const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
   const ref = await ctx.get('attachments').saveFile({ data: Buffer.from('notes for the phone'), name: 'notes.txt' })
-  history[sessionId] = [{ seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }] } }]
+  const voice = await ctx.get('attachments').saveFile({ data: Buffer.from('RIFFfakeWAVE'), name: 'voice-message-1.wav' })
+  history[sessionId] = [{ seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }, { type: 'file', attachment: voice }] } }]
   const saved = await call('file-download', { sessionId, attachmentId: ref.attachmentId })
   assert.equal(saved.ok, true)
   assert.deepEqual([saved.value.name, saved.value.mime], ['notes.txt', 'text/plain'])
   assert.equal(Buffer.from(saved.value.bytes, 'base64').toString(), 'notes for the phone')
+  const audio = await call('file-download', { sessionId, attachmentId: voice.attachmentId })
+  assert.equal(audio.ok, true)
+  assert.deepEqual([audio.value.name, audio.value.mime], ['voice-message-1.wav', 'audio/wav'])
   const missing = await call('file-download', { sessionId, attachmentId: 'sha256:none' })
   assert.deepEqual([missing.ok, missing.error.code], [false, 'bot/not-found'])
   const unowned = await call('file-download', { sessionId: 's-other', attachmentId: ref.attachmentId })

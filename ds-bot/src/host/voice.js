@@ -11,7 +11,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { replaceFile } from './files.js'
-import { isAudioFileAttachment } from '../shared/audio-files.js'
+import { isAudioFile } from '../shared/audio-files.js'
 const VOICE_CACHE_MAX = 500
 const VOICE_RETRY_MS = 60_000
 const VOICE_FAILED_MAX = 500
@@ -88,10 +88,10 @@ export function installVoice(rt) {
     { type: 'file', attachment: fileAttachment },
     { type: 'text', text: transcription, role: 'transcription' },
   ]
-  // A file block is voice when its media type is audio; the rendering layer
-  // shows these as player-with-transcript bubbles and the behavior layer can
+  // A file block is voice when its media type or durable filename is audio; the
+  // rendering layer shows these as player-with-transcript bubbles and the behavior layer can
   // tell spoken input from typed.
-  const isVoiceFile = (block) => block?.type === 'file' && isAudioFileAttachment(block.attachment)
+  const isVoiceFile = (block) => block?.type === 'file' && isAudioFile(block.attachment)
   const api = { voiceReading, voiceMessageContent, isVoiceFile }
   ctx.voice = api
   return api

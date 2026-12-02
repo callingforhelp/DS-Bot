@@ -11,6 +11,9 @@ import { DSH_DE, HOST_ERRORS_DE, DE } from './locales/de.js'
 export const NAMESPACE = 'ds-bot'
 
 const ZH = {
+  'Could not load this audio': '无法加载此音频',
+  'Play audio': '播放音频',
+  'Pause audio': '暂停音频',
   'Auto review': '自动审批',
   'Session only': '仅本次会话',
   'Permission preset': '权限模式',

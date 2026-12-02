@@ -23,12 +23,15 @@ test('the unified voice message is file-typed audio plus canonical transcription
   assert.equal(content[1].role, 'transcription')
 })
 
-test('isVoiceFile recognises audio media types and nothing else', () => {
+test('isVoiceFile recognises audio media types and audio filenames and nothing else', () => {
   const { api } = fixture(async () => ({ text: 'x' }))
   assert.equal(api.isVoiceFile({ type: 'file', attachment: { mediaType: 'audio/wav' } }), true)
   assert.equal(api.isVoiceFile({ type: 'file', attachment: { mediaType: 'audio/mpeg' } }), true)
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: { name: 'voice-message-1.wav' } }), true, 'DSH file refs carry no mediaType after restart; the durable filename is the signal')
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: { name: 'memo.MP3' } }), true)
   assert.equal(api.isVoiceFile({ type: 'file', attachment: { mediaType: 'image/png' } }), false)
   assert.equal(api.isVoiceFile({ type: 'file', attachment: { mediaType: 'text/plain' } }), false)
+  assert.equal(api.isVoiceFile({ type: 'file', attachment: { name: 'clip.mp4' } }), false)
   assert.equal(api.isVoiceFile({ type: 'file', attachment: {} }), false)
   assert.equal(api.isVoiceFile({ type: 'text', text: 'audio/wav' }), false)
   assert.equal(api.isVoiceFile(undefined), false)

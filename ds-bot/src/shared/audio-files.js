@@ -1,6 +1,7 @@
-// DSH file references omit the browser MIME, so audio recognition needs the
-// same filename extension fallback every file surface already uses.
-export const AUDIO_FILE_MIMES = {
+// Audio file recognition shared by the host and the client. DSH file
+// references are durable but intentionally small: after restart they carry the
+// sanitized filename and byte length, not the browser File's media type.
+const AUDIO_MIME_BY_EXTENSION = {
   aac: 'audio/aac',
   amr: 'audio/amr',
   flac: 'audio/flac',
@@ -8,22 +9,24 @@ export const AUDIO_FILE_MIMES = {
   mp3: 'audio/mpeg',
   oga: 'audio/ogg',
   ogg: 'audio/ogg',
-  opus: 'audio/opus',
+  opus: 'audio/ogg',
   wav: 'audio/wav',
   wave: 'audio/wav',
   weba: 'audio/webm',
 }
 
-export function audioMimeOfName(name) {
-  if (typeof name !== 'string') return undefined
-  const extension = /\.([^./\\]+)$/.exec(name)?.[1]?.toLowerCase()
-  return Object.hasOwn(AUDIO_FILE_MIMES, extension) ? AUDIO_FILE_MIMES[extension] : undefined
+export function audioMediaType(name) {
+  const clean = String(name ?? '').split(/[\/]/).pop()?.toLowerCase() ?? ''
+  const extension = clean.includes('.') ? clean.split('.').pop() : ''
+  return Object.hasOwn(AUDIO_MIME_BY_EXTENSION, extension) ? AUDIO_MIME_BY_EXTENSION[extension] : undefined
 }
 
 export function audioMimeOf(file) {
   const declared = file?.mediaType ?? file?.mime ?? file?.mimeType
   if (typeof declared === 'string' && declared !== '') return declared.startsWith('audio/') ? declared : undefined
-  return audioMimeOfName(file?.name)
+  return audioMediaType(file?.name)
 }
 
-export const isAudioFileAttachment = file => audioMimeOf(file) !== undefined
+export function isAudioFile(file) {
+  return audioMimeOf(file) !== undefined
+}

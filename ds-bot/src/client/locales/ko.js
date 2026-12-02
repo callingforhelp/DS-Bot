@@ -1,6 +1,9 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'Could not load this audio': '이 오디오를 불러올 수 없습니다',
+  'Play audio': '오디오 재생',
+  'Pause audio': '오디오 일시 중지',
   'Auto review': '자동 검토',
   'Session only': '이 세션만',
   'Permission preset': '권한 프리셋',

@@ -1,6 +1,9 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  'Could not load this audio': 'この音声を読み込めませんでした',
+  'Play audio': '音声を再生',
+  'Pause audio': '音声を一時停止',
   'Auto review': '自動審査',
   'Session only': 'このセッションのみ',
   'Permission preset': '権限プリセット',
