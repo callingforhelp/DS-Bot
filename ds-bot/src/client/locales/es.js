@@ -1513,6 +1513,8 @@ export const ES = {
   "Cloud": "Nube",
   "Couldn't connect voice session": "No se pudo conectar la sesión de voz",
   'Recognizing…': 'Reconociendo…',
+  'Interrupting…': 'Interrumpiendo…',
+  Queued: 'En cola',
   'Voice input needs its speech model': 'La entrada de voz necesita su modelo de voz',
   'Set up voice input': 'Configurar entrada de voz',
   'Preparing voice input…': 'Preparando entrada de voz…',

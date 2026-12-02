@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { chromium } from 'playwright-core'
+import { createRuntime } from '../../index.js'
+import { fakeAttachments, fakeContext } from '../fake-ctx.js'
+
+const PLUGIN = fileURLToPath(new URL('../..', import.meta.url))
+
+const primitives = `import React from 'react';
+export const MarkdownText = ({text}) => React.createElement('div', null, text);
+export const FishLogo = () => null, writeClipboard = () => {}, IconAgentPresetOutlineMedium = () => null,
+IconArchiveOutlineMedium = () => null, IconPersonalizationOutlineMedium = () => null, IconSettingsOutlineMedium = () => null,
+IconUserOutlineMedium = () => null, IconDownloadOutlineRegular = () => null, IconLoadingOutlineRegular = () => null,
+RiskConfirmation = () => null, Button = () => null, ConnectionIndicator = () => null, Modal = () => null, Tooltip = () => null,
+FileTypeIcon = () => null, JsonBlock = () => null, fileExtension = () => '', fileSizeText = () => '', projectUserText = () => '';
+`
+
+let bundlePromise
+const voiceBundle = () => (bundlePromise ??= build({
+  stdin: {
+    resolveDir: PLUGIN,
+    contents: `import React from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { VoiceMode } from './src/client/voice.js'
+      import { teamActions } from './src/client/team-actions.js'
+
+      class FakeRecognition {
+        constructor() {
+          this.lang = ''
+          this.interimResults = false
+          this.continuous = false
+          window.fakeRecognition.instances.push(this)
+        }
+        start() { window.fakeRecognition.started = this }
+        stop() { this.onend?.() }
+        abort() { this.onend?.() }
+      }
+      window.SpeechRecognition = FakeRecognition
+      window.webkitSpeechRecognition = FakeRecognition
+      window.fakeRecognition = {
+        instances: [],
+        started: null,
+        say(text) {
+          const recognition = this.started ?? this.instances.at(-1)
+          const result = Object.assign([{ transcript: text }], { isFinal: true })
+          recognition?.onresult?.({ resultIndex: 0, results: [result] })
+        },
+      }
+
+      const call = (endpoint, payload) => fetch('/api/bot', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ endpoint, payload }),
+      }).then(async (response) => {
+        const json = await response.json()
+        if (!json.ok) throw new Error(json.error?.message ?? 'request failed')
+        return json.value
+      })
+      const rosterState = { byId: { chief: { id: 'chief', name: 'Chief' } }, roomsById: {}, prefs: {} }
+      const roster = { getSnapshot: () => rosterState, subscribe: () => () => {}, set: () => {} }
+      const ui = { set: () => {}, getSnapshot: () => ({}), subscribe: () => () => {} }
+      const base = teamActions({
+        call,
+        after: promise => promise.then(value => value),
+        partFor: id => id,
+        roster,
+        ui,
+        live: {}, cards: {}, heldCards: {}, turnClock: {}, panelFolded: () => false,
+      })
+      const actions = {
+        ...base,
+        voiceStatus: undefined,
+        voiceSessionCreate: undefined,
+        voiceSessionClose: undefined,
+        voiceRefine: async (sessionId, text) => ({ text }),
+        speech: () => null,
+        voiceSetup: () => null,
+        closeVoice: () => { window.voiceClosed = true },
+        closingReply: () => undefined,
+        watchTurns: () => () => {},
+      }
+      window.renderVoice = (sessionId) => {
+        rosterState.byId = { [sessionId]: { id: sessionId, name: 'Chief' } }
+        window.voiceRoot?.unmount?.()
+        window.voiceRoot = createRoot(document.getElementById('root'))
+        window.voiceRoot.render(React.createElement(VoiceMode, {
+          sessionId,
+          roster: rosterState,
+          actions,
+          useSessions: selector => selector({ byId: {}, projectionsBySession: {} }),
+          useSessionStatus: selector => selector(new Map([[sessionId, { running: true }]])),
+        }))
+      }`,
+  },
+  bundle: true,
+  format: 'iife',
+  platform: 'browser',
+  write: false,
+  logLevel: 'silent',
+  plugins: [{ name: 'test-primitives', setup(build) {
+    build.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'mock', namespace: 'test-primitives' }))
+    build.onLoad({ filter: /.*/, namespace: 'test-primitives' }, () => ({ contents: primitives, loader: 'js', resolveDir: PLUGIN }))
+  } }],
+}).then(result => result.outputFiles[0].text))
+
+function startHost(t, config = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-voice-browser-'))
+  const ctx = fakeContext({ services: { attachments: fakeAttachments() } })
+  const sent = []
+  let sessions = 0
+  const workspaces = new Map()
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listModels: async () => [{ id: 'deepseek-v4-flash' }],
+      resolveModelInfo: async () => ({}),
+    },
+    workspaceRegistry: {
+      get: id => workspaces.get(id),
+      resolveByPath: async () => undefined,
+      create: async (path) => {
+        const workspace = { id: `w${workspaces.size + 1}`, path }
+        workspaces.set(workspace.id, workspace)
+        return workspace
+      },
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId, seq: 1 }, followup: () => {} } }),
+      selectModel: async () => {},
+      prompt: async request => sent.push(request),
+      page: async () => ({ records: [], hasMore: false }),
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const routes = {}
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => {
+    routes[options.path] = options
+    return register(options)
+  }
+  const rt = createRuntime(ctx, { home, ...config })
+  const call = async (endpoint, payload) => {
+    const response = await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint, payload }),
+    }))
+    return response.json()
+  }
+  const server = createServer(async (request, response) => {
+    if (request.url === '/') {
+      response.writeHead(200, { 'content-type': 'text/html' })
+      response.end('<!doctype html><html><body><div id="root"></div><script src="/bundle.js"></script></body></html>')
+      return
+    }
+    if (request.url === '/bundle.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript' })
+      response.end(await voiceBundle())
+      return
+    }
+    if (request.url === '/api/bot' && request.method === 'POST') {
+      const body = await new Promise((resolve, reject) => {
+        let text = ''
+        request.on('data', chunk => { text += chunk })
+        request.on('end', () => resolve(text))
+        request.on('error', reject)
+      })
+      const upstream = await routes['/api/bot'].fetch(new Request('http://localhost/api/bot', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      }))
+      response.writeHead(upstream.status, { 'content-type': 'application/json' })
+      response.end(await upstream.text())
+      return
+    }
+    response.writeHead(404)
+    response.end()
+  })
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve))
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  return { ctx, call, sent, server, rt }
+}
+
+async function launchBrowser(t) {
+  try {
+    return await chromium.launch({ headless: true, ...(process.env.BROWSER_EXECUTABLE_PATH ? { executablePath: process.env.BROWSER_EXECUTABLE_PATH } : {}) })
+  } catch (error) {
+    if (!process.env.CI && /not found|doesn't exist|not installed/i.test(error.message)) {
+      t.skip('Chrome or Chromium is required')
+      return undefined
+    }
+    throw error
+  }
+}
+
+async function voiceFixture(t) {
+  const host = startHost(t)
+  const state = await host.call('state', {})
+  assert.equal(state.ok, true)
+  const chief = state.value.mainBotId
+  const sessionId = state.value.bots.find(bot => bot.id === chief).sessionId
+  const previousGet = host.ctx.get
+  const agent = { status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  host.ctx.get = name => (name === 'agents' ? { get: id => (id === sessionId ? agent : undefined) } : previousGet(name))
+  await new Promise(resolve => host.server.listen(0, '127.0.0.1', resolve))
+  const browser = await launchBrowser(t)
+  if (!browser) return undefined
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 900, height: 620 } })
+  await page.goto(`http://127.0.0.1:${host.server.address().port}/`)
+  await page.waitForFunction(() => typeof window.renderVoice === 'function')
+  await page.evaluate(id => window.renderVoice(id), chief)
+  await page.waitForFunction(() => window.fakeRecognition.started != null, null, { timeout: 5_000 })
+  return { ...host, agent, chief, page, sessionId }
+}
+
+async function waitForPrompt(sent, timeoutMs = 5_000) {
+  const started = Date.now()
+  while (sent.length === 0) {
+    if (Date.now() - started > timeoutMs) throw new Error('the voice utterance did not reach the host')
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  return sent[0]
+}
+
+test('a spoken high-confidence interruption drives the real client/host path into steer and says Interrupting', async (t) => {
+  const fixture = await voiceFixture(t)
+  if (!fixture) return
+  await fixture.page.evaluate(() => window.fakeRecognition.say('wait, use the other file'))
+  const prompt = await waitForPrompt(fixture.sent)
+  assert.equal(prompt.mode, 'steer')
+  assert.equal(prompt.sessionId, fixture.sessionId)
+  assert.equal(prompt.content[0]?.text, 'wait, use the other file')
+  await fixture.page.getByText('Interrupting…').waitFor({ timeout: 2_000 })
+})
+
+test('a spoken deferral stays queued through the real client/host path and the UI keeps saying Queued', async (t) => {
+  const fixture = await voiceFixture(t)
+  if (!fixture) return
+  await fixture.page.evaluate(() => window.fakeRecognition.say("when you're done, use the other file"))
+  const prompt = await waitForPrompt(fixture.sent)
+  assert.equal(prompt.mode, 'queue')
+  assert.equal(prompt.sessionId, fixture.sessionId)
+  assert.equal(prompt.content[0]?.text, "when you're done, use the other file")
+  const note = fixture.page.locator('.bt-voice-compact-note', { hasText: 'Queued' })
+  await note.waitFor({ timeout: 2_000 })
+  // The transient diagnostic-note timeout is 2.6s; queued delivery must survive it
+  // because the wait behind running work can be much longer.
+  await fixture.page.waitForTimeout(2_900)
+  assert.equal(await note.isVisible(), true)
+})

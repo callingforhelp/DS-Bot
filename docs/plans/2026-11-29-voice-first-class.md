@@ -333,3 +333,45 @@ conversational control or correction phrases in English and Chinese, such as “
 therefore queue. Bare task uses such as “stop the server”, “cancel the job”, “hold on to
 the artifact” and “actually implement …” remain queued. The classifier is not a general
 semantic intent model; misses are expected and are safer than false steering.
+
+## Interruption feedback and transcript race closure (2026-12-03 continuation)
+
+The prototype's remaining proof gaps are closed structurally rather than by assuming the
+live service's event ordering:
+
+- **Classifier modes.** `voiceInterruption` in the plugin config (or
+  `DS_BOT_VOICE_INTERRUPTION`) selects `active` (default), `shadow` or `off`. Shadow
+  classifies and writes the same diagnostic entries but never upgrades the mode, so real
+  traffic can be scored without touching running work; off skips classification entirely.
+  An explicit caller `mode: 'steer'` passes through in every mode.
+- **GPT-Live raw transcript completion.** The live session keeps its own raw speech-turn
+  transcript, independent of the display transcript's reset logic. Both the
+  `session.input_transcript.*` family and the Realtime
+  `conversation.item.input_audio_transcription.*` family feed that accumulator. A
+  delegation is held briefly (bounded, 800 ms by default) whenever the current speech
+  transcript is incomplete — including the race where the delegation arrives before the
+  first partial transcript. Completion flushes immediately; new speech or standby flushes
+  before reset; close drops the wait; and the timeout bounds the wait when the service
+  supplies no transcription.
+- **Delivery feedback.** Voice-interruption sends report what happened to the message:
+  `steered` into the running turn, `queued` behind it, or `started` on an idle Bot. The
+  richer response is limited to callers that opted into voice interruption classification;
+  typed/API sends keep their long-standing boolean response. The voice pane shows transient
+  **Interrupting…** for a steered utterance and keeps **Queued** visible until the reply
+  path consumes the turn, so it does not decay back to a misleading **Thinking** after the
+  ordinary note timeout.
+- **Browser proof.** The regression test drives the real `VoiceMode` component in Chromium
+  with fixture speech recognition, the real client `teamActions` wiring, the real
+  `/api/bot` send endpoint and the real host classifier. “wait, use the other file” reaches
+  `sessionController.prompt` as `mode: 'steer'` and shows **Interrupting…**;
+  “when you're done, use the other file” reaches it as `mode: 'queue'` and still shows
+  **Queued** after the 2.6-second transient note timeout.
+
+What remains outside this slice is unchanged: no real-microphone or paid live-service
+validation is claimed, streaming ASR and true audio barge-in are still separate projects,
+and modality stickiness outside explicit Voice Chat is still unimplemented. The browser
+fixture deliberately validates queue/steer semantics without those realtime-service
+variables. Spokenness-aware reply style and speaking every reply of the shared
+conversation also remain open: today the pane consumes one reply per utterance, so a reply
+to a queued utterance behind a running turn can go unspoken — an interim limitation of the
+turn-scoped watcher, not of the message path.

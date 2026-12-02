@@ -705,6 +705,77 @@ test('voice interruption steering falls back to queue with the same prompt reque
   await stop()
 })
 
+test('send reports delivery: steered into the running turn, queued behind it, started on an idle Bot', async () => {
+  const { ctx, call, stop } = start()
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const prevGet = ctx.get
+  const agent = { status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  ctx.get = name => (name === 'agents' ? { get: id => (id === sessionId ? agent : undefined) } : prevGet(name))
+
+  const steered = await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })
+  assert.deepEqual(steered.value, { sent: true, delivery: 'steered' })
+
+  const queued = await call('send', { sessionId: chief, text: 'Summarize it when you are done', voiceInterruption: true })
+  assert.deepEqual(queued.value, { sent: true, delivery: 'queued' })
+
+  const typed = await call('send', { sessionId: chief, text: 'a typed message' })
+  assert.equal(typed.value, true, 'typed sends keep the long-standing boolean response')
+
+  agent.status = 'idle'
+  const started = await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })
+  assert.deepEqual(started.value, { sent: true, delivery: 'started' })
+  await stop()
+})
+
+test('voice interruption shadow mode classifies and logs but never steers; off mode skips classification', async () => {
+  const shadow = start({ voiceInterruption: 'shadow' })
+  const { chief } = await team(shadow.call)
+  const sessionId = (await shadow.call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const prevGet = shadow.ctx.get
+  const agent = { status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  shadow.ctx.get = name => (name === 'agents' ? { get: id => (id === sessionId ? agent : undefined) } : prevGet(name))
+  const notes = []
+  const previousNote = shadow.rt.noteFailure
+  shadow.rt.noteFailure = (entry) => {
+    notes.push(entry)
+    return previousNote?.(entry)
+  }
+
+  const before = shadow.sent.length
+  const result = await shadow.call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })
+  assert.equal(result.ok, true)
+  assert.equal(shadow.sent.slice(before).find(entry => entry.prompt !== undefined).prompt.mode, 'queue', 'shadow mode never upgrades the mode')
+  const note = notes.find(entry => entry.source === 'voice-interruption')
+  assert.ok(note, 'shadow mode still records the decision')
+  assert.match(note.text, /decision=steer/)
+  assert.match(note.text, /mode=queue/)
+  assert.equal(result.value.delivery, 'queued')
+  await shadow.stop()
+
+  const off = start({ voiceInterruption: 'off' })
+  const { chief: offChief } = await team(off.call)
+  const offSessionId = (await off.call('state', {})).value.bots.find(bot => bot.id === offChief).sessionId
+  const offPrevGet = off.ctx.get
+  off.ctx.get = name => (name === 'agents' ? { get: id => (id === offSessionId ? agent : undefined) } : offPrevGet(name))
+  const offNotes = []
+  const offPreviousNote = off.rt.noteFailure
+  off.rt.noteFailure = (entry) => {
+    offNotes.push(entry)
+    return offPreviousNote?.(entry)
+  }
+
+  const offBefore = off.sent.length
+  assert.equal((await off.call('send', { sessionId: offChief, text: 'Wait, use the other file', voiceInterruption: true })).ok, true)
+  assert.equal(off.sent.slice(offBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'queue')
+  assert.equal(offNotes.some(entry => entry.source === 'voice-interruption'), false, 'off mode does not classify at all')
+
+  const explicitBefore = off.sent.length
+  assert.equal((await off.call('send', { sessionId: offChief, text: 'Wait, use the other file', mode: 'steer', voiceInterruption: true })).ok, true)
+  assert.equal(off.sent.slice(explicitBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'steer', 'an explicit steer still passes through in off mode')
+  await off.stop()
+})
+
 test('image endpoint passes throughSeq from resolveAgent to sessionController.page for strict DSH compatibility', async () => {
   const { ctx, call, history, stop } = start()
   const { chief } = await team(call)

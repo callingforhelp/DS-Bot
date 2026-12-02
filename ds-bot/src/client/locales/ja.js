@@ -1488,6 +1488,8 @@ export const JA = {
   "Cloud": "クラウド",
   "Couldn't connect voice session": "音声セッションに接続できませんでした",
   "Recognizing…": "認識中…",
+  "Interrupting…": "割り込み中…",
+  Queued: "キューに追加",
   "Voice input needs its speech model": "音声入力には音声モデルが必要です",
   "Set up voice input": "音声入力をセットアップ",
   "Preparing voice input…": "音声入力を準備中…",

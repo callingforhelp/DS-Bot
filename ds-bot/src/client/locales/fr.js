@@ -1488,6 +1488,8 @@ export const FR = {
   "Cloud": "Cloud",
   "Couldn't connect voice session": "Impossible de connecter la session vocale",
   "Recognizing…": "Reconnaissance…",
+  "Interrupting…": "Interruption…",
+  Queued: "En file d'attente",
   "Voice input needs its speech model": "La saisie vocale nécessite son modèle vocal",
   "Set up voice input": "Configurer la saisie vocale",
   "Preparing voice input…": "Préparation de la saisie vocale…",

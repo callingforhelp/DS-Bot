@@ -58,6 +58,7 @@ export async function openLiveVoiceSession({
   idleTimeoutS,
   vadThreshold,
   speakIdleMs = DEFAULT_SPEAK_IDLE_MS,
+  delegationTranscriptWaitMs = 800,
   createSession,
   closeSession,
   onEvent,
@@ -96,6 +97,13 @@ export async function openLiveVoiceSession({
   let currentPhase = 'connecting'
   let inputText = ''
   let outputText = ''
+  // The raw speech-turn transcript for interruption classification, accumulated
+  // independently of inputText: the display transcript's reset logic (beginUserTurn)
+  // can cut a trailing delta down to a fragment, while the delegation's rawText
+  // needs everything said since speech_started, reset only by the next speech.
+  let rawInput = ''
+  let rawInputDone = false
+  let delegationHold = null
   let delegatedThisTurn = false
   let committedInput = false
   let committedOutput = false
@@ -175,13 +183,40 @@ export async function openLiveVoiceSession({
       inputText = ''
       committedInput = false
       delegatedThisTurn = false
+      // A held delegation means the delta still belongs to the utterance being
+      // classified; without one, input after a committed or delegated turn is a
+      // new utterance in the delta-only event family and the raw transcript starts over.
+      if (delegationHold === null) resetSpeechInput()
     }
+  }
+
+  // The delegation's query and rawText are read when the hold flushes, not when
+  // the event lands: trailing transcript deltas that arrive during the wait still
+  // reach the interruption classifier.
+  const fireDelegation = (held) => {
+    const payload = held.event.delegation?.query ?? held.event.delegation?.input ?? held.event.delegation?.prompt
+    const query = typeof payload === 'string' && payload.trim() !== '' ? payload.trim() : rawInput.trim()
+    onDelegation?.({ delegationId: held.delegationId, query, rawText: rawInput, event: held.event })
+  }
+  const clearDelegationHold = () => {
+    if (delegationHold?.timer) clearTimeout(delegationHold.timer)
+    delegationHold = null
+  }
+  const flushDelegation = () => {
+    const held = delegationHold
+    clearDelegationHold()
+    if (held) fireDelegation(held)
+  }
+  const resetSpeechInput = () => {
+    rawInput = ''
+    rawInputDone = false
   }
 
   const cleanup = ({ notifyClose = true } = {}) => {
     if (closed) return
     closed = true
     clearSpeakingTimer()
+    clearDelegationHold()
     if (diagTimer) {
       clearTimeout(diagTimer)
       diagTimer = null
@@ -313,6 +348,7 @@ export async function openLiveVoiceSession({
         case 'session.paused':
           // Keep the microphone track active during Standby so speech wakes the model.
           clearSpeakingTimer()
+          flushDelegation()
           commitInput()
           commitOutput()
           inputText = ''
@@ -320,6 +356,7 @@ export async function openLiveVoiceSession({
           delegatedThisTurn = false
           committedInput = false
           committedOutput = false
+          resetSpeechInput()
           setPhase('standby')
           break
         case 'session.resumed':
@@ -328,28 +365,38 @@ export async function openLiveVoiceSession({
         case 'input_audio_buffer.speech_started':
         case 'session.input_speech.started':
           clearSpeakingTimer()
+          flushDelegation()
           commitOutput()
           inputText = ''
           outputText = ''
           delegatedThisTurn = false
           committedInput = false
           committedOutput = false
+          resetSpeechInput()
           setPhase('listening')
           break
         case 'session.input_transcript.delta':
+        case 'conversation.item.input_audio_transcription.delta':
           beginUserTurn()
           inputText += String(event.delta ?? '')
+          rawInput += String(event.delta ?? '')
+          rawInputDone = false
           onTranscript?.({ role: 'user', text: inputText })
           if (currentPhase !== 'listening') setPhase('listening')
           break
         case 'session.input_transcript.done':
+          rawInputDone = true
           commitInput()
+          flushDelegation()
           break
         case 'conversation.item.input_audio_transcription.completed':
           beginUserTurn()
           inputText = String(event.transcript ?? '')
+          rawInput = String(event.transcript ?? '')
+          rawInputDone = true
           onTranscript?.({ role: 'user', text: inputText })
           commitInput()
+          flushDelegation()
           break
         case 'session.output_transcript.delta':
         case 'response.output_audio_transcript.delta':
@@ -371,9 +418,21 @@ export async function openLiveVoiceSession({
         case 'session.delegation.created': {
           clearSpeakingTimer()
           delegatedThisTurn = true
+          flushDelegation()
           const delegationId = event.delegation?.id ?? event.delegation_id ?? null
-          const query = String(event.delegation?.query ?? event.delegation?.input ?? event.delegation?.prompt ?? inputText).trim()
-          onDelegation?.({ delegationId, query, rawText: inputText, event })
+          // The model hears the audio, so it can delegate before the separate
+          // transcription pass finishes — and even before its first partial
+          // transcript arrives. Hold the delegation briefly either way so the
+          // classifier sees the control phrase when the service provides one.
+          if (!rawInputDone && delegationTranscriptWaitMs > 0) {
+            delegationHold = {
+              delegationId,
+              event,
+              timer: setTimeout(() => { if (!closed) flushDelegation() }, delegationTranscriptWaitMs),
+            }
+          } else {
+            fireDelegation({ delegationId, event })
+          }
           break
         }
         case 'error':

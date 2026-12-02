@@ -1513,6 +1513,8 @@ export const DE = {
   "Cloud": "Cloud",
   "Couldn't connect voice session": "Sprachsitzung konnte nicht verbunden werden",
   'Recognizing…': 'Wird erkannt…',
+  'Interrupting…': 'Unterbrechen…',
+  Queued: 'Eingereiht',
   'Voice input needs its speech model': 'Die Spracheingabe benötigt ein Sprachmodell',
   'Set up voice input': 'Spracheingabe einrichten',
   'Preparing voice input…': 'Spracheingabe wird vorbereitet…',

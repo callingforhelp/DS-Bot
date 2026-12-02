@@ -1618,6 +1618,8 @@ var JA = {
   "Cloud": "クラウド",
   "Couldn't connect voice session": "音声セッションに接続できませんでした",
   "Recognizing…": "認識中…",
+  "Interrupting…": "割り込み中…",
+  Queued: "キューに追加",
   "Voice input needs its speech model": "音声入力には音声モデルが必要です",
   "Set up voice input": "音声入力をセットアップ",
   "Preparing voice input…": "音声入力を準備中…",
@@ -5396,6 +5398,8 @@ var KO = {
   "Cloud": "클라우드",
   "Couldn't connect voice session": "음성 세션에 연결하지 못했습니다",
   "Recognizing…": "인식 중…",
+  "Interrupting…": "끼어들기…",
+  Queued: "대기열에 추가",
   "Voice input needs its speech model": "음성 입력을 사용하려면 음성 모델이 필요합니다",
   "Set up voice input": "음성 입력 설정",
   "Preparing voice input…": "음성 입력 준비 중…",
@@ -9183,6 +9187,8 @@ var ES = {
   "Cloud": "Nube",
   "Couldn't connect voice session": "No se pudo conectar la sesión de voz",
   "Recognizing…": "Reconociendo…",
+  "Interrupting…": "Interrumpiendo…",
+  Queued: "En cola",
   "Voice input needs its speech model": "La entrada de voz necesita su modelo de voz",
   "Set up voice input": "Configurar entrada de voz",
   "Preparing voice input…": "Preparando entrada de voz…",
@@ -12934,6 +12940,8 @@ var FR = {
   "Cloud": "Cloud",
   "Couldn't connect voice session": "Impossible de connecter la session vocale",
   "Recognizing…": "Reconnaissance…",
+  "Interrupting…": "Interruption…",
+  Queued: "En file d'attente",
   "Voice input needs its speech model": "La saisie vocale nécessite son modèle vocal",
   "Set up voice input": "Configurer la saisie vocale",
   "Preparing voice input…": "Préparation de la saisie vocale…",
@@ -16712,6 +16720,8 @@ var DE = {
   "Cloud": "Cloud",
   "Couldn't connect voice session": "Sprachsitzung konnte nicht verbunden werden",
   "Recognizing…": "Wird erkannt…",
+  "Interrupting…": "Unterbrechen…",
+  Queued: "Eingereiht",
   "Voice input needs its speech model": "Die Spracheingabe benötigt ein Sprachmodell",
   "Set up voice input": "Spracheingabe einrichten",
   "Preparing voice input…": "Spracheingabe wird vorbereitet…",
@@ -20568,6 +20578,8 @@ var ZH = {
   Cloud: "云端",
   "Couldn't connect voice session": "无法连接语音会话",
   "Recognizing…": "识别中…",
+  "Interrupting…": "插话中…",
+  Queued: "已排队",
   "Voice input needs its speech model": "语音输入还没有语音模型",
   "Set up voice input": "设置语音输入",
   "Preparing voice input…": "正在准备语音输入…",
@@ -72402,6 +72414,7 @@ async function openLiveVoiceSession({
   idleTimeoutS,
   vadThreshold,
   speakIdleMs = DEFAULT_SPEAK_IDLE_MS,
+  delegationTranscriptWaitMs = 800,
   createSession,
   closeSession,
   onEvent,
@@ -72438,6 +72451,9 @@ async function openLiveVoiceSession({
   let currentPhase = "connecting";
   let inputText2 = "";
   let outputText = "";
+  let rawInput = "";
+  let rawInputDone = false;
+  let delegationHold = null;
   let delegatedThisTurn = false;
   let committedInput = false;
   let committedOutput = false;
@@ -72505,12 +72521,32 @@ async function openLiveVoiceSession({
       inputText2 = "";
       committedInput = false;
       delegatedThisTurn = false;
+      if (delegationHold === null) resetSpeechInput();
     }
+  };
+  const fireDelegation = (held) => {
+    const payload = held.event.delegation?.query ?? held.event.delegation?.input ?? held.event.delegation?.prompt;
+    const query = typeof payload === "string" && payload.trim() !== "" ? payload.trim() : rawInput.trim();
+    onDelegation?.({ delegationId: held.delegationId, query, rawText: rawInput, event: held.event });
+  };
+  const clearDelegationHold = () => {
+    if (delegationHold?.timer) clearTimeout(delegationHold.timer);
+    delegationHold = null;
+  };
+  const flushDelegation = () => {
+    const held = delegationHold;
+    clearDelegationHold();
+    if (held) fireDelegation(held);
+  };
+  const resetSpeechInput = () => {
+    rawInput = "";
+    rawInputDone = false;
   };
   const cleanup = ({ notifyClose = true } = {}) => {
     if (closed) return;
     closed = true;
     clearSpeakingTimer();
+    clearDelegationHold();
     if (diagTimer) {
       clearTimeout(diagTimer);
       diagTimer = null;
@@ -72669,6 +72705,7 @@ async function openLiveVoiceSession({
           break;
         case "session.paused":
           clearSpeakingTimer();
+          flushDelegation();
           commitInput();
           commitOutput();
           inputText2 = "";
@@ -72676,6 +72713,7 @@ async function openLiveVoiceSession({
           delegatedThisTurn = false;
           committedInput = false;
           committedOutput = false;
+          resetSpeechInput();
           setPhase("standby");
           break;
         case "session.resumed":
@@ -72684,28 +72722,38 @@ async function openLiveVoiceSession({
         case "input_audio_buffer.speech_started":
         case "session.input_speech.started":
           clearSpeakingTimer();
+          flushDelegation();
           commitOutput();
           inputText2 = "";
           outputText = "";
           delegatedThisTurn = false;
           committedInput = false;
           committedOutput = false;
+          resetSpeechInput();
           setPhase("listening");
           break;
         case "session.input_transcript.delta":
+        case "conversation.item.input_audio_transcription.delta":
           beginUserTurn();
           inputText2 += String(event.delta ?? "");
+          rawInput += String(event.delta ?? "");
+          rawInputDone = false;
           onTranscript?.({ role: "user", text: inputText2 });
           if (currentPhase !== "listening") setPhase("listening");
           break;
         case "session.input_transcript.done":
+          rawInputDone = true;
           commitInput();
+          flushDelegation();
           break;
         case "conversation.item.input_audio_transcription.completed":
           beginUserTurn();
           inputText2 = String(event.transcript ?? "");
+          rawInput = String(event.transcript ?? "");
+          rawInputDone = true;
           onTranscript?.({ role: "user", text: inputText2 });
           commitInput();
+          flushDelegation();
           break;
         case "session.output_transcript.delta":
         case "response.output_audio_transcript.delta":
@@ -72727,9 +72775,19 @@ async function openLiveVoiceSession({
         case "session.delegation.created": {
           clearSpeakingTimer();
           delegatedThisTurn = true;
+          flushDelegation();
           const delegationId = event.delegation?.id ?? event.delegation_id ?? null;
-          const query = String(event.delegation?.query ?? event.delegation?.input ?? event.delegation?.prompt ?? inputText2).trim();
-          onDelegation?.({ delegationId, query, rawText: inputText2, event });
+          if (!rawInputDone && delegationTranscriptWaitMs > 0) {
+            delegationHold = {
+              delegationId,
+              event,
+              timer: setTimeout(() => {
+                if (!closed) flushDelegation();
+              }, delegationTranscriptWaitMs)
+            };
+          } else {
+            fireDelegation({ delegationId, event });
+          }
           break;
         }
         case "error":
@@ -73000,6 +73058,7 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
   const [heard, setHeard] = (0, import_react94.useState)("");
   const [said, setSaid] = (0, import_react94.useState)("");
   const [note, setNote] = (0, import_react94.useState)("");
+  const [queuedDelivery, setQueuedDelivery] = (0, import_react94.useState)(false);
   const [cycle, setCycle] = (0, import_react94.useState)(0);
   const [liveAttempt, setLiveAttempt] = (0, import_react94.useState)(0);
   const [expanded, setExpanded] = (0, import_react94.useState)(false);
@@ -73187,13 +73246,20 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
     const raw = text.trim();
     const interruptionText = typeof controlText === "string" && controlText.trim() !== "" ? controlText.trim() : raw;
     setHeard(raw);
+    setQueuedDelivery(false);
     setPhase("thinking");
     waiting.current = reply.current.split("|")[0];
     void (async () => {
       const prepared = await prepareVoiceMessage({ actions, sessionId, text: raw });
       if (prepared.text !== raw) setHeard(prepared.text);
-      await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave: wave2, voiceInterruption: true, voiceInterruptionText: interruptionText });
-    })().catch(() => setPhase("listening"));
+      const sent = await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave: wave2, voiceInterruption: true, voiceInterruptionText: interruptionText });
+      const delivery = typeof sent === "object" && sent !== null ? sent.delivery : void 0;
+      if (delivery === "steered") setNote(t("Interrupting…"));
+      else if (delivery === "queued") setQueuedDelivery(true);
+    })().catch(() => {
+      setQueuedDelivery(false);
+      setPhase("listening");
+    });
   };
   const dictation = useDictation((text, final) => {
     setHeard(text);
@@ -73471,6 +73537,7 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
       () => actions.closingReply(sessionId, turn2),
       (listener) => actions.watchTurns(sessionId, listener),
       (text) => {
+        setQueuedDelivery(false);
         if (text === null) {
           waiting.current = null;
           pendingDelegation.current = null;
@@ -73566,7 +73633,7 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
     });
   };
   const caption = phase === "speaking" ? said : heard;
-  const shownNote = note || dictation.note;
+  const shownNote = note || (queuedDelivery ? t("Queued") : "") || dictation.note;
   const modelBadge = liveMeta?.model === "gpt-live-1" ? "GPT-Live 1" : "GPT-Live 1.1";
   const locationBadge = runtime.location === "cloud" ? t("Cloud") : t("Local");
   const metaLabel = engine === "live" ? `${modelBadge} · ${locationBadge}${phase === "standby" ? ` · ${t("Standby")}` : ""}` : null;

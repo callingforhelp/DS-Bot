@@ -178,6 +178,7 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
   const [heard, setHeard] = useState('')
   const [said, setSaid] = useState('')
   const [note, setNote] = useState('')
+  const [queuedDelivery, setQueuedDelivery] = useState(false)
   const [cycle, setCycle] = useState(0)
   const [liveAttempt, setLiveAttempt] = useState(0)
   const [expanded, setExpanded] = useState(false)
@@ -386,13 +387,23 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
     const raw = text.trim()
     const interruptionText = typeof controlText === 'string' && controlText.trim() !== '' ? controlText.trim() : raw
     setHeard(raw)
+    setQueuedDelivery(false)
     setPhase('thinking')
     waiting.current = reply.current.split('|')[0]
     void (async () => {
       const prepared = await prepareVoiceMessage({ actions, sessionId, text: raw })
       if (prepared.text !== raw) setHeard(prepared.text)
-      await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave, voiceInterruption: true, voiceInterruptionText: interruptionText })
-    })().catch(() => setPhase('listening'))
+      const sent = await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave, voiceInterruption: true, voiceInterruptionText: interruptionText })
+      // The host decides queue vs steer with the authoritative agent state. A
+      // queued utterance can wait indefinitely, so that state must outlive the
+      // transient note timeout instead of decaying back to a misleading "Thinking".
+      const delivery = typeof sent === 'object' && sent !== null ? sent.delivery : undefined
+      if (delivery === 'steered') setNote(t('Interrupting…'))
+      else if (delivery === 'queued') setQueuedDelivery(true)
+    })().catch(() => {
+      setQueuedDelivery(false)
+      setPhase('listening')
+    })
   }
   const dictation = useDictation((text, final) => {
     setHeard(text)
@@ -662,6 +673,7 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
       () => actions.closingReply(sessionId, turn),
       listener => actions.watchTurns(sessionId, listener),
       (text) => {
+        setQueuedDelivery(false)
         if (text === null) {
           waiting.current = null
           pendingDelegation.current = null
@@ -736,7 +748,7 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
     })
   }
   const caption = phase === 'speaking' ? said : heard
-  const shownNote = note || dictation.note
+  const shownNote = note || (queuedDelivery ? t('Queued') : '') || dictation.note
   const modelBadge = liveMeta?.model === 'gpt-live-1' ? 'GPT-Live 1' : 'GPT-Live 1.1'
   const locationBadge = runtime.location === 'cloud' ? t('Cloud') : t('Local')
   const metaLabel = engine === 'live'

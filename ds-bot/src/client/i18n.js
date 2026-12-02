@@ -1594,6 +1594,8 @@ const ZH = {
   Cloud: '云端',
   "Couldn't connect voice session": '无法连接语音会话',
   'Recognizing…': '识别中…',
+  'Interrupting…': '插话中…',
+  Queued: '已排队',
   'Voice input needs its speech model': '语音输入还没有语音模型',
   'Set up voice input': '设置语音输入',
   'Preparing voice input…': '正在准备语音输入…',

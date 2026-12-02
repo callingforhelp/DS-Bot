@@ -1513,6 +1513,8 @@ export const KO = {
   "Cloud": "클라우드",
   "Couldn't connect voice session": "음성 세션에 연결하지 못했습니다",
   'Recognizing…': '인식 중…',
+  'Interrupting…': '끼어들기…',
+  Queued: '대기열에 추가',
   'Voice input needs its speech model': '음성 입력을 사용하려면 음성 모델이 필요합니다',
   'Set up voice input': '음성 입력 설정',
   'Preparing voice input…': '음성 입력 준비 중…',

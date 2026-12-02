@@ -452,9 +452,14 @@ test('client openLiveVoiceSession handles WebRTC setup, Standby, exact transcrip
   assert.equal(transcripts.at(-1).text, 'Check my tests')
 
   emit({ type: 'session.delegation.created', delegation: { id: 'del_42', type: 'client' } })
+  // The transcript is still streaming when the delegation lands: the hold waits
+  // for the completion instead of firing with a fragment.
+  assert.equal(delegations.length, 0)
+  emit({ type: 'session.input_transcript.done' })
   assert.equal(delegations.length, 1)
   assert.equal(delegations[0].delegationId, 'del_42')
   assert.equal(delegations[0].query, 'Check my tests')
+  assert.equal(delegations[0].rawText, 'Check my tests')
 
   const sentOk = session.sendCommentary('del_42', '```js\nignore\n```\nAll **12 tests** passed in [repo](https://example.com).')
   assert.equal(sentOk, true)
@@ -629,6 +634,8 @@ test('gpt-live-1.1 delta-only multi-turn flow debounces back to listening, reset
   assert.equal(phases.at(-1), 'listening')
 
   emit({ type: 'session.delegation.created', delegation: { id: 'del_2', type: 'client' } })
+  assert.equal(delegations.length, 0, 'the hold waits out the streaming transcript')
+  emit({ type: 'session.input_transcript.done' })
   assert.equal(delegations.length, 1)
   assert.equal(delegations[0].delegationId, 'del_2')
   assert.equal(delegations[0].query, 'Check git status')
@@ -650,6 +657,102 @@ test('gpt-live-1.1 delta-only multi-turn flow debounces back to listening, reset
   assert.equal(transcripts.at(-1).text, 'Wake up')
 
   session.close()
+})
+
+test('delegation hold completes the raw transcript: immediate when done, trailing deltas join, timeout and close bound the wait', async () => {
+  // Transcript completion before the delegation: no wait at all.
+  const done = await openMockLiveSession({ delegationTranscriptWaitMs: 40 })
+  done.emit({ type: 'session.started' })
+  done.emit({ type: 'session.input_transcript.delta', delta: 'wait, use the other file' })
+  done.emit({ type: 'session.input_transcript.done' })
+  done.emit({ type: 'session.delegation.created', delegation: { id: 'del_done', type: 'client', query: 'Use the other file' } })
+  assert.equal(done.delegations.length, 1)
+  assert.equal(done.delegations[0].rawText, 'wait, use the other file')
+  assert.equal(done.delegations[0].query, 'Use the other file')
+  done.session.close()
+
+  // Trailing deltas that land during the hold still reach the classifier input.
+  const trailing = await openMockLiveSession({ delegationTranscriptWaitMs: 200 })
+  trailing.emit({ type: 'session.started' })
+  trailing.emit({ type: 'session.input_transcript.delta', delta: 'wait, use ' })
+  trailing.emit({ type: 'session.delegation.created', delegation: { id: 'del_trail', type: 'client' } })
+  assert.equal(trailing.delegations.length, 0)
+  trailing.emit({ type: 'session.input_transcript.delta', delta: 'the other file' })
+  trailing.emit({ type: 'session.input_transcript.done' })
+  assert.equal(trailing.delegations.length, 1)
+  assert.equal(trailing.delegations[0].rawText, 'wait, use the other file')
+  trailing.session.close()
+
+  // A transcription that never completes: the bounded timeout fires with what arrived.
+  const timeout = await openMockLiveSession({ delegationTranscriptWaitMs: 40 })
+  timeout.emit({ type: 'session.started' })
+  timeout.emit({ type: 'session.input_transcript.delta', delta: 'wait, use the' })
+  timeout.emit({ type: 'session.delegation.created', delegation: { id: 'del_slow', type: 'client' } })
+  assert.equal(timeout.delegations.length, 0)
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(timeout.delegations.length, 1)
+  assert.equal(timeout.delegations[0].rawText, 'wait, use the')
+  timeout.session.close()
+
+  // No partial yet is not proof that no transcription exists: the hold waits.
+  // If the service truly never transcribes, the bounded timer still fires with
+  // the delegation payload rather than dropping the turn.
+  const silent = await openMockLiveSession({ delegationTranscriptWaitMs: 40 })
+  silent.emit({ type: 'session.started' })
+  silent.emit({ type: 'session.delegation.created', delegation: { id: 'del_silent', type: 'client', query: 'Check the build' } })
+  assert.equal(silent.delegations.length, 0)
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(silent.delegations.length, 1)
+  assert.equal(silent.delegations[0].query, 'Check the build')
+  assert.equal(silent.delegations[0].rawText, '')
+  silent.session.close()
+
+  // The same race with a late exact completion: the raw control phrase joins
+  // even though no partial transcript had arrived when the delegation landed.
+  const exactLate = await openMockLiveSession({ delegationTranscriptWaitMs: 200 })
+  exactLate.emit({ type: 'session.started' })
+  exactLate.emit({ type: 'session.delegation.created', delegation: { id: 'del_exact', type: 'client', query: 'Use the other file' } })
+  assert.equal(exactLate.delegations.length, 0)
+  exactLate.emit({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'wait, use the other file' })
+  assert.equal(exactLate.delegations.length, 1)
+  assert.equal(exactLate.delegations[0].rawText, 'wait, use the other file')
+  exactLate.session.close()
+
+  // Realtime-family input transcription deltas feed the same raw accumulator.
+  const realtimeDelta = await openMockLiveSession({ delegationTranscriptWaitMs: 200 })
+  realtimeDelta.emit({ type: 'session.started' })
+  realtimeDelta.emit({ type: 'conversation.item.input_audio_transcription.delta', delta: 'wait, use ' })
+  realtimeDelta.emit({ type: 'session.delegation.created', delegation: { id: 'del_realtime', type: 'client' } })
+  realtimeDelta.emit({ type: 'conversation.item.input_audio_transcription.delta', delta: 'the other file' })
+  realtimeDelta.emit({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'wait, use the other file' })
+  assert.equal(realtimeDelta.delegations.length, 1)
+  assert.equal(realtimeDelta.delegations[0].rawText, 'wait, use the other file')
+  realtimeDelta.session.close()
+
+  // A close during the hold drops the delegation instead of firing late.
+  const closing = await openMockLiveSession({ delegationTranscriptWaitMs: 200 })
+  closing.emit({ type: 'session.started' })
+  closing.emit({ type: 'session.input_transcript.delta', delta: 'wait, use the' })
+  closing.emit({ type: 'session.delegation.created', delegation: { id: 'del_closed', type: 'client' } })
+  closing.session.close()
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(closing.delegations.length, 0)
+
+  // New speech during the hold flushes the earlier delegation before resetting.
+  const barge = await openMockLiveSession({ delegationTranscriptWaitMs: 200 })
+  barge.emit({ type: 'session.started' })
+  barge.emit({ type: 'session.input_transcript.delta', delta: 'wait, use the other file' })
+  barge.emit({ type: 'session.delegation.created', delegation: { id: 'del_barge', type: 'client' } })
+  barge.emit({ type: 'input_audio_buffer.speech_started' })
+  assert.equal(barge.delegations.length, 1)
+  assert.equal(barge.delegations[0].rawText, 'wait, use the other file')
+  // The new speech turn starts with a clean accumulator.
+  barge.emit({ type: 'session.input_transcript.delta', delta: 'never mind' })
+  barge.emit({ type: 'session.delegation.created', delegation: { id: 'del_barge2', type: 'client' } })
+  barge.emit({ type: 'session.input_transcript.done' })
+  assert.equal(barge.delegations.length, 2)
+  assert.equal(barge.delegations[1].rawText, 'never mind')
+  barge.session.close()
 })
 
 test('openLiveVoiceSession resumes AudioContext, routes remote playback via destination, and meters remote audio levels during speaking', async () => {

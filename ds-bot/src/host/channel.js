@@ -1119,7 +1119,7 @@ export function install(rt) {
             : undefined
           try {
             await rt.load()
-            await rt.sendUser({
+            const sent = await rt.sendUser({
               sessionId: body.sessionId,
               ...(requestId !== undefined ? { requestId } : {}),
               mode,
@@ -1131,7 +1131,9 @@ export function install(rt) {
               ],
               ...(files.length > 0 ? { files } : {}),
             })
-            return ok(true)
+            // Keep the long-standing boolean response for typed/API sends; only
+            // voice-interruption callers need the richer delivery feedback.
+            return ok(sent?.delivery === undefined || body.voiceInterruption !== true ? true : { sent: true, delivery: sent.delivery })
           } catch (error) {
             const now = Date.now()
             for (const [id, entry] of claimedImages) {
@@ -1592,6 +1594,13 @@ export function install(rt) {
     }
   }
 
+  // 'active' steers high-confidence interruptions; 'shadow' classifies and logs but
+  // never upgrades the mode; 'off' skips classification. Anything else reads as active.
+  const voiceInterruptionMode = () => {
+    const raw = String(rt.config?.voiceInterruption ?? process.env.DS_BOT_VOICE_INTERRUPTION ?? 'active').trim().toLowerCase()
+    return raw === 'off' || raw === 'shadow' ? raw : 'active'
+  }
+
   const noteVoiceInterruption = (sessionId, classification, transcript, appliedMode, outcome) => {
     if (classification.intent === 'ordinary' && appliedMode !== 'steer') return
     rt.noteFailure?.({
@@ -1660,13 +1669,18 @@ export function install(rt) {
     let promptMode = !handoffFallback && mode === 'steer' ? 'steer' : 'queue'
     let voiceClassification
     let voiceClassificationText = textOf(blocks)
-    if (voiceInterruption === true) {
+    const agentFacts = voiceAgentFacts(sessionId)
+    if (voiceInterruption === true && voiceInterruptionMode() !== 'off') {
       // Refinement can remove discourse markers; classify the bounded raw speech when supplied.
       voiceClassificationText = typeof voiceInterruptionText === 'string' && voiceInterruptionText.trim() !== '' ? voiceInterruptionText.trim() : voiceClassificationText
-      voiceClassification = classifyVoiceInterruption({ transcript: voiceClassificationText, ...voiceAgentFacts(sessionId) })
+      voiceClassification = classifyVoiceInterruption({ transcript: voiceClassificationText, ...agentFacts })
       const canSteer = !handoffFallback && rt.isLocalCliSession?.(sessionId) !== true && voiceClassification.sendMode === 'steer'
+        && voiceInterruptionMode() === 'active'
       if (canSteer) promptMode = 'steer'
     }
+    // What the caller can expect next: a steered message joins the running turn, a
+    // queued one waits behind it, and an idle Bot starts on the message right away.
+    const delivery = promptMode === 'steer' ? 'steered' : handoffFallback || agentFacts.botState === 'running' ? 'queued' : 'started'
     try {
       await ctx.sessionController.prompt({
         requestId,
@@ -1676,7 +1690,7 @@ export function install(rt) {
       }, AbortSignal.timeout(30_000))
       if (voiceClassification !== undefined) noteVoiceInterruption(sessionId, voiceClassification, voiceClassificationText, promptMode, 'sent')
       rt.noteSendPrompted?.(sessionId, requestId)
-      return { sessionId, alreadyAdmitted: false, durable: false }
+      return { sessionId, alreadyAdmitted: false, durable: false, delivery }
     } catch (error) {
       if (promptMode === 'steer' && error?.code === 'session/steer-unavailable') {
         try {
@@ -1688,7 +1702,7 @@ export function install(rt) {
           }, AbortSignal.timeout(30_000))
           if (voiceClassification !== undefined) noteVoiceInterruption(sessionId, voiceClassification, voiceClassificationText, 'queue', 'steer-unavailable')
           rt.noteSendPrompted?.(sessionId, requestId)
-          return { sessionId, alreadyAdmitted: false, durable: false }
+          return { sessionId, alreadyAdmitted: false, durable: false, delivery: agentFacts.botState === 'running' ? 'queued' : 'started' }
         } catch (fallbackError) {
           if (voiceClassification !== undefined) noteVoiceInterruption(sessionId, voiceClassification, voiceClassificationText, 'queue', 'failed')
           throw fallbackError
