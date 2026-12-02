@@ -651,6 +651,12 @@ function decide(body) {
   if (/想想|思考|think/i.test(userText)) {
     return [think('用户想让我认真想一下。先拆成三件事：目标、约束、下一步。'), text('想了一下，建议分三步走：先定目标，再看约束，最后定下一步。')]
   }
+  // The voice-refinement prompt: correct the transcript inside <transcript>…</transcript>.
+  // The mock treats the raw transcript as already correct and returns it unchanged.
+  if (/^Correct this raw voice transcript for a coding assistant prompt\./.test(userText)) {
+    const transcript = /<transcript>\n([\s\S]*?)\n<\/transcript>/.exec(userText)?.[1]
+    if (transcript !== undefined && transcript.trim() !== '') return [text(transcript.trim())]
+  }
   return [text(`收到：${userText.slice(0, 60)}`), text('还有别的要我盯的吗？')]
 }
 
