@@ -15,6 +15,7 @@ import {
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { attachVoiceDraft } from './voice-draft.js'
 import { staleComposerDraftText } from './composer-guards.js'
 
 // -------------------------------------------------------------------------
@@ -200,6 +201,7 @@ export function ComposerVoice({ sessionId, inputActions, useInput, actions, useU
         if (!wave || ctl.signal.aborted || !mounted.current) return
         const text = await transcribeWave(speech, cat, wave, ctl.signal)
         if (text && inputActions && !ctl.signal.aborted && mounted.current) {
+          attachVoiceDraft({ wave, sessionId, actions, inputActions })
           const at = inputActions.captureInsertion()
           const area = composerRoot.current?.closest?.('[data-composer-card]')?.querySelector?.('textarea')
           const value = typeof area?.value === 'string' ? area.value : ''

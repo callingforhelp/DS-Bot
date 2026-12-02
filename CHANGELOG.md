@@ -4,6 +4,10 @@ All notable changes to DS Bot are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- **Voice messages keep their audio** (branch `feat/voice-first-class`, in progress): dictating in a chat no longer discards the recording — the audio rides with the message as a real file attachment alongside its transcription, so spoken input stays playable and part of the conversation record instead of collapsing into plain typed text. Because the transcription is the message's canonical text, spoken messages stay searchable and survive compaction and restart like any other message; transcriptions are cached durably and never re-done after a restart. Known limits of the current increment: audio in the transcript renders as a regular file attachment (an in-bubble player is not built yet), and the feature is tested at harness level but not yet verified in a live build.
+
 ## [0.4.1] - 2026-11-27
 
 ### Changed

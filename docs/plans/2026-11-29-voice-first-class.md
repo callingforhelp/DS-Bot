@@ -1,0 +1,216 @@
+# Voice as a first-class message citizen
+
+Status: design, unverified. Spike not yet run. Branch: feat/voice-first-class.
+
+## The problem, grounded in the current build
+
+Voice today is two disconnected surfaces, neither first-class
+(composer.js: "dictation mic and the voice-chat button. The shell's send
+button stays the submit path"):
+
+1. The dictation mic — transcribeWave() turns speech into composer text.
+   The sent message is plain text; no trace it was ever spoken. Voice is a
+   keyboard alternative.
+2. The voice-chat button — a separate mode beside the conversation,
+   disconnected from the normal stream.
+
+What users mean by first-class: a voice message exists as ONE object that is
+both playable audio and its transcription — in the same conversation stream,
+searchable, referenceable, survivable across compaction, with Bots able to
+respond in kind. Voice is a property of the message, not a separate mode and
+not a disposable input method.
+
+## The core design move
+
+Messages are already multi-block (content is an array of typed blocks).
+First-class voice adds a block type, not a new message kind:
+
+    content: [
+      { type: 'audio', ref: <blob>, duration, ... },
+      { type: 'text',  text: <transcription>, role: 'transcription' }
+    ]
+
+Division of labor: THE TRANSCRIPTION IS THE CANONICAL TEXT; the audio is the
+payload. Everything rebuilt in the room-compaction chapter — ledger, rotation
+sizing, notes, search — operates on text. If transcription is canonical,
+voice messages survive compaction, appear in room notes, stay searchable, and
+count correctly in token accounting WITH ZERO CHANGES to that machinery.
+Audio lives in blob storage (attachments/, blob_storage/ already exist in the
+data home), never enters token accounting, playback only.
+
+## Behavior levels, in build order
+
+1. Unified voice message: speak, transcribe, send one object; one bubble with
+   player plus transcript.
+2. Spokenness as metadata: the Bot receives the transcription marked as
+   spoken input. Spoken input changes what a good reply is — conversational,
+   short, no markdown read aloud.
+3. Modality stickiness: voice in, voice out; in a spoken thread the Bot's
+   replies get TTS by default. Modality attaches to the conversation, not a
+   mode switch.
+4. Search and memory: transcription indexed; mostly free if 1-3 are right.
+
+Explicit non-goals for this design: streaming transcription, barge-in,
+real-time interaction. Those are a separate, harder project on top.
+
+## The decisive unknown (read, never patch — hard rule 1)
+
+Does the DSH session pipeline carry non-text content blocks end to end —
+admission, JSONL persistence, model-request assembly, rendering?
+
+- If yes: clean implementation.
+- If no: fallback is audio-as-attachment-reference inside a text block —
+  uglier internally, still unified at the user-visible level.
+
+## Execution plan
+
+1. SPIKE (hours): trace one {type:'audio'} content block through the harness
+   DSH pipeline. Needs the deepseek-harness checkout restored (it was missing
+   at ../deepseek-harness as of 2026-11-28). The answer shapes everything.
+2. This design doc, critiqued by a multi-model panel before implementation.
+3. Thinnest proof slice: one voice message in a Bot's own chat — audio plus
+   transcription as one object, rendering both, surviving a restart. Prove
+   the schema before building levels 2-4.
+
+## Context from the parent chapter
+
+Built on fix/upstream-reintegration-20261128 @ 8b53c6de: rotation, exactly-once
+delivery, crash recovery are proven — a voice turn is still a turn. Test
+contract: ds-bot/test/group-trace.test.js 23/23, room-compaction.test.js 9/9
+were green at the branch point. Harness invocation needs the resolver:
+node --import ./test/harness-resolve.mjs --test ...
+
+## Spike result (2026-11-29): YES — the pipeline carries non-text blocks, by precedent
+
+The decisive unknown is resolved without new probing: images already travel
+the exact pipeline voice needs, in production. Evidence in ds-bot/src/host/images.js:
+
+- `{ type: 'image', attachment }` blocks ride messages end to end, with an
+  `offloaded` flag once the binary moves to blob storage (line 265).
+- Multi-block composition of payload-plus-text in ONE message is the
+  established pattern: `[{ type: 'image', attachment }, { type: 'text', ... }]`
+  is sent through the model pipeline for OCR (line 128).
+- Even the canonical-text concept has precedent: images get OCR text as
+  their textual representation — the exact analogue of transcription for audio.
+
+Consequences: voice is not a feasibility question but a replication exercise
+on the image pattern: audio block + transcription block in one message, blob
+offload with the same offloaded-flag lifecycle, attachment refs into
+blob storage. The implementation study starts at images.js — its lifecycle
+(admission, offload, persistence, model assembly, rendering) is the template.
+
+## Implementation findings: the admission path (2026-11-29, increment 1 done)
+
+Increment 1 committed (6701a7c3): voice.js transcription cache, unified
+message shape, offload scan — 6/6 tests green. NOT yet wired anywhere.
+
+Admission-path architecture, mapped for increment 2 (channel.js ~1395-1445):
+
+- Sending goes through session-command-run. Attachments arrive as ids into
+  TWO separate staging maps: `staged` (images) and `stagedFiles` (generic
+  files), claimed and uploaded to DSH only after validation.
+- The lanes are type-specific, not generic: voice needs either a third
+  `stagedAudio` lane mirroring the image lane, or a deliberate decision to
+  generalize the file lane. Design decision required here — the audio lane
+  is cleaner (keeps type:'audio' semantics end-to-end) but touches more code.
+- body.images / body.files are id arrays validated for duplicates; voice adds
+  body.audio in the same shape.
+- The transcription timing question: transcribe BEFORE send (composer already
+  does transcribeWave for dictation — reuse) vs after admission (host-side,
+  asynchronous, message says "transcribing…" briefly). Composer-side is
+  simpler and gives the user edit-before-send for free; host-side is more
+  robust for API/IM-originated voice. Recommend: composer-side for the
+  composer, host-side voiceReading cache as the backstop for everything else.
+
+Remaining increments in order: (2) admission lane + unified message creation,
+(3) model-assembly substitution of transcription for audio blocks (mirror the
+image-to-OCR substitution point), (4) blob offload lifecycle, (5) client
+composer + bubble rendering, (6) spokenness metadata + modality stickiness.
+
+## Architectural finding: offload-at-birth replaces the image offload lifecycle
+
+DSH hardcodes MESSAGE_PROJECTION_EVENT_TYPES = ["image/offload"] in
+dsh-session/lib/index.js — plugins cannot register a voice/offload projection,
+and hard rule 1 forbids patching DSH. This constraint forces the better design:
+images need post-hoc offload because users paste them inline and sessions grow,
+but voice messages are created by the system itself, so the audio bytes never
+enter the session JSONL in the first place. Admission stores the audio as an
+attachment (reusing the staged-upload machinery); the content block carries the
+attachmentId reference and no inline bytes from birth. Increments 2 (admission)
+and 4 (offload) collapse into one: there is no post-hoc offload pass for voice.
+
+## Design pivot: DSH's content taxonomy is exactly three types — voice composes them
+
+Evidence: dsh-attachment/lib/index.js admitPromptContent is the funnel every Host
+prompt passes through. Text parts pass through, file parts pass through, and ANY
+other part carrying an attachment is coerced to type image — "{type:'audio'}"
+blocks would reach the session mangled as images. Hard rule 1 forbids patching
+DSH, so voice cannot exist as a fourth block type. This invalidates the first
+substitution design (audio blocks replaced before the model) — its unit tests
+passed against invented seams, never against the real funnel.
+
+The pivot is the fallback this document anticipated, and it is simpler than the
+original design: the unified voice message is file-typed audio (audio/wav, the
+existing file lane carries it end-to-end, content-addressed and offloaded at
+birth by DSH's own machinery) plus the transcription as the message's text —
+both natively searchable, rotation-safe, and readable by every model with zero
+substitution. The composer transcribes first (existing speech endpoint), stages
+the wav as a file (existing lane), and sends transcript-as-line with the file
+attached: the unified object is automatic, needing no new host admission path
+for the base case. What survives of the host module: the voiceReading
+transcription cache (backstop for API clients that send audio without text,
+and for retries) and the composition helper. Deleted as dead-premise: the
+llm/stream substitution wiring, audioAsText, substituteVoice, the invented
+rt.attachments seam, and the offload scan. Their tests deleted with them.
+
+## Implementation state after the first build session (branch feat/voice-first-class)
+
+Done and green:
+- voice.js host module: transcription cache (restart-proof, failure-cooldown,
+  single-flight) + voiceMessageContent composition + isVoiceFile media check. 6/6.
+- voice-draft.js client seam: the wave is packaged as a File and ridden through
+  the existing draft-attachment intake (actions.restoreDraftFiles ->
+  inputActions.addAttachments — both pre-existing). 4/4.
+- composer.js wiring: finishHostDictation attaches the wave before inserting
+  the transcription. Pre-existing client voice suite still 16/16; lint exit 0;
+  client.js staleness check passes. The unified voice message now happens with
+  ZERO new host surface — the file lane carries everything.
+
+Open investigations for the next session, in order:
+1. RENDERING — the remaining first-class half. DSH has no native audio player
+   (grep of the conversation/attachment client libs finds only MIME tables).
+   File attachments render as generic chips. The precedent seam exists though:
+   ds-bot already injects conversation.chat.node renderers keyed by node type
+   (AssistantCell, ToolCell, ...). Next question: can a node renderer shadow
+   file-attachment nodes for audio media types, rendering player+transcript?
+   Verify in the DSH client lib how chat.node keys resolve.
+2. RESOLVED: createDrafts reads .type on the item itself — the intake takes
+   raw Files, not {kind, file} wrappers (the draft-keeper restore flow passes
+   item.file for the same reason). The first wiring passed wrappers and its
+   unit tests pinned the wrong contract; caught by reading the real intake
+   and corrected in the test before the fix. Lesson recorded: pin the seam's
+   contract from the implementation's evidence, not from assumptions.
+3. End-to-end: dictate in a Bot chat, confirm the sent message carries the wav
+   attachment with the transcription, survives restart, rides rotation/search.
+4. Spokenness behavior (design levels 2-3): the model sees transcription text
+   plus a file block; whether it needs explicit spokenness framing is a
+   behavior experiment, not yet scoped.
+
+Environment notes for this worktree: npm's shared cache at ~/.npm/_cacache has
+permission damage (EACCES, pre-existing, not ours to fix) — use
+--cache /tmp/npm-cache-voice-worktree for all installs. npm ci, npm ci --prefix
+../link and npm ci --prefix dev/harness are all required before build/test.
+
+## Rendering investigation — first findings
+
+The conversation.chat.node seam is keyed by chat-stream node type (assistant-step,
+turn-trigger, tool-call, turn-error). User message content blocks — files included —
+render INSIDE the user message node, not as shadowable nodes of their own. A scan of
+the conversation client lib shows no message-content or per-block render slot. The
+submission path is confirmed end-to-end though: draft files serialize as
+{type:'file', receiptId} into session.beginSubmission — the record side is solid.
+Next session's rendering question is therefore precise: either find a finer slot in
+the DSH slots registry (the full registry scan was not yet done), or accept that
+player rendering needs a different hook — and if none exists, that is a hard-rule-1
+finding to report, not work around. Interim truth: audio files open/playback through
+the generic file chip's download path — functional, not first-class.
