@@ -17,6 +17,9 @@ export const textOf = content => (Array.isArray(content) ? content : [])
   .join('\n')
   .trim()
 
+export const messageFileRefs = content => content.filter(block => block?.type === 'file' && block.attachment?.attachmentId !== undefined)
+  .map(({ attachment: { attachmentId, name, bytes } }) => ({ attachmentId, name, bytes }))
+
 export const normalize = value => String(value ?? '').trim().toLowerCase()
 
 export const unquote = text => String(text ?? '').trim().replace(/^["'“”「『《]+|["'“”」』》]+$/g, '').trim()

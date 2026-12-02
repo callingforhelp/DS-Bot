@@ -45502,8 +45502,8 @@ var AUDIO_FILE_MIMES = {
 };
 function audioMimeOfName(name) {
   if (typeof name !== "string") return void 0;
-  const extension = name.split(/[\\/]/).pop()?.split(".").pop()?.toLowerCase();
-  return AUDIO_FILE_MIMES[extension];
+  const extension = /\.([^./\\]+)$/.exec(name)?.[1]?.toLowerCase();
+  return Object.hasOwn(AUDIO_FILE_MIMES, extension) ? AUDIO_FILE_MIMES[extension] : void 0;
 }
 function audioMimeOf(file) {
   const declared = file?.mediaType ?? file?.mime ?? file?.mimeType;
@@ -46713,9 +46713,9 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   ) : secretSpans.length > 0 ? (0, import_react39.createElement)(MaskedUserInline, { text: shown, spans: secretSpans, revealed: revealedSecrets, onToggle: toggleSecret }) : (0, import_react39.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: shown, labels: mdLabels(), variant: "compact" }) : null;
   const area = foldArea(body, code, codeHead, actions);
   const hasRich = typeof renderUserAttachments === "function" && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0);
-  const attachments = hasRich ? renderUserAttachments(row) : null;
-  const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
-  const showBubble = Boolean(body || code !== void 0 || !hasRich && (row.images || fileNames));
+  const files = row.fileRefs ?? [];
+  const attachments = hasRich ? renderUserAttachments(row) : files.length > 0 ? (0, import_react39.createElement)(Attachments, { sessionId, attachments: files.map((attachment) => ({ type: "file", attachment })) }) : null;
+  const showBubble = Boolean(body || code !== void 0 || !hasRich && row.images);
   const hasMeta = row.via !== void 0 || showTime && Number.isFinite(row.time);
   return (0, import_react39.createElement)(
     "div",
@@ -46726,8 +46726,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       { className: "bt-ububble", "data-folded": folded || void 0, "data-text-interaction-source": body || code !== void 0 ? "" : void 0 },
       control ? (0, import_react39.createElement)("div", { className: "bt-fold-body" }, area) : area,
       control,
-      !hasRich && row.images ? (0, import_react39.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
-      fileNames ? (0, import_react39.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
+      !hasRich && row.images ? (0, import_react39.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null
     ) : null,
     hasMeta ? (0, import_react39.createElement)(
       "div",
@@ -68428,14 +68427,21 @@ function turnDetector({ loud = 0.12, quiet = 0.06, quietMs = 1200 } = {}) {
 }
 
 // src/client/voice-draft.js
-function attachVoiceDraft({ wave: wave2, sessionId, actions, inputActions }) {
+function attachVoiceDraft({ wave: wave2, sessionId, actions, inputActions, addFiles }) {
   if (!(wave2?.byteLength > 0)) return false;
-  if (typeof actions?.restoreDraftFiles !== "function" || typeof inputActions?.addAttachments !== "function") return false;
-  const file = new File([wave2], `voice-message-${Date.now()}.wav`, { type: "audio/wav" });
-  const ids = actions.restoreDraftFiles(sessionId, [file]);
-  if (!Array.isArray(ids) || ids.length === 0) return false;
-  inputActions.addAttachments(ids);
-  return true;
+  let ids;
+  try {
+    const file = new File([wave2], `voice-message-${Date.now()}.wav`, { type: "audio/wav" });
+    if (addFiles) return addFiles([file]);
+    if (typeof actions?.restoreDraftFiles !== "function" || typeof inputActions?.addAttachments !== "function") return false;
+    ids = actions.restoreDraftFiles(sessionId, [file]);
+    if (!Array.isArray(ids) || ids.length === 0) return false;
+    if (inputActions.addAttachments(ids) !== false) return true;
+  } catch (error) {
+    console.warn("[ds-bot] could not attach the recording", error);
+  }
+  if (ids?.length) actions.releaseDraftFiles?.(ids);
+  return false;
 }
 
 // src/client/composer.js
@@ -68516,7 +68522,7 @@ function useDictation(onText) {
   const stop = () => recognition.current?.stop();
   return { listening: listening2, note, start, stop };
 }
-function ComposerVoice({ sessionId, inputActions, useInput, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
+function ComposerVoice({ sessionId, inputActions, addFiles, useInput, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster((state) => sendsOnEnter(state.prefs));
   const draftRef = (0, import_react83.useRef)("");
   useInput?.((state) => {
@@ -68638,13 +68644,16 @@ function ComposerVoice({ sessionId, inputActions, useInput, actions, useUi, useR
       if (!wave2 || ctl.signal.aborted || !mounted2.current) return;
       const text = await transcribeWave(speech, cat, wave2, ctl.signal);
       if (text && inputActions && !ctl.signal.aborted && mounted2.current) {
-        attachVoiceDraft({ wave: wave2, sessionId, actions, inputActions });
         const at2 = inputActions.captureInsertion();
         const area = composerRoot.current?.closest?.("[data-composer-card]")?.querySelector?.("textarea");
         const value = typeof area?.value === "string" ? area.value : "";
         const beforeChar = at2 && at2.start > 0 ? value[at2.start - 1] ?? "" : "";
         const afterChar = at2 && at2.end < value.length ? value[at2.end] ?? "" : "";
         inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at2);
+        if (!attachVoiceDraft({ wave: wave2, sessionId, actions, inputActions, addFiles })) {
+          setHostNote(t("Audio unavailable"));
+          return;
+        }
       }
       if (limitReached && mounted2.current) setHostNote(t("That was too long to recognize"));
     }).catch((error) => {

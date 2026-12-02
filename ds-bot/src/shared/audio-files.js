@@ -16,8 +16,8 @@ export const AUDIO_FILE_MIMES = {
 
 export function audioMimeOfName(name) {
   if (typeof name !== 'string') return undefined
-  const extension = name.split(/[\\/]/).pop()?.split('.').pop()?.toLowerCase()
-  return AUDIO_FILE_MIMES[extension]
+  const extension = /\.([^./\\]+)$/.exec(name)?.[1]?.toLowerCase()
+  return Object.hasOwn(AUDIO_FILE_MIMES, extension) ? AUDIO_FILE_MIMES[extension] : undefined
 }
 
 export function audioMimeOf(file) {

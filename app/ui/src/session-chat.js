@@ -22,7 +22,8 @@ import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../
 import { clockLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
-import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
+import { isAudioFileAttachment } from '../../../ds-bot/src/shared/audio-files.js'
+import { ViaTag, VoiceAttachment, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
@@ -380,6 +381,9 @@ export function UserAttachments({ attachments, sessionId, parent, mode, ancestor
     const file = block.attachment ?? {}
     if (block.type === 'image') {
       return h(UserImageThumb, { key: file.attachmentId ?? file.previewUrl ?? index, sessionId, parent, mode, ancestors, attachment: file })
+    }
+    if (block.type === 'file' && file.attachmentId && isAudioFileAttachment(file)) {
+      return h(VoiceAttachment, { key: file.attachmentId, sessionId, file })
     }
     const meta = [fileExtension(file.name)?.toUpperCase().slice(0, 8), fileSizeText(file.bytes)].filter(Boolean).join(' · ')
     const fallbackName = file.name || t('File')

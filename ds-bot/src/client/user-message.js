@@ -184,7 +184,7 @@ export async function readAudioAttachment(callApi, sessionId, file) {
   return { parts, mime, size, name }
 }
 
-function VoiceAttachment({ file, sessionId }) {
+export function VoiceAttachment({ file, sessionId }) {
   const [state, setState] = useState({ status: 'loading' })
   const objectUrl = useRef(null)
   useEffect(() => {
@@ -229,7 +229,7 @@ export function splitAudioAttachments(attachments) {
   return { audio, rest }
 }
 
-function Attachments({ attachments, renderMessageImages, sessionId }) {
+export function Attachments({ attachments, renderMessageImages, sessionId }) {
   const compact = attachments.length > 1
   return h('div', { className: 'bt-uattach' }, attachments.map((block, index) => {
     if (block.type === 'image') {

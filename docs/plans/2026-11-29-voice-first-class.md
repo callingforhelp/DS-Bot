@@ -235,6 +235,20 @@ types `.wav` as `audio/wav` rather than `application/octet-stream`.
 Verified in Chromium with a valid WAV served through the `file-download` response
 shape: the transcript text remains visible, the audio row becomes a blob-backed native
 control, the browser decodes the duration and playback starts, ordinary file
-attachments still stay with the host renderer, and the console stays clean. The bench
-smoke test remains unrun because this worktree does not have the required pinned
-`../deepseek-harness` checkout.
+attachments still stay with the host renderer, and the console stays clean.
+
+## Desktop dictation and earlier chat parts
+
+The desktop composer stages the captured WAV through its file picker. Both composers
+insert the transcript before staging the recording so a refused attachment leaves
+the words available to edit and send. The desktop transcript and earlier-part rows
+use the same player as the live DSH user row. The history API includes the stored
+file reference alongside the transcript.
+
+A Chromium check drove the desktop Dictate and Send controls against an isolated
+DSH 0.2.2-rc.5 host using a simulated microphone and a fixture speech provider.
+The player decoded and played the exact WAV passed to transcription. A separate
+host check sent a WAV and text, restarted the host, switched the Bot's working
+folder to open a new part, and downloaded identical bytes through the earlier
+message's reference. Searching for a word from the transcript with `read_own_chat`
+returned the original user message with its earlier-part anchor.

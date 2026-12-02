@@ -40,7 +40,9 @@ test('isVoiceFile recognises a real DSH file reference by its audio filename', (
   // preserve the browser MIME that the draft File had at upload time.
   const voice = { attachmentId: 'sha256:voice', name: 'voice-message-1.wav', bytes: 32044 }
   assert.equal(api.isVoiceFile({ type: 'file', attachment: voice }), true)
-  assert.equal(api.isVoiceFile({ type: 'file', attachment: { ...voice, name: 'notes.pdf' } }), false)
+  for (const name of ['notes.pdf', 'notes.constructor', 'wav']) {
+    assert.equal(api.isVoiceFile({ type: 'file', attachment: { ...voice, name } }), false)
+  }
   assert.equal(api.isVoiceFile({ type: 'file', attachment: { ...voice, mediaType: 'text/plain' } }), false)
 })
 

@@ -86,7 +86,7 @@ export function useDictation(onText) {
   return { listening, note, start, stop }
 }
 
-export function ComposerVoice({ sessionId, inputActions, useInput, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
+export function ComposerVoice({ sessionId, inputActions, addFiles, useInput, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster(state => sendsOnEnter(state.prefs))
   // Keep draftRef current without re-rendering ComposerVoice on every keystroke.
   const draftRef = useRef('')
@@ -201,13 +201,16 @@ export function ComposerVoice({ sessionId, inputActions, useInput, actions, useU
         if (!wave || ctl.signal.aborted || !mounted.current) return
         const text = await transcribeWave(speech, cat, wave, ctl.signal)
         if (text && inputActions && !ctl.signal.aborted && mounted.current) {
-          attachVoiceDraft({ wave, sessionId, actions, inputActions })
           const at = inputActions.captureInsertion()
           const area = composerRoot.current?.closest?.('[data-composer-card]')?.querySelector?.('textarea')
           const value = typeof area?.value === 'string' ? area.value : ''
           const beforeChar = at && at.start > 0 ? value[at.start - 1] ?? '' : ''
           const afterChar = at && at.end < value.length ? value[at.end] ?? '' : ''
           inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at)
+          if (!attachVoiceDraft({ wave, sessionId, actions, inputActions, addFiles })) {
+            setHostNote(t('Audio unavailable'))
+            return
+          }
         }
         if (limitReached && mounted.current) setHostNote(t('That was too long to recognize'))
       })

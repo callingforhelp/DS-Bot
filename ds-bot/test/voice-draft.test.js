@@ -49,3 +49,15 @@ test('the attachment ids come only from what the draft intake returns', () => {
   assert.equal(attachVoiceDraft({ wave, sessionId: 's1', actions, inputActions }), false, 'no ids, no attachment, no false success')
   assert.deepEqual(added, [])
 })
+
+test('a composer that refuses the recording releases the staged file', () => {
+  for (const addAttachments of [() => false, () => { throw new Error('composer closed') }]) {
+    const released = []
+    const actions = {
+      restoreDraftFiles: () => ['recording'],
+      releaseDraftFiles: ids => released.push(...ids),
+    }
+    assert.equal(attachVoiceDraft({ wave: Uint8Array.of(1), sessionId: 's1', actions, inputActions: { addAttachments } }), false)
+    assert.deepEqual(released, ['recording'])
+  }
+})

@@ -932,6 +932,10 @@ test('file-download types wav audio for in-browser playback', async (t) => {
   const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
   const ref = await ctx.get('attachments').saveFile({ data: Buffer.from('RIFF....WAVE'), name: 'voice-message-1.wav' })
   history[sessionId] = [{ seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }] } }]
+  const page = await call('chat', { botId: chief })
+  assert.deepEqual(page.value.items.find(row => row.kind === 'user').fileRefs, [
+    { attachmentId: ref.attachmentId, name: ref.name, bytes: ref.bytes },
+  ])
   const saved = await call('file-download', { sessionId, attachmentId: ref.attachmentId })
   assert.equal(saved.ok, true)
   assert.deepEqual([saved.value.name, saved.value.mime], ['voice-message-1.wav', 'audio/wav'])
