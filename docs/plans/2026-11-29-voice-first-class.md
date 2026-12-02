@@ -376,7 +376,11 @@ live service's event ordering:
   (both user entries had the same turn number), the endpoint returned `steered` and
   the pane showed **Interrupting…**. An ordinary utterance returned `queued`, the
   pane showed **Queued**, and its user entry started the following turn after the
-  active turn completed. The browser console stayed clean.
+  active turn completed. The browser console stayed clean. A second real-DSH bench
+  drove the browser-speech fallback rather than GPT-Live; after excluding the
+  auxiliary voice-refinement call from model-input evidence, the same turn ordering
+  held: interruption turn 2 equalled its running task's turn, while the deferral
+  started turn 4 behind task turn 3.
 
 What remains outside this slice is unchanged: no real-microphone or paid live-service
 validation is claimed, streaming ASR and true audio barge-in are still separate projects,
