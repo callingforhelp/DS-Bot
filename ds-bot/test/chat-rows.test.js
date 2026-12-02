@@ -66,6 +66,19 @@ test('a Bot\'s messages in a row are one block', () => {
   assert.deepEqual(shape(ChatRows({ items, sessionId: 'b', roster, actions: {} })), ['EarlierUser', 'bot:one+two', 'EarlierUser', 'bot:three'])
 })
 
+test('an earlier file row uses the shared attachment renderer', () => {
+  const file = { attachmentId: 'a1', name: 'voice-message-1.wav', bytes: 32044 }
+  const [row] = ChatRows({
+    items: [{ kind: 'user', text: 'spoken words', fileRefs: [file], time: MINUTE }],
+    sessionId: 'b', roster, actions: {},
+  })
+  const rendered = row.type(row.props)
+  const attachments = rendered.children.find(child => child?.type?.name === 'Attachments')
+  assert.ok(attachments, 'earlier file references render as attachments instead of a filename in the bubble')
+  assert.deepEqual(JSON.parse(JSON.stringify(attachments.props.attachments)), [{ type: 'file', attachment: file }])
+  assert.equal(attachments.props.sessionId, 'b')
+})
+
 test('a view row renders as a view card from its blueprint', () => {
   const items = [
     { kind: 'user', text: 'show me', time: MINUTE },
