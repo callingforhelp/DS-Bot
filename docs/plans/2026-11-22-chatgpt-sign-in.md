@@ -73,6 +73,12 @@ fails. The existing openai API-key route is never modified. Models use the ordin
 provider model-saving logic. DSH custom routes require at least one model: an empty
 visible-model list creates no new route and preserves an existing list, rather than
 inventing models. A plan-usage-off session cannot list inference models yet.
+When the signed-in account's visible GPT-6.2 Sol catalog entry advertises Ultrafast,
+the model picker offers **GPT-6.2 Sol (Ultrafast)** alongside the standard choice.
+The relay maps this local picker entry to `gpt-6.2-sol` with `service_tier: "ultrafast"`.
+Selecting the variant requests that tier for the Bot. If a later catalog refresh removes
+access or a renewed credential lacks the tier, DS Bot reports that Ultrafast is unavailable
+for the account and keeps the Bot's model selection.
 Sign-out retains an established account's route and models. A route for an installation
 that never signed in is removed. Manual API-key edits and removal are refused.
 

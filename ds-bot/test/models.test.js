@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { install } from '../src/host/models.js'
+import { CHATGPT_SOL_ULTRAFAST, CHATGPT_SOL_ULTRAFAST_REF } from '../src/host/chatgpt.js'
 
 const PROVIDERS = {
   deepseek: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }, { id: 'deepseek-v4-pro' }],
@@ -154,6 +155,29 @@ test('applying a Bot model leaves the DSH default as the user set it', async () 
   assert.deepEqual(selected, ['b1:deepseek/v4-flash'])
   assert.deepEqual(current(), { provider: 'stepfun', model: 'step-5' })
   assert.equal(bot.appliedModel, 'deepseek/v4-flash')
+})
+
+test('a refused or missing Ultrafast model keeps the Bot selection until it is changed explicitly', async () => {
+  const { rt, selected, providers } = bench({
+    providers: { 'openai-chatgpt': ['gpt-6.2-sol', CHATGPT_SOL_ULTRAFAST], stepfun: ['step-5'] },
+  })
+  const bot = rt.state.bots.b1 = { id: 'b1', model: CHATGPT_SOL_ULTRAFAST_REF }
+  assert.equal(await rt.applyModel(bot), CHATGPT_SOL_ULTRAFAST_REF)
+  assert.deepEqual(selected, [`b1:${CHATGPT_SOL_ULTRAFAST_REF}`])
+  await rt.routeRefused(CHATGPT_SOL_ULTRAFAST_REF, bot)
+  assert.equal(bot.model, CHATGPT_SOL_ULTRAFAST_REF)
+  assert.deepEqual(selected, [`b1:${CHATGPT_SOL_ULTRAFAST_REF}`])
+
+  providers['openai-chatgpt'] = ['gpt-6.2-sol']
+  await rt.catalog({ fresh: true })
+  assert.equal(await rt.desiredModel(bot), CHATGPT_SOL_ULTRAFAST_REF, 'a new session retains the requested route through initialization')
+  await assert.rejects(rt.applyModel(bot), { code: 'bot/refused', message: /Ultrafast.*unavailable/i })
+  assert.deepEqual(selected, [`b1:${CHATGPT_SOL_ULTRAFAST_REF}`])
+  assert.equal(bot.model, CHATGPT_SOL_ULTRAFAST_REF)
+
+  bot.model = 'openai-chatgpt/gpt-6.2-sol'
+  assert.equal(await rt.applyModel(bot), bot.model)
+  assert.equal(selected.at(-1), 'b1:openai-chatgpt/gpt-6.2-sol')
 })
 
 test('a Bot model applies its thinking level, and only re-selects on a change', async () => {

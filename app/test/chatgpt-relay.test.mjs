@@ -25,6 +25,7 @@ async function fixture(t, behavior = {}) {
     refresh: async () => { refreshes++; if (behavior.refreshError) throw behavior.refreshError },
     listModels: async () => { if (behavior.error) throw behavior.error; return behavior.models ?? [{ id: 'model-z', name: 'Z' }, { id: 'model-a', name: 'A' }] },
     ...(behavior.isReasoningModel ? { isReasoningModel: behavior.isReasoningModel } : {}),
+    ...(behavior.getSolUltrafastAccessToken ? { getSolUltrafastAccessToken: behavior.getSolUltrafastAccessToken } : {}),
   }
   const relay = await createChatGPTRelay({ signIn, maxBytes: behavior.maxBytes,
     responsesUrl: `http://127.0.0.1:${upstream.address().port}/v1/responses`,
@@ -71,6 +72,55 @@ test('relay lists models in OpenAI discovery format, preserving order and empty 
   })
   const empty = await fixture(t, { models: [] })
   assert.deepEqual(await (await fetch(`${empty.baseURL}/models`, { headers: { authorization: `Bearer ${empty.secret}` } })).json(), { object: 'list', data: [] })
+})
+
+test('relay sends Ultrafast for the opted-in Sol variant when the ChatGPT account offers it', async t => {
+  let allowed = true
+  let capabilityChecks = 0
+  const f = await fixture(t, {
+    getSolUltrafastAccessToken: async () => {
+      capabilityChecks++
+      return allowed ? 'synthetic-ultrafast' : undefined
+    },
+    handle: (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end('data: {"type":"response.completed","response":{"service_tier":"ultrafast"}}\n\n')
+    },
+  })
+  const input = [{ role: 'user', content: 'hello' }]
+  const invalid = await f.post({ model: 'gpt-6.2-sol-dsbot-ultrafast' })
+  assert.equal(invalid.status, 400)
+  assert.equal(capabilityChecks, 0)
+  const response = await f.post({ model: 'gpt-6.2-sol-dsbot-ultrafast', input, reasoning: { effort: 'high' } })
+  assert.equal(response.status, 200)
+  assert.match(await response.text(), /"service_tier":"ultrafast"/)
+  assert.equal(f.requests[0].headers.authorization, 'Bearer synthetic-ultrafast')
+  assert.equal(f.requests[0].body.model, 'gpt-6.2-sol')
+  assert.equal(f.requests[0].body.service_tier, 'ultrafast')
+  assert.deepEqual(f.requests[0].body.reasoning, { effort: 'high' })
+
+  allowed = false
+  const refused = await f.post({ model: 'gpt-6.2-sol-dsbot-ultrafast', input })
+  assert.equal(refused.status, 403)
+  assert.equal((await refused.json()).error.code, 'chatgpt_ultrafast_unavailable')
+  assert.equal(f.requests.length, 1)
+  await (await f.post({ model: 'gpt-6.2-sol', input })).text()
+  assert.equal(f.requests[1].body.model, 'gpt-6.2-sol')
+  assert.equal(f.requests[1].body.service_tier, undefined)
+})
+
+test('an Ultrafast 401 retry checks access again with the renewed credential', async t => {
+  let grants = 0
+  const f = await fixture(t, {
+    getSolUltrafastAccessToken: async () => ++grants === 1 ? 'synthetic-ultrafast' : undefined,
+    handle: (_req, res) => { res.writeHead(401); res.end() },
+  })
+  const response = await f.post({ model: 'gpt-6.2-sol-dsbot-ultrafast', input: 'hello' })
+  assert.equal(response.status, 403)
+  assert.equal((await response.json()).error.code, 'chatgpt_ultrafast_unavailable')
+  assert.equal(f.refreshes, 1)
+  assert.equal(grants, 2)
+  assert.equal(f.requests.length, 1)
 })
 
 test('relay applies preview restrictions, converts system messages in place to developer and namespaces tools', async t => {

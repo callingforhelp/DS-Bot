@@ -5,6 +5,7 @@ import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { normalize, splitRef } from './text.js'
 import { serviceOf } from './services.js'
 import { isMissingSessionError, ownChatSessions } from './threads.js'
+import { CHATGPT_SOL_ULTRAFAST_REF } from './chatgpt.js'
 
 const CATALOG_TTL_MS = 10_000
 const ROUTE_WAIT_MS = 30_000
@@ -25,6 +26,7 @@ const QUOTA_CODES = new Set(['QUOTA', 'ACCOUNT_QUOTA', 'RATE_LIMIT', '429'])
 const NON_QUOTA_CODES = new Set(['AUTH', 'INVALID_CREDENTIAL', 'MISSING_CREDENTIAL', 'INVALID_REQUEST', 'CONTENT_POLICY', 'ABORTED', 'SERVER', 'TRANSPORT', 'TIMEOUT', 'MALFORMED_RESPONSE', 'EMPTY_RESPONSE'])
 const QUOTA_PHRASE = /insufficient_quota|usage limit|resource_exhausted|too many requests|rate.?limit|\b429\b/i
 const QUOTA_WORD = /\bquota\b/i
+const ULTRAFAST_UNAVAILABLE = 'GPT-6.2 Sol Ultrafast is unavailable. Refresh ChatGPT models or choose another model.'
 const EXECUTION_TOOLS = new Set(['apply_patch', 'edit', 'write', 'bash', 'pwsh', 'terminal_open', 'terminal_send'])
 const CONTEXT_FORMS = new Set(['instructions', 'catalog', 'snapshot', 'notice'])
 const CLOCK_KINDS = new Set(['ds-bot-time-context', 'time-context', 'runtime-context'])
@@ -491,9 +493,10 @@ export function install(rt) {
   // model that is no longer served falls back to the last one it ran on, then the
   // default; a fallback is never one that needs a key, nor a local agent. A local
   // agent that is gone stays the Bot's: its turn fails with the repair card.
+  // A withdrawn Ultrafast selection also stays on the Bot until the user changes it.
   async function desiredModel(bot) {
     if (!bot.model) return undefined
-    if (isLocal(bot.model)) return bot.model
+    if (isLocal(bot.model) || bot.model === CHATGPT_SOL_ULTRAFAST_REF) return bot.model
     const entries = await catalog()
     if (entries.some(entry => entry.ref === bot.model)) return bot.model
     const neon = argonFallbackRef(bot.model, usableOf(entries))
@@ -696,6 +699,9 @@ export function install(rt) {
     if (ref === undefined) {
       if (syncGroups) await syncBotRooms(bot.id)
       return ref
+    }
+    if (ref === CHATGPT_SOL_ULTRAFAST_REF && !(await catalog()).some(entry => entry.ref === ref)) {
+      throw Object.assign(new Error(ULTRAFAST_UNAVAILABLE), { code: 'bot/refused' })
     }
     const effort = await desiredEffort(bot, ref)
     if (llm() === undefined || readOnly()) return
@@ -1094,7 +1100,7 @@ export function install(rt) {
   // today, and each of them re-selects even when its record looks applied (`force`):
   // its Session may still be on the route, or on another Bot's route in a group.
   async function routeRefused(ref, bot) {
-    if (readOnly()) return
+    if (readOnly() || ref === CHATGPT_SOL_ULTRAFAST_REF) return
     const served = await servedModels(ref)
     if (!refused.has(ref)) {
       refused.set(ref, served)
@@ -1178,7 +1184,7 @@ export function install(rt) {
 
   async function quotaFallbackRefs(bot, activeRef) {
     if (bot === undefined || !QUOTA_FAILOVER_BOTS.has(normalize(bot.name))) return undefined
-    if (ARGON_MODEL.test(typeof activeRef === 'string' ? activeRef : '')) return undefined
+    if (activeRef === CHATGPT_SOL_ULTRAFAST_REF || ARGON_MODEL.test(typeof activeRef === 'string' ? activeRef : '')) return undefined
     const usable = new Set(usableOf(await catalog()).map(entry => entry.ref))
     const at = typeof activeRef === 'string' ? QUOTA_FAILOVER_ROUTES.indexOf(activeRef) : -1
     const refs = []
@@ -1250,6 +1256,10 @@ export function install(rt) {
       }
       const bot = rt.botOf?.(rt.selfOf?.(options.sessionId))
       const routedPrimary = bot?.model
+      if (routedPrimary === CHATGPT_SOL_ULTRAFAST_REF && !(await catalog()).some(entry => entry.ref === routedPrimary)) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST', message: ULTRAFAST_UNAVAILABLE } } }
+        return
+      }
       let slot = 'model'
       let stepRef = options.provider && options.model ? `${options.provider}/${options.model}` : ''
       let stepStream

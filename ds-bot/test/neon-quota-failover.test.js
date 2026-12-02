@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { quotaExhausted } from '../src/host/models.js'
+import { CHATGPT_SOL_ULTRAFAST, CHATGPT_SOL_ULTRAFAST_REF } from '../src/host/chatgpt.js'
 import { fakeContext } from './fake-ctx.js'
 
 const NEON = 'studio-pool/gemini-4-neon'
@@ -257,6 +258,32 @@ test('Coder flips between the shared routes in both directions', async (t) => {
     assert.equal(bot('c1').model, to)
     assert.equal(state().bots.c1.model, to)
   })
+})
+
+test('Planner keeps the selected ChatGPT Ultrafast route on quota exhaustion or catalog removal', async t => {
+  const models = [{ id: 'gpt-6.2-sol' }, { id: CHATGPT_SOL_ULTRAFAST }]
+  const { rt, calls, collect, bot, stop } = start({
+    team: { ...TEAM, bots: {
+      ...TEAM.bots,
+      p1: { ...TEAM.bots.p1, model: CHATGPT_SOL_ULTRAFAST_REF, appliedModel: CHATGPT_SOL_ULTRAFAST_REF },
+    } },
+    providers: { ...CATALOG, 'openai-chatgpt': models },
+    stream: options => (options.model === CHATGPT_SOL_ULTRAFAST
+      ? finishError({ code: 'QUOTA', message: 'quota exhausted' })(options)
+      : defaultStream(options)),
+  })
+  t.after(stop)
+  const overQuota = await collect(step('p1', CHATGPT_SOL_ULTRAFAST_REF))
+  assert.deepEqual(calls, [route(CHATGPT_SOL_ULTRAFAST_REF)])
+  assert.equal(overQuota.at(-1).reason.failure.code, 'QUOTA')
+  assert.equal(bot('p1').model, CHATGPT_SOL_ULTRAFAST_REF)
+
+  models.pop()
+  await rt.catalog({ fresh: true })
+  const withdrawn = await collect(step('p1', NEON))
+  assert.match(withdrawn.at(-1).reason.failure.message, /Ultrafast.*unavailable/i)
+  assert.deepEqual(calls, [route(CHATGPT_SOL_ULTRAFAST_REF)])
+  assert.equal(bot('p1').model, CHATGPT_SOL_ULTRAFAST_REF)
 })
 
 test('a model outside the list starts at the first route that is served', async (t) => {

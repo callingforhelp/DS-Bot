@@ -4,7 +4,7 @@
 // The providers to add are the ones DSH's directory of configurable providers offers.
 
 import { serviceOf } from './services.js'
-import { CHATGPT_PROVIDER } from './chatgpt.js'
+import { CHATGPT_PROVIDER, CHATGPT_SOL, CHATGPT_SOL_ULTRAFAST } from './chatgpt.js'
 const PI_AI = 'llm-pi-ai'
 const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 // The baseline wire protocols DSH's pi-ai adapter serves on a custom route; newer DSH
@@ -459,27 +459,40 @@ export function install(rt) {
       && typeof ctx.llm.resolveModelInfo === 'function'
       && (ctx.llm.listProviders?.() ?? []).some(item => item.id === 'openai')
       && (typeof openaiProfile?.baseURL !== 'string' || openaiProfile.baseURL === '')
-    const models = await Promise.all(list.map(async (model) => {
-      const id = typeof model === 'string' ? model.trim() : model?.id?.trim()
+    const idOf = model => (typeof model === 'string' ? model.trim() : model?.id?.trim())
+    const normalize = async (model, base = {}) => {
+      const id = idOf(model)
       const old = current.get(id)
       const saved = typeof old === 'string' ? { id: old } : old
       const incoming = typeof model === 'string' ? { id: model } : model
       const incomingHasEfforts = Object.prototype.hasOwnProperty.call(incoming, 'reasoningEfforts') && incoming.reasoningEfforts !== undefined
       let fallbackEfforts
       if (provider === CHATGPT_PROVIDER && !incomingHasEfforts && saved?.reasoningEfforts === undefined && id) {
-        if (hasOfficialOpenAI) {
+        fallbackEfforts = base.reasoningEfforts
+        if (fallbackEfforts === undefined && hasOfficialOpenAI) {
           const info = await ctx.llm.resolveModelInfo('openai', id).catch(() => undefined)
           fallbackEfforts = openaiReasoningEfforts(info)
         }
         fallbackEfforts ??= fallbackChatGPTReasoningEfforts(id)
       }
-      const mergedInput = { ...saved, ...incoming, ...(fallbackEfforts !== undefined ? { reasoningEfforts: fallbackEfforts } : {}) }
+      const { contextWindow, maxTokens, input } = base
+      const mergedInput = { contextWindow, maxTokens, input, ...saved, ...incoming, ...(fallbackEfforts !== undefined ? { reasoningEfforts: fallbackEfforts } : {}) }
       const next = modelEntry(mergedInput, known)
       const combined = { ...saved, ...next }
       // If the caller explicitly supplied reasoningEfforts that normalized to nothing
       // (e.g. invalid keys or off-only), do not resurrect a stale saved.reasoningEfforts.
       if (incomingHasEfforts && next.reasoningEfforts === undefined) delete combined.reasoningEfforts
       return combined
+    }
+    // The relay sends both options to the same model. Preserve the alias's own ID and label.
+    const sol = provider === CHATGPT_PROVIDER && list.some(model => idOf(model) === CHATGPT_SOL_ULTRAFAST)
+      ? list.find(model => idOf(model) === CHATGPT_SOL) ?? CHATGPT_SOL
+      : undefined
+    const normalizedSol = sol === undefined ? undefined : normalize(sol)
+    const models = await Promise.all(list.map(async model => {
+      if (normalizedSol !== undefined && model === sol) return normalizedSol
+      const base = idOf(model) === CHATGPT_SOL_ULTRAFAST ? await normalizedSol : undefined
+      return normalize(model, base)
     }))
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
     await settings.mutate(PI_AI, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)
