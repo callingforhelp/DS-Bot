@@ -234,7 +234,9 @@ Implemented shape:
 - The player is lazy: rendering a transcript row downloads nothing. On first play it fetches
   bytes through the existing authenticated `file-download` client channel, chunked with
   `fileChunks`, creates an object URL, and owns play/pause/seek cleanup. Starting one voice
-  message pauses another.
+  message pauses another. React deliberately does not rewrite the audio element's `src`:
+  the first click assigns it imperatively because even rewriting the same URL starts a new
+  load and aborts that play request.
 - Because DSH's durable file reference does not preserve browser media types after restart,
   audio recognition is shared in `src/shared/audio-files.js`: explicit `audio/*` metadata wins,
   and common unambiguous audio extensions are the durable fallback. `.mp4` and `.webm` remain
@@ -249,9 +251,27 @@ row before the host's ordinary attachment row; the legacy path preserves exact o
 a rendering-order limitation only, not a content or persistence change.
 
 Verification for this increment: failing-first tests covered modern user-message rendering,
-filename-based voice recognition, and `file-download` WAV metadata. After implementation the
-targeted user-message, voice-message, mobile and i18n suites pass (75/75), the generated
-client check passes, lint exits 0, and the focused style/theme/motion suites pass (54/54). The full suite was also run; its failures are in
-pre-existing unrelated host/bench areas and are reproduced individually without touching the
-voice path (details in the session handoff). No live-build playback verification has happened
-yet; that remains the next end-to-end check.
+filename-based voice recognition, and `file-download` WAV metadata. The first live-browser
+check exposed a real playback bug harness rendering could not see: after the lazy download,
+React rewrote the same `src`, started a second media load, and the first click always ended in
+the failed state until a second click. The fix keeps `src` out of React's rewrite loop. The
+same live check also hardened the player lifecycle for StrictMode remounts, concurrent first
+clicks, empty transcripts, and retry after a failed load.
+
+Current evidence after those fixes: the targeted user-message, voice-message, voice-draft,
+voice-wave integration, mobile and i18n suites pass (82/82); the generated client check passes;
+lint exits 0. In a disposable DSH Web bench with the mock model, a real 1.4-second PCM WAV was
+uploaded with the text `browser voice transcript`. The durable `user/message` record contained
+exactly the file attachment (`voice-fixture.wav`, 44,844 bytes, no durable media type) plus the
+canonical text. The row rendered as one bubble with player and transcript, with no generic file
+chip and no `file-download` request before interaction. The first click used the authenticated
+`file-download` lane once, created a blob URL, played the audio (duration 1.4), pause returned
+the control to `ready`, and the browser console stayed clean. After the web process was fully
+restarted, the same durable row still rendered as a player and played again. Both bench
+processes were stopped afterward.
+
+The full unit suite was also run after the fix: 5,920 of 5,937 tests passed, with 11 failures
+and one cancellation in unrelated host/bench areas and no failure in a voice, user-message,
+mobile, or i18n test. That failure count matches the branch baseline recorded before this
+increment, so it is evidence of no new unit-test regression rather than a clean full-suite
+pass claim.

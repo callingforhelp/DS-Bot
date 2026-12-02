@@ -176,6 +176,17 @@ test('a voice-only message is one bubble with the player and its transcript', ()
   assert.equal(find(tree, node => node.props?.className === 'bt-voice-clip')[0].props['data-audio-state'], 'idle', 'audio bytes are not downloaded before the user plays them')
 })
 
+test('an audio-only voice message carries no empty transcript surface', () => {
+  fresh()
+  const voice = { attachmentId: 'voice-only', name: 'voice-message-only.wav', bytes: 1200 }
+  const { props } = hostProps([{ type: 'file', attachment: voice }])
+  const tree = expand(render(current, props), ['VoiceAudio'])
+  const bubble = find(tree, node => node.props?.className === 'bt-voice-message')
+  assert.equal(bubble.length, 1)
+  assert.equal(find(bubble, node => node.props?.className === 'bt-voice-clip').length, 1)
+  assert.equal(find(bubble, node => node.props?.className === 'bt-voice-transcript').length, 0)
+})
+
 test('a voice file leaves the host file lane and renders as an audio player beside the transcript', () => {
   fresh()
   const voice = { attachmentId: 'voice-1', name: 'voice-message-1.wav', bytes: 1200 }

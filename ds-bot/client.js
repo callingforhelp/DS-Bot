@@ -45522,16 +45522,21 @@ function VoiceAudio({ file, sessionId, actions }) {
   const audioRef = (0, import_react38.useRef)(null);
   const urlRef = (0, import_react38.useRef)(null);
   const mountedRef = (0, import_react38.useRef)(true);
-  (0, import_react38.useEffect)(() => () => {
-    mountedRef.current = false;
-    if (audioRef.current !== null) {
-      if (activeVoiceAudio === audioRef.current) activeVoiceAudio = null;
-      audioRef.current.pause();
-    }
-    if (urlRef.current !== null) URL.revokeObjectURL(urlRef.current);
+  const loadingRef = (0, import_react38.useRef)(false);
+  (0, import_react38.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (audioRef.current !== null) {
+        if (activeVoiceAudio === audioRef.current) activeVoiceAudio = null;
+        audioRef.current.pause();
+      }
+      if (urlRef.current !== null) URL.revokeObjectURL(urlRef.current);
+    };
   }, []);
   const loadAndPlay = async () => {
-    if (loading) return;
+    if (loadingRef.current) return;
+    loadingRef.current = true;
     setLoading(true);
     try {
       let url = urlRef.current;
@@ -45562,17 +45567,19 @@ function VoiceAudio({ file, sessionId, actions }) {
         actions?.notice?.(t("Could not load this audio"));
       }
     } finally {
+      loadingRef.current = false;
       if (mountedRef.current) setLoading(false);
     }
   };
   const seekable = clip3 !== null && !failed;
   const toggle = () => {
     const audio = audioRef.current;
-    if (audio === null || loading || failed) return;
+    if (audio === null || loading) return;
     if (playing) {
       audio.pause();
       return;
     }
+    if (failed) setFailed(false);
     if (clip3 === null) {
       void loadAndPlay();
       return;
@@ -45591,7 +45598,8 @@ function VoiceAudio({ file, sessionId, actions }) {
     { className: "bt-voice-clip", "data-audio-state": state, title: file.name },
     (0, import_react38.createElement)("audio", {
       ref: audioRef,
-      src: clip3?.url,
+      // The first play assigns src imperatively; a React rewrite of the same src
+      // starts a new load and aborts that play request.
       preload: "metadata",
       hidden: true,
       onLoadedMetadata: (event) => setDuration(event.currentTarget.duration),
@@ -45617,7 +45625,7 @@ function VoiceAudio({ file, sessionId, actions }) {
       className: "bt-voice-clip-button",
       "aria-label": actionLabel,
       title: actionLabel,
-      disabled: loading || failed,
+      disabled: loading,
       onClick: toggle
     }, failed ? (0, import_react38.createElement)(FileIcon) : playing ? (0, import_react38.createElement)(PauseIcon) : loading ? (0, import_react38.createElement)(SpinnerIcon) : (0, import_react38.createElement)(ResumeIcon)),
     (0, import_react38.createElement)("input", {
@@ -45767,7 +45775,7 @@ function HostContent({ data, prepared, shown, folded, control, loadImage, render
       "div",
       { className: "bt-voice-message", "data-folded": folded || void 0 },
       (0, import_react38.createElement)("div", { className: "bt-voice-clip-row" }, players),
-      (0, import_react38.createElement)("div", { className: "bt-voice-transcript", "data-text-interaction-source": "" }, transcript)
+      shown === "" ? null : (0, import_react38.createElement)("div", { className: "bt-voice-transcript", "data-text-interaction-source": "" }, transcript)
     );
     return (0, import_react38.createElement)(
       import_react38.Fragment,
