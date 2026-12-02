@@ -16,7 +16,7 @@ const AUDIO_MIME_BY_EXTENSION = {
 }
 
 export function audioMediaType(name) {
-  const clean = String(name ?? '').split(/[\/]/).pop()?.toLowerCase() ?? ''
+  const clean = String(name ?? '').split(/[\\/]/).pop()?.toLowerCase() ?? ''
   const extension = clean.includes('.') ? clean.split('.').pop() : ''
   return Object.hasOwn(AUDIO_MIME_BY_EXTENSION, extension) ? AUDIO_MIME_BY_EXTENSION[extension] : undefined
 }
