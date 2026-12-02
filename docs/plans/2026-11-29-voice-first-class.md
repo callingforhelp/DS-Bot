@@ -1,6 +1,10 @@
 # Voice as a first-class message citizen
 
-Status: design, unverified. Spike not yet run. Branch: feat/voice-first-class.
+Status: active implementation. Playable voice messages, desktop dictation
+persistence, voice-mode recording admission, and the interruption-intent
+prototype are implemented and bench-verified through 2026-12-03.
+Spokenness-aware replies, modality stickiness, streaming transcription, and
+true audio barge-in remain open. Branch: feat/voice-first-class-rendering-20261202.
 
 ## The problem, grounded in the current build
 
