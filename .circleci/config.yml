@@ -131,7 +131,7 @@ jobs:
                 cd mobile
                 npm ci --no-fund --no-audit
                 npm run typecheck
-                npm test
+                npm test -- --test-concurrency=1
                 ;;
               scan)
                 tree_dir="$(mktemp -d)"
