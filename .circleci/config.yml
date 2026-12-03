@@ -38,6 +38,61 @@ commands:
             node --version
 
 jobs:
+  check-plugin:
+    parameters:
+      revision:
+        type: enum
+        enum: [voice, combined]
+      shard:
+        type: integer
+    docker:
+      - image: cimg/node:24.22.0
+    resource_class: medium
+    steps:
+      - candidate:
+          revision: << parameters.revision >>
+      - run:
+          name: Install locked dependencies and Chromium
+          command: |
+            npm ci --no-fund --no-audit --prefix link
+            cd ds-bot
+            npm ci --no-fund --no-audit
+            npm run harness
+            npx playwright-core install --with-deps chromium
+            browser_path="$(node --input-type=module -e 'import { chromium } from "playwright-core"; console.log(chromium.executablePath())')"
+            test -x "$browser_path"
+            printf 'export BROWSER_EXECUTABLE_PATH=%q\n' "$browser_path" >> "$BASH_ENV"
+      - run:
+          name: Verify stock adapter fallback on both wire protocols
+          command: |
+            if [ "<< parameters.shard >>" = 1 ]; then
+              cd ds-bot
+              FIXTURE_UNPATCHED=1 node --import ./test/harness-resolve.mjs --test \
+                --test-name-pattern="real DS Bot task fork through real DSH serializer" test/bot-tasks.test.js
+            fi
+      - run:
+          name: Apply and verify the approved harness adapter patch
+          command: |
+            node --input-type=module -e 'import { applyMeteredAdapter, verifyMeteredAdapter } from "./app/scripts/metered-adapter.mjs"; applyMeteredAdapter({ appDir: "./ds-bot/dev/harness" }); verifyMeteredAdapter({ appDir: "./ds-bot/dev/harness" });'
+      - run:
+          name: Plugin tests (shard << parameters.shard >> of 3)
+          no_output_timeout: 20m
+          command: |
+            set -euo pipefail
+            mkdir -p /tmp/ds-bot-ci
+            cd ds-bot
+            node --import ./test/harness-resolve.mjs --test --test-shard=<< parameters.shard >>/3 \
+              --test-timeout=120000 --test-force-exit 'test/*.test.js' 2>&1 | tee /tmp/ds-bot-ci/plugin.log
+      - run:
+          name: Lint and verify generated client
+          command: |
+            if [ "<< parameters.shard >>" = 1 ]; then
+              cd ds-bot
+              npm run lint
+              node scripts/build-client.mjs --check
+            fi
+      - store_artifacts:
+          path: /tmp/ds-bot-ci
   check:
     parameters:
       revision:
@@ -45,7 +100,7 @@ jobs:
         enum: [voice, combined]
       suite:
         type: enum
-        enum: [plugin, browser, desktop, mobile, scan]
+        enum: [browser, desktop, mobile, scan]
     docker:
       - image: cimg/node:24.22.0
     resource_class: medium
@@ -56,17 +111,7 @@ jobs:
           name: Run << parameters.suite >> checks
           no_output_timeout: 20m
           command: |
-            mkdir -p /tmp/ds-bot-ci
             case "<< parameters.suite >>" in
-              plugin)
-                npm ci --no-fund --no-audit --prefix link
-                cd ds-bot
-                npm ci --no-fund --no-audit
-                npm run harness
-                npm test 2>&1 | tee /tmp/ds-bot-ci/plugin.log
-                npm run lint
-                node scripts/build-client.mjs --check
-                ;;
               browser)
                 npm ci --no-fund --no-audit --prefix link
                 cd ds-bot
@@ -94,8 +139,6 @@ jobs:
                 node scripts/scan.mjs "$tree_dir"
                 ;;
             esac
-      - store_artifacts:
-          path: /tmp/ds-bot-ci
   result:
     docker:
       - image: cimg/node:24.22.0
@@ -106,25 +149,39 @@ jobs:
 workflows:
   voice-verification:
     jobs:
+      - check-plugin:
+          name: voice-plugin-<< matrix.shard >>
+          revision: voice
+          matrix:
+            alias: voice-plugin
+            parameters:
+              shard: [1, 2, 3]
       - check:
           name: voice-<< matrix.suite >>
           revision: voice
           matrix:
             alias: voice-suites
             parameters:
-              suite: [plugin, browser, desktop, mobile, scan]
+              suite: [browser, desktop, mobile, scan]
       - result:
           name: Voice Test result
-          requires: [voice-suites]
+          requires: [voice-plugin, voice-suites]
   combined-verification:
     jobs:
+      - check-plugin:
+          name: combined-plugin-<< matrix.shard >>
+          revision: combined
+          matrix:
+            alias: combined-plugin
+            parameters:
+              shard: [1, 2, 3]
       - check:
           name: combined-<< matrix.suite >>
           revision: combined
           matrix:
             alias: combined-suites
             parameters:
-              suite: [plugin, browser, desktop, mobile, scan]
+              suite: [browser, desktop, mobile, scan]
       - result:
           name: Combined Test result
-          requires: [combined-suites]
+          requires: [combined-plugin, combined-suites]
