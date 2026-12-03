@@ -22,7 +22,8 @@ import { addPage, applyFrame, emptyLog, pageBefore, writingBlocks } from '../../
 import { clockLabel, messageClock, normalizeFileLinks } from '../../../ds-bot/src/client/text.js'
 import { layoutOf, thinkingShown } from '../../../ds-bot/src/client/themes.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
-import { ViaTag, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
+import { isAudioFile } from '../../../ds-bot/src/shared/audio-files.js'
+import { ViaTag, VoiceAudio, contentParts, mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AnsweredReply } from '../../../ds-bot/src/client/widget-cell.js'
 import { openSessionFollow } from './api.js'
 import { ComputerToolView, isComputerToolName } from './browser-computer-tool-views.js'
@@ -374,12 +375,15 @@ function UserImageThumb({ sessionId, parent, mode, ancestors, attachment }) {
     h(ImageLightbox, { open: zoomed, src, loadFull, alt: name, onClose: () => setZoomed(false) }))
 }
 
-export function UserAttachments({ attachments, sessionId, parent, mode, ancestors }) {
+export function UserAttachments({ attachments, sessionId, parent, mode, ancestors, actions }) {
   if (!attachments || attachments.length === 0) return null
   return h('div', { className: 'bt-uattach' }, attachments.map((block, index) => {
     const file = block.attachment ?? {}
     if (block.type === 'image') {
       return h(UserImageThumb, { key: file.attachmentId ?? file.previewUrl ?? index, sessionId, parent, mode, ancestors, attachment: file })
+    }
+    if (block.type === 'file' && file.attachmentId && isAudioFile(file)) {
+      return h(VoiceAudio, { key: file.attachmentId, sessionId, file, actions })
     }
     const meta = [fileExtension(file.name)?.toUpperCase().slice(0, 8), fileSizeText(file.bytes)].filter(Boolean).join(' · ')
     const fallbackName = file.name || t('File')
@@ -451,7 +455,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       'data-open': toolsOpen || undefined,
     },
     h('div', { className: 'dsb-dsh-user-stack' },
-      h(UserAttachments, { attachments: row.attachments, sessionId, parent, mode, ancestors }),
+      h(UserAttachments, { attachments: row.attachments, sessionId, parent, mode, ancestors, actions }),
       row.text !== '' ? h('div', {
         className: 'dsb-dsh-user-bubble',
         title: timeTitle,
@@ -467,7 +471,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   }
   return h('div', { ref: container, className: 'bt-umsg' },
     h('div', { className: 'bt-ustack' },
-      h(UserAttachments, { attachments: row.attachments, sessionId, parent, mode, ancestors }),
+      h(UserAttachments, { attachments: row.attachments, sessionId, parent, mode, ancestors, actions }),
       row.text !== '' ? h('div', { className: 'bt-ubody', title: timeTitle, 'data-folded': folded || undefined, 'data-text-interaction-source': '', onClick: tapTools },
         control ? h('div', { className: 'bt-fold-body' }, body) : body,
         control) : null,

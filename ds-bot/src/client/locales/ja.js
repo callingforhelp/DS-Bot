@@ -1,6 +1,9 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  'Could not load this audio': 'この音声を読み込めませんでした',
+  'Play audio': '音声を再生',
+  'Pause audio': '音声を一時停止',
   'Auto review': '自動審査',
   'Session only': 'このセッションのみ',
   'Permission preset': '権限プリセット',
@@ -1315,6 +1318,8 @@ export const JA = {
   "At least {count} characters.": "{count} 文字以上で入力してください。",
   "Replace value": "値を変更",
   "Saving…": "保存中…",
+  'Voice message': '音声メッセージ',
+  'Audio unavailable': '音声を利用できません',
   "Could not save this file": "このファイルを保存できませんでした",
   "Save": "保存",
   "Allowing…": "許可中…",
@@ -1483,6 +1488,8 @@ export const JA = {
   "Cloud": "クラウド",
   "Couldn't connect voice session": "音声セッションに接続できませんでした",
   "Recognizing…": "認識中…",
+  "Interrupting…": "割り込み中…",
+  Queued: "キューに追加",
   "Voice input needs its speech model": "音声入力には音声モデルが必要です",
   "Set up voice input": "音声入力をセットアップ",
   "Preparing voice input…": "音声入力を準備中…",

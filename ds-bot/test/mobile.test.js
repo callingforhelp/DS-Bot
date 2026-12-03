@@ -606,6 +606,192 @@ test('stage-file validates inputs, uploads via fileUploads after handoffForegrou
   await stop()
 })
 
+test('voice interruption classification steers only high-confidence voice interruptions into a running turn', async () => {
+  const { ctx, rt, call, sent, stop } = start()
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const prevGet = ctx.get
+  const agent = { status: 'running', inbox: { nextTurn: [{}, {}], nextStep: [{}] } }
+  ctx.get = name => (name === 'agents' ? { get: id => (id === sessionId ? agent : undefined) } : prevGet(name))
+  const notes = []
+  const previousNote = rt.noteFailure
+  rt.noteFailure = (entry) => {
+    notes.push(entry)
+    return previousNote?.(entry)
+  }
+
+  const before = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })).ok, true)
+  const steered = sent.slice(before).find(entry => entry.prompt !== undefined).prompt
+  assert.equal(steered.mode, 'steer')
+  const steerNote = notes.find(entry => entry.source === 'voice-interruption')
+  assert.ok(steerNote)
+  assert.match(steerNote.text, /decision=steer/)
+  assert.match(steerNote.text, /queued=3/)
+  assert.equal(steerNote.text.includes('other file'), false, 'diagnostics must not copy the utterance')
+  const noteCount = () => notes.filter(entry => entry.source === 'voice-interruption').length
+
+  const refinedBefore = sent.length
+  assert.equal((await call('send', {
+    sessionId: chief,
+    text: 'Use the other file',
+    voiceInterruption: true,
+    voiceInterruptionText: 'wait, use the other file',
+  })).ok, true)
+  assert.equal(sent.slice(refinedBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'steer', 'the raw spoken control phrase survives transcript refinement')
+
+  const beforeOrdinaryNoteCount = noteCount()
+  const ordinaryBefore = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Stop the server on port 3000', voiceInterruption: true })).ok, true)
+  assert.equal(sent.slice(ordinaryBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'queue')
+  assert.equal(noteCount(), beforeOrdinaryNoteCount, 'ordinary voice work must not flood the diagnostics log')
+
+  const explicitBefore = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Stop the server on port 3000', mode: 'steer', voiceInterruption: true })).ok, true)
+  assert.equal(sent.slice(explicitBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'steer', 'automatic classification must not downgrade an explicit steer')
+
+  const unmarkedBefore = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Wait, use the other file' })).ok, true)
+  assert.equal(sent.slice(unmarkedBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'queue')
+
+  agent.status = 'idle'
+  const idleBefore = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })).ok, true)
+  assert.equal(sent.slice(idleBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'queue')
+
+  const previousIsLocalCliSession = rt.isLocalCliSession
+  rt.isLocalCliSession = () => true
+  agent.status = 'running'
+  const localBefore = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })).ok, true)
+  assert.equal(sent.slice(localBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'queue', 'a local CLI turn stays queue-only')
+  rt.isLocalCliSession = previousIsLocalCliSession
+  await stop()
+})
+
+test('voice interruption steering falls back to queue with the same prompt request', async () => {
+  const { ctx, rt, call, sent, stop } = start()
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const prevGet = ctx.get
+  const agent = { status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  ctx.get = name => (name === 'agents' ? { get: id => (id === sessionId ? agent : undefined) } : prevGet(name))
+  const notes = []
+  const previousNote = rt.noteFailure
+  rt.noteFailure = (entry) => {
+    notes.push(entry)
+    return previousNote?.(entry)
+  }
+  const originalPrompt = ctx.sessionController.prompt
+  let refuseSteer = true
+  ctx.sessionController.prompt = async (request) => {
+    if (refuseSteer && request.mode === 'steer') {
+      refuseSteer = false
+      sent.push({ sessionId: request.sessionId, prompt: request })
+      throw Object.assign(new Error('current turn no longer accepts steering'), { code: 'session/steer-unavailable' })
+    }
+    return originalPrompt(request)
+  }
+
+  const before = sent.length
+  assert.equal((await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })).ok, true)
+  const prompts = sent.slice(before).filter(entry => entry.prompt !== undefined).map(entry => entry.prompt)
+  assert.deepEqual(prompts.map(prompt => prompt.mode), ['steer', 'queue'])
+  assert.equal(prompts[0].requestId, prompts[1].requestId)
+  const fallbackNote = notes.find(entry => entry.source === 'voice-interruption')
+  assert.ok(fallbackNote)
+  assert.match(fallbackNote.text, /mode=queue/)
+  assert.match(fallbackNote.text, /outcome=steer-unavailable/)
+  await stop()
+})
+
+test('send reports delivery: steered into the running turn, queued behind it, started on an idle Bot', async () => {
+  const { ctx, call, stop } = start()
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const prevGet = ctx.get
+  const agent = { status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  ctx.get = name => (name === 'agents' ? { get: id => (id === sessionId ? agent : undefined) } : prevGet(name))
+
+  const steered = await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })
+  assert.deepEqual(steered.value, { sent: true, sessionId, delivery: 'steered' })
+
+  const queued = await call('send', { sessionId: chief, text: 'Summarize it when you are done', voiceInterruption: true })
+  assert.deepEqual(queued.value, { sent: true, sessionId, delivery: 'queued' })
+
+  const typed = await call('send', { sessionId: chief, text: 'a typed message' })
+  assert.equal(typed.value, true, 'typed sends keep the long-standing boolean response')
+
+  agent.status = 'idle'
+  const started = await call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })
+  assert.deepEqual(started.value, { sent: true, sessionId, delivery: 'started' })
+  await stop()
+})
+
+test('voice sends return the session that admitted the prompt after foreground handoff', async () => {
+  const { rt, call, sent, stop } = start()
+  try {
+    const { chief } = await team(call)
+    rt.mustIsolateHiddenWork = () => true
+    rt.handoffForeground = async () => 's-rolled-over'
+    const requestId = 'voice-handoff'
+    const result = await call('send', { sessionId: chief, text: 'Read my note', requestId, voiceInterruption: true })
+    const prompt = sent.find(entry => entry.prompt?.requestId === requestId)?.prompt
+    assert.equal(prompt?.sessionId, 's-rolled-over')
+    assert.deepEqual(result.value, { sent: true, sessionId: prompt.sessionId, delivery: 'started' })
+  } finally {
+    await stop()
+  }
+})
+
+test('voice interruption shadow mode classifies and logs but never steers; off mode skips classification', async () => {
+  const shadow = start({ voiceInterruption: 'shadow' })
+  const { chief } = await team(shadow.call)
+  const sessionId = (await shadow.call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const prevGet = shadow.ctx.get
+  const agent = { status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  shadow.ctx.get = name => (name === 'agents' ? { get: id => (id === sessionId ? agent : undefined) } : prevGet(name))
+  const notes = []
+  const previousNote = shadow.rt.noteFailure
+  shadow.rt.noteFailure = (entry) => {
+    notes.push(entry)
+    return previousNote?.(entry)
+  }
+
+  const before = shadow.sent.length
+  const result = await shadow.call('send', { sessionId: chief, text: 'Wait, use the other file', voiceInterruption: true })
+  assert.equal(result.ok, true)
+  assert.equal(shadow.sent.slice(before).find(entry => entry.prompt !== undefined).prompt.mode, 'queue', 'shadow mode never upgrades the mode')
+  const note = notes.find(entry => entry.source === 'voice-interruption')
+  assert.ok(note, 'shadow mode still records the decision')
+  assert.match(note.text, /decision=steer/)
+  assert.match(note.text, /mode=queue/)
+  assert.equal(result.value.delivery, 'queued')
+  await shadow.stop()
+
+  const off = start({ voiceInterruption: 'off' })
+  const { chief: offChief } = await team(off.call)
+  const offSessionId = (await off.call('state', {})).value.bots.find(bot => bot.id === offChief).sessionId
+  const offPrevGet = off.ctx.get
+  off.ctx.get = name => (name === 'agents' ? { get: id => (id === offSessionId ? agent : undefined) } : offPrevGet(name))
+  const offNotes = []
+  const offPreviousNote = off.rt.noteFailure
+  off.rt.noteFailure = (entry) => {
+    offNotes.push(entry)
+    return offPreviousNote?.(entry)
+  }
+
+  const offBefore = off.sent.length
+  assert.equal((await off.call('send', { sessionId: offChief, text: 'Wait, use the other file', voiceInterruption: true })).ok, true)
+  assert.equal(off.sent.slice(offBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'queue')
+  assert.equal(offNotes.some(entry => entry.source === 'voice-interruption'), false, 'off mode does not classify at all')
+
+  const explicitBefore = off.sent.length
+  assert.equal((await off.call('send', { sessionId: offChief, text: 'Wait, use the other file', mode: 'steer', voiceInterruption: true })).ok, true)
+  assert.equal(off.sent.slice(explicitBefore).find(entry => entry.prompt !== undefined).prompt.mode, 'steer', 'an explicit steer still passes through in off mode')
+  await off.stop()
+})
+
 test('image endpoint passes throughSeq from resolveAgent to sessionController.page for strict DSH compatibility', async () => {
   const { ctx, call, history, stop } = start()
   const { chief } = await team(call)
@@ -914,15 +1100,35 @@ test('file-download sends a file attachment and refuses an unknown session or at
   const { chief } = await team(call)
   const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
   const ref = await ctx.get('attachments').saveFile({ data: Buffer.from('notes for the phone'), name: 'notes.txt' })
-  history[sessionId] = [{ seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }] } }]
+  const voice = await ctx.get('attachments').saveFile({ data: Buffer.from('RIFFfakeWAVE'), name: 'voice-message-1.wav' })
+  history[sessionId] = [{ seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }, { type: 'file', attachment: voice }] } }]
   const saved = await call('file-download', { sessionId, attachmentId: ref.attachmentId })
   assert.equal(saved.ok, true)
   assert.deepEqual([saved.value.name, saved.value.mime], ['notes.txt', 'text/plain'])
   assert.equal(Buffer.from(saved.value.bytes, 'base64').toString(), 'notes for the phone')
+  const audio = await call('file-download', { sessionId, attachmentId: voice.attachmentId })
+  assert.equal(audio.ok, true)
+  assert.deepEqual([audio.value.name, audio.value.mime], ['voice-message-1.wav', 'audio/wav'])
   const missing = await call('file-download', { sessionId, attachmentId: 'sha256:none' })
   assert.deepEqual([missing.ok, missing.error.code], [false, 'bot/not-found'])
   const unowned = await call('file-download', { sessionId: 's-other', attachmentId: ref.attachmentId })
   assert.deepEqual([unowned.ok, unowned.error.code], [false, 'bot/not-found'])
+})
+
+test('file-download types wav audio for in-browser playback', async (t) => {
+  const { call, ctx, history, stop } = start()
+  t.after(stop)
+  const { chief } = await team(call)
+  const sessionId = (await call('state', {})).value.bots.find(bot => bot.id === chief).sessionId
+  const ref = await ctx.get('attachments').saveFile({ data: Buffer.from('RIFF....WAVE'), name: 'voice-message-1.wav' })
+  history[sessionId] = [{ seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'file', attachment: ref }] } }]
+  const page = await call('chat', { botId: chief })
+  assert.deepEqual(page.value.items.find(row => row.kind === 'user').fileRefs, [
+    { attachmentId: ref.attachmentId, name: ref.name, bytes: ref.bytes },
+  ])
+  const saved = await call('file-download', { sessionId, attachmentId: ref.attachmentId })
+  assert.equal(saved.ok, true)
+  assert.deepEqual([saved.value.name, saved.value.mime], ['voice-message-1.wav', 'audio/wav'])
 })
 
 test('image and file-download serve a DSH Agent Session to the phone', async (t) => {

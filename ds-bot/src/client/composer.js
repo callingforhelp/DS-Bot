@@ -15,6 +15,7 @@ import {
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { attachVoiceDraft } from './voice-draft.js'
 import { staleComposerDraftText } from './composer-guards.js'
 
 // -------------------------------------------------------------------------
@@ -85,7 +86,7 @@ export function useDictation(onText) {
   return { listening, note, start, stop }
 }
 
-export function ComposerVoice({ sessionId, inputActions, useInput, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
+export function ComposerVoice({ sessionId, inputActions, addFiles, useInput, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster(state => sendsOnEnter(state.prefs))
   // Keep draftRef current without re-rendering ComposerVoice on every keystroke.
   const draftRef = useRef('')
@@ -206,6 +207,10 @@ export function ComposerVoice({ sessionId, inputActions, useInput, actions, useU
           const beforeChar = at && at.start > 0 ? value[at.start - 1] ?? '' : ''
           const afterChar = at && at.end < value.length ? value[at.end] ?? '' : ''
           inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at)
+          if (!attachVoiceDraft({ wave, sessionId, actions, inputActions, addFiles })) {
+            setHostNote(t('Audio unavailable'))
+            return
+          }
         }
         if (limitReached && mounted.current) setHostNote(t('That was too long to recognize'))
       })

@@ -25,7 +25,7 @@ import { ReplyGuide } from './reading.js'
 import { noHover, useViewport, viewBottom } from './motion.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
-import { PresentedFiles, ViaTag } from './user-message.js'
+import { Attachments, PresentedFiles, ViaTag } from './user-message.js'
 import { layoutOf, thinkingShown } from './themes.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { lruGet, lruSet, memo, useRosterPick } from './memo.js'
@@ -697,19 +697,18 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
     : null
   const area = foldArea(body, code, codeHead, actions)
   const hasRich = typeof renderUserAttachments === 'function' && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0)
-  const attachments = hasRich ? renderUserAttachments(row) : null
-  const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0
-    ? row.fileRefs.map(file => file.name).filter(Boolean).join(', ')
-    : ''
-  const showBubble = Boolean(body || code !== undefined || (!hasRich && (row.images || fileNames)))
+  const files = row.fileRefs ?? []
+  const attachments = hasRich ? renderUserAttachments(row) : files.length > 0
+    ? h(Attachments, { sessionId, actions, attachments: files.map(attachment => ({ type: 'file', attachment })) })
+    : null
+  const showBubble = Boolean(body || code !== undefined || (!hasRich && row.images))
   const hasMeta = row.via !== undefined || (showTime && Number.isFinite(row.time))
   return h('div', { className: 'bt-urow' },
     attachments,
     showBubble ? h('div', { className: 'bt-ububble', 'data-folded': folded || undefined, 'data-text-interaction-source': body || code !== undefined ? '' : undefined },
       control ? h('div', { className: 'bt-fold-body' }, area) : area,
       control,
-      !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
-      fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null,
+      !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null) : null,
     hasMeta ? h('div', { className: 'bt-utime', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined },
       row.via !== undefined ? h(ViaTag, { via: row.via }) : null,
       Number.isFinite(row.time) ? messageClock(row.time) : null) : null)

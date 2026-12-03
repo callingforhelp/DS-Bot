@@ -1,6 +1,9 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
+  'Could not load this audio': 'Dieses Audio konnte nicht geladen werden',
+  'Play audio': 'Audio abspielen',
+  'Pause audio': 'Audio pausieren',
   'Auto review': 'Automatische Prüfung',
   'Session only': 'Nur diese Sitzung',
   'Permission preset': 'Berechtigungsprofil',
@@ -1334,6 +1337,8 @@ export const DE = {
   'At least {count} characters.': 'Mindestens {count} Zeichen.',
   'Replace value': 'Wert ersetzen',
   'Saving…': 'Wird gespeichert…',
+  'Voice message': 'Sprachnachricht',
+  'Audio unavailable': 'Audio nicht verfügbar',
   'Could not save this file': 'Diese Datei konnte nicht gespeichert werden',
   Save: 'Speichern',
   'Allowing…': 'Wird erlaubt…',
@@ -1508,6 +1513,8 @@ export const DE = {
   "Cloud": "Cloud",
   "Couldn't connect voice session": "Sprachsitzung konnte nicht verbunden werden",
   'Recognizing…': 'Wird erkannt…',
+  'Interrupting…': 'Unterbrechen…',
+  Queued: 'Eingereiht',
   'Voice input needs its speech model': 'Die Spracheingabe benötigt ein Sprachmodell',
   'Set up voice input': 'Spracheingabe einrichten',
   'Preparing voice input…': 'Spracheingabe wird vorbereitet…',

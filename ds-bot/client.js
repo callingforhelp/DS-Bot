@@ -131,6 +131,9 @@ function convertHostErrors(pairs) {
 
 // src/client/locales/ja.js
 var JA = {
+  "Could not load this audio": "この音声を読み込めませんでした",
+  "Play audio": "音声を再生",
+  "Pause audio": "音声を一時停止",
   "Auto review": "自動審査",
   "Session only": "このセッションのみ",
   "Permission preset": "権限プリセット",
@@ -1445,6 +1448,8 @@ var JA = {
   "At least {count} characters.": "{count} 文字以上で入力してください。",
   "Replace value": "値を変更",
   "Saving…": "保存中…",
+  "Voice message": "音声メッセージ",
+  "Audio unavailable": "音声を利用できません",
   "Could not save this file": "このファイルを保存できませんでした",
   "Save": "保存",
   "Allowing…": "許可中…",
@@ -1613,6 +1618,8 @@ var JA = {
   "Cloud": "クラウド",
   "Couldn't connect voice session": "音声セッションに接続できませんでした",
   "Recognizing…": "認識中…",
+  "Interrupting…": "割り込み中…",
+  Queued: "キューに追加",
   "Voice input needs its speech model": "音声入力には音声モデルが必要です",
   "Set up voice input": "音声入力をセットアップ",
   "Preparing voice input…": "音声入力を準備中…",
@@ -3868,6 +3875,9 @@ var DSH_JA = {
 
 // src/client/locales/ko.js
 var KO = {
+  "Could not load this audio": "이 오디오를 불러올 수 없습니다",
+  "Play audio": "오디오 재생",
+  "Pause audio": "오디오 일시 중지",
   "Auto review": "자동 검토",
   "Session only": "이 세션만",
   "Permission preset": "권한 프리셋",
@@ -5215,6 +5225,8 @@ var KO = {
   "At least {count} characters.": "최소 {count}자 이상이어야 합니다.",
   "Replace value": "값 교체",
   "Saving…": "저장 중…",
+  "Voice message": "음성 메시지",
+  "Audio unavailable": "오디오를 사용할 수 없습니다",
   "Could not save this file": "이 파일을 저장하지 못했습니다",
   Save: "저장",
   "Allowing…": "허용 중…",
@@ -5386,6 +5398,8 @@ var KO = {
   "Cloud": "클라우드",
   "Couldn't connect voice session": "음성 세션에 연결하지 못했습니다",
   "Recognizing…": "인식 중…",
+  "Interrupting…": "끼어들기…",
+  Queued: "대기열에 추가",
   "Voice input needs its speech model": "음성 입력을 사용하려면 음성 모델이 필요합니다",
   "Set up voice input": "음성 입력 설정",
   "Preparing voice input…": "음성 입력 준비 중…",
@@ -7650,6 +7664,9 @@ var DSH_KO = {
 
 // src/client/locales/es.js
 var ES = {
+  "Could not load this audio": "No se pudo cargar este audio",
+  "Play audio": "Reproducir audio",
+  "Pause audio": "Pausar audio",
   "Auto review": "Revisión automática",
   "Session only": "Solo esta sesión",
   "Permission preset": "Preajuste de permisos",
@@ -8997,6 +9014,8 @@ var ES = {
   "At least {count} characters.": "Al menos {count} caracteres.",
   "Replace value": "Reemplazar valor",
   "Saving…": "Guardando…",
+  "Voice message": "Mensaje de voz",
+  "Audio unavailable": "Audio no disponible",
   "Could not save this file": "No se pudo guardar este archivo",
   Save: "Guardar",
   "Allowing…": "Permitiendo…",
@@ -9168,6 +9187,8 @@ var ES = {
   "Cloud": "Nube",
   "Couldn't connect voice session": "No se pudo conectar la sesión de voz",
   "Recognizing…": "Reconociendo…",
+  "Interrupting…": "Interrumpiendo…",
+  Queued: "En cola",
   "Voice input needs its speech model": "La entrada de voz necesita su modelo de voz",
   "Set up voice input": "Configurar entrada de voz",
   "Preparing voice input…": "Preparando entrada de voz…",
@@ -11432,6 +11453,9 @@ var DSH_ES = {
 
 // src/client/locales/fr.js
 var FR = {
+  "Could not load this audio": "Impossible de charger cet audio",
+  "Play audio": "Lire l’audio",
+  "Pause audio": "Mettre l’audio en pause",
   "Auto review": "Validation automatique",
   "Session only": "Cette session uniquement",
   "Permission preset": "Préréglage de permissions",
@@ -12746,6 +12770,8 @@ var FR = {
   "At least {count} characters.": "Au moins {count} caractères.",
   "Replace value": "Remplacer la valeur",
   "Saving…": "Enregistrement…",
+  "Voice message": "Message vocal",
+  "Audio unavailable": "Audio indisponible",
   "Could not save this file": "Impossible d’enregistrer ce fichier",
   "Save": "Enregistrer",
   "Allowing…": "Autorisation…",
@@ -12914,6 +12940,8 @@ var FR = {
   "Cloud": "Cloud",
   "Couldn't connect voice session": "Impossible de connecter la session vocale",
   "Recognizing…": "Reconnaissance…",
+  "Interrupting…": "Interruption…",
+  Queued: "En file d'attente",
   "Voice input needs its speech model": "La saisie vocale nécessite son modèle vocal",
   "Set up voice input": "Configurer la saisie vocale",
   "Preparing voice input…": "Préparation de la saisie vocale…",
@@ -15169,6 +15197,9 @@ var DSH_FR = {
 
 // src/client/locales/de.js
 var DE = {
+  "Could not load this audio": "Dieses Audio konnte nicht geladen werden",
+  "Play audio": "Audio abspielen",
+  "Pause audio": "Audio pausieren",
   "Auto review": "Automatische Prüfung",
   "Session only": "Nur diese Sitzung",
   "Permission preset": "Berechtigungsprofil",
@@ -16516,6 +16547,8 @@ var DE = {
   "At least {count} characters.": "Mindestens {count} Zeichen.",
   "Replace value": "Wert ersetzen",
   "Saving…": "Wird gespeichert…",
+  "Voice message": "Sprachnachricht",
+  "Audio unavailable": "Audio nicht verfügbar",
   "Could not save this file": "Diese Datei konnte nicht gespeichert werden",
   Save: "Speichern",
   "Allowing…": "Wird erlaubt…",
@@ -16687,6 +16720,8 @@ var DE = {
   "Cloud": "Cloud",
   "Couldn't connect voice session": "Sprachsitzung konnte nicht verbunden werden",
   "Recognizing…": "Wird erkannt…",
+  "Interrupting…": "Unterbrechen…",
+  Queued: "Eingereiht",
   "Voice input needs its speech model": "Die Spracheingabe benötigt ein Sprachmodell",
   "Set up voice input": "Spracheingabe einrichten",
   "Preparing voice input…": "Spracheingabe wird vorbereitet…",
@@ -18952,6 +18987,9 @@ var DSH_DE = {
 // src/client/i18n.js
 var NAMESPACE = "ds-bot";
 var ZH = {
+  "Could not load this audio": "无法加载此音频",
+  "Play audio": "播放音频",
+  "Pause audio": "暂停音频",
   "Auto review": "自动审批",
   "Session only": "仅本次会话",
   "Permission preset": "权限模式",
@@ -20367,6 +20405,8 @@ var ZH = {
   "At least {count} characters.": "至少 {count} 个字符。",
   "Replace value": "替换值",
   "Saving…": "保存中…",
+  "Voice message": "语音消息",
+  "Audio unavailable": "音频不可用",
   "Could not save this file": "保存这个文件失败",
   Save: "保存",
   "Allowing…": "允许中…",
@@ -20538,6 +20578,8 @@ var ZH = {
   Cloud: "云端",
   "Couldn't connect voice session": "无法连接语音会话",
   "Recognizing…": "识别中…",
+  "Interrupting…": "插话中…",
+  Queued: "已排队",
   "Voice input needs its speech model": "语音输入还没有语音模型",
   "Set up voice input": "设置语音输入",
   "Preparing voice input…": "正在准备语音输入…",
@@ -24012,7 +24054,10 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
       sessionId: partFor(sessionId),
       text,
       ...options.images?.length ? { images: options.images } : {},
-      ...options.files?.length ? { files: options.files } : {}
+      ...options.files?.length ? { files: options.files } : {},
+      ...typeof options.requestId === "string" && options.requestId.trim() !== "" ? { requestId: options.requestId.trim() } : {},
+      ...options.voiceInterruption === true ? { voiceInterruption: true } : {},
+      ...typeof options.voiceInterruptionText === "string" && options.voiceInterruptionText.trim() !== "" ? { voiceInterruptionText: options.voiceInterruptionText } : {}
     })),
     stageImage: (mediaType, data, name) => call2("stage-image", { mediaType, data, ...name ? { name } : {} }),
     stageFile: (name, data, mediaType) => call2("stage-file", { name, data, ...mediaType ? { mediaType } : {} }),
@@ -45493,6 +45538,34 @@ async function* fileChunks(call2, target) {
   }
 }
 
+// src/shared/audio-files.js
+var AUDIO_MIME_BY_EXTENSION = {
+  aac: "audio/aac",
+  amr: "audio/amr",
+  flac: "audio/flac",
+  m4a: "audio/mp4",
+  mp3: "audio/mpeg",
+  oga: "audio/ogg",
+  ogg: "audio/ogg",
+  opus: "audio/ogg",
+  wav: "audio/wav",
+  wave: "audio/wav",
+  weba: "audio/webm"
+};
+function audioMediaType(name) {
+  const clean = String(name ?? "").split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  const extension = clean.includes(".") ? clean.split(".").pop() : "";
+  return Object.hasOwn(AUDIO_MIME_BY_EXTENSION, extension) ? AUDIO_MIME_BY_EXTENSION[extension] : void 0;
+}
+function audioMimeOf(file) {
+  const declared = file?.mediaType ?? file?.mime ?? file?.mimeType;
+  if (typeof declared === "string" && declared !== "") return declared.startsWith("audio/") ? declared : void 0;
+  return audioMediaType(file?.name);
+}
+function isAudioFile(file) {
+  return audioMimeOf(file) !== void 0;
+}
+
 // src/shared/im-platforms.js
 var IM_PLATFORMS = [
   {
@@ -45708,13 +45781,173 @@ function BotMention({ node, raw, interactive, sessionId, useRoster, actions }) {
   const mark2 = (0, import_react38.createElement)(BotMark, { bot, size: 16 });
   return interactive ? (0, import_react38.createElement)("button", { type: "button", className: "bt-umention", title: `@${bot.name}`, onClick: () => actions.openSession(bot.id) }, mark2, node.data.label) : (0, import_react38.createElement)("span", { className: "bt-umention", "data-static": "", title: `@${bot.name}` }, mark2, node.data.label);
 }
-function Attachments({ attachments, renderMessageImages }) {
+async function readAudioAttachment(callApi, sessionId, file) {
+  if (file?.attachmentId === void 0) throw new Error("audio attachment has no id");
+  const parts = [];
+  let mime = audioMimeOf(file);
+  let size = file.bytes;
+  let name = file.name;
+  for await (const part of fileChunks(callApi, { sessionId, attachmentId: String(file.attachmentId) })) {
+    parts.push(part.data);
+    mime ??= part.mime;
+    size = part.size ?? size;
+    name = part.name ?? name;
+  }
+  return { parts, mime, size, name };
+}
+var fileOf = (attachment) => attachment?.file ?? attachment?.attachment;
+var audioAttachment = (attachment) => attachment?.type === "file" && isAudioFile(fileOf(attachment));
+var splitAudioAttachments = (attachments) => {
+  const audio = [];
+  const rest = [];
+  for (const attachment of attachments ?? []) (audioAttachment(attachment) ? audio : rest).push(attachment);
+  return { audio, rest };
+};
+var voiceTime = (value) => {
+  if (!Number.isFinite(value) || value < 0) return "--:--";
+  const total = Math.floor(value);
+  const minutes = Math.floor(total / 60);
+  const seconds = String(total % 60).padStart(2, "0");
+  return minutes < 60 ? `${minutes}:${seconds}` : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${seconds}`;
+};
+var activeVoiceAudio = null;
+function VoiceAudio({ file, sessionId, actions }) {
+  const [clip3, setClip] = (0, import_react38.useState)(null);
+  const [failed, setFailed] = (0, import_react38.useState)(false);
+  const [loading, setLoading] = (0, import_react38.useState)(false);
+  const [playing, setPlaying] = (0, import_react38.useState)(false);
+  const [time, setTime] = (0, import_react38.useState)(0);
+  const [duration, setDuration] = (0, import_react38.useState)(void 0);
+  const audioRef = (0, import_react38.useRef)(null);
+  const urlRef = (0, import_react38.useRef)(null);
+  const mountedRef = (0, import_react38.useRef)(true);
+  const loadingRef = (0, import_react38.useRef)(false);
+  (0, import_react38.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (audioRef.current !== null) {
+        if (activeVoiceAudio === audioRef.current) activeVoiceAudio = null;
+        audioRef.current.pause();
+      }
+      if (urlRef.current !== null) URL.revokeObjectURL(urlRef.current);
+    };
+  }, []);
+  const loadAndPlay = async () => {
+    if (loadingRef.current) return;
+    loadingRef.current = true;
+    setLoading(true);
+    try {
+      let url = urlRef.current;
+      if (url === null) {
+        const { parts, mime } = await readAudioAttachment(call, sessionId, file);
+        url = URL.createObjectURL(new Blob(parts, { type: mime ?? "application/octet-stream" }));
+        if (!mountedRef.current) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        urlRef.current = url;
+        setClip({ url });
+      }
+      const audio = audioRef.current;
+      if (audio === null) return;
+      if (activeVoiceAudio !== null && activeVoiceAudio !== audio) activeVoiceAudio.pause();
+      activeVoiceAudio = audio;
+      audio.src = url;
+      await audio.play();
+    } catch {
+      if (mountedRef.current) {
+        setFailed(true);
+        actions?.notice?.(t("Could not load this audio"));
+      }
+    } finally {
+      loadingRef.current = false;
+      if (mountedRef.current) setLoading(false);
+    }
+  };
+  const seekable = clip3 !== null && !failed;
+  const toggle = () => {
+    const audio = audioRef.current;
+    if (audio === null || loading) return;
+    if (playing) {
+      audio.pause();
+      return;
+    }
+    if (failed) setFailed(false);
+    if (clip3 === null) {
+      void loadAndPlay();
+      return;
+    }
+    if (activeVoiceAudio !== null && activeVoiceAudio !== audio) activeVoiceAudio.pause();
+    activeVoiceAudio = audio;
+    void audio.play().catch(() => {
+      setFailed(true);
+      actions?.notice?.(t("Could not load this audio"));
+    });
+  };
+  const state = failed ? "failed" : playing ? "playing" : loading ? "loading" : clip3 === null ? "idle" : "ready";
+  const actionLabel = playing ? t("Pause audio") : t("Play audio");
+  return (0, import_react38.createElement)(
+    "span",
+    { className: "bt-voice-clip", "data-audio-state": state, title: file.name },
+    (0, import_react38.createElement)("audio", {
+      ref: audioRef,
+      // The first play assigns src imperatively; a React rewrite of the same src
+      // starts a new load and aborts that play request.
+      preload: "metadata",
+      hidden: true,
+      onLoadedMetadata: (event) => setDuration(event.currentTarget.duration),
+      onTimeUpdate: (event) => setTime(event.currentTarget.currentTime),
+      onPlay: () => setPlaying(true),
+      onPause: (event) => {
+        if (activeVoiceAudio === event.currentTarget) activeVoiceAudio = null;
+        setPlaying(false);
+      },
+      onEnded: (event) => {
+        event.currentTarget.currentTime = 0;
+        setTime(0);
+        setPlaying(false);
+        if (activeVoiceAudio === event.currentTarget) activeVoiceAudio = null;
+      },
+      onError: () => {
+        setFailed(true);
+        actions?.notice?.(t("Could not load this audio"));
+      }
+    }),
+    (0, import_react38.createElement)("button", {
+      type: "button",
+      className: "bt-voice-clip-button",
+      "aria-label": actionLabel,
+      title: actionLabel,
+      disabled: loading,
+      onClick: toggle
+    }, failed ? (0, import_react38.createElement)(FileIcon) : playing ? (0, import_react38.createElement)(PauseIcon) : loading ? (0, import_react38.createElement)(SpinnerIcon) : (0, import_react38.createElement)(ResumeIcon)),
+    (0, import_react38.createElement)("input", {
+      className: "bt-voice-clip-progress",
+      type: "range",
+      min: 0,
+      max: Number.isFinite(duration) && duration > 0 ? duration : 1,
+      step: 0.01,
+      value: Number.isFinite(duration) && duration > 0 ? Math.min(time, duration) : 0,
+      disabled: !seekable,
+      "aria-label": file.name,
+      onChange: (event) => {
+        const next = Number(event.target.value);
+        if (audioRef.current !== null && Number.isFinite(next)) audioRef.current.currentTime = next;
+        setTime(Number.isFinite(next) ? next : 0);
+      }
+    }),
+    (0, import_react38.createElement)("span", { className: "bt-voice-clip-time" }, voiceTime(Number.isFinite(duration) ? time : void 0), " / ", voiceTime(duration))
+  );
+}
+function Attachments({ attachments, renderMessageImages, sessionId, actions }) {
   const compact2 = attachments.length > 1;
   return (0, import_react38.createElement)("div", { className: "bt-uattach" }, attachments.map((block, index) => {
     if (block.type === "image") {
       return renderMessageImages ? (0, import_react38.createElement)(import_react38.Fragment, { key: index }, renderMessageImages({ images: [{ attachment: block.attachment }], align: "end", compact: compact2 })) : null;
     }
     const file = block.attachment;
+    if (isAudioFile(file)) return (0, import_react38.createElement)(VoiceAudio, { key: file.attachmentId ?? index, file, sessionId, actions });
     const meta = [import_dsh_client_ui_primitives.fileExtension?.(file.name)?.toUpperCase().slice(0, 8), import_dsh_client_ui_primitives.fileSizeText?.(file.bytes)].filter(Boolean).join(" · ");
     return (0, import_react38.createElement)(
       "span",
@@ -45814,7 +46047,7 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
   return (0, import_react38.createElement)(
     import_react38.Fragment,
     null,
-    attachments.length > 0 ? (0, import_react38.createElement)(Attachments, { attachments, renderMessageImages }) : null,
+    attachments.length > 0 ? (0, import_react38.createElement)(Attachments, { attachments, renderMessageImages, sessionId, actions }) : null,
     text !== "" || rest.length > 0 ? (0, import_react38.createElement)(
       "div",
       { className: "bt-ubody", title: clock4(data.time), "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
@@ -45825,10 +46058,33 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     referenceLabels.length > 0 ? (0, import_react38.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null
   );
 }
-function HostContent({ data, prepared, shown, folded, control, loadImage, renderFactorySlot, onClick }) {
+function HostContent({ data, prepared, shown, folded, control, loadImage, renderFactorySlot, sessionId, actions, onClick }) {
   const referenceLabels = data.referenceLabels ?? [];
+  const { audio, rest } = splitAudioAttachments(prepared.attachments);
+  const players = audio.map((attachment, index) => (0, import_react38.createElement)(VoiceAudio, { key: fileOf(attachment)?.attachmentId ?? index, file: fileOf(attachment), sessionId, actions }));
+  const references = referenceLabels.length > 0 ? (0, import_react38.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null;
+  if (players.length > 0 && rest.length === 0 && prepared.extraBlocks.length === 0) {
+    const transcript = renderFactorySlot("conversation.user.text", { text: shown, facts: prepared.facts, interactive: true });
+    const bubble = (0, import_react38.createElement)(
+      "div",
+      { className: "bt-voice-message", "data-folded": folded || void 0 },
+      (0, import_react38.createElement)("div", { className: "bt-voice-clip-row" }, players),
+      shown === "" ? null : (0, import_react38.createElement)("div", { className: "bt-voice-transcript", "data-text-interaction-source": "" }, transcript)
+    );
+    return (0, import_react38.createElement)(
+      import_react38.Fragment,
+      null,
+      (0, import_react38.createElement)(
+        "div",
+        { className: "bt-uhost", title: clock4(data.time), onClick },
+        control ? (0, import_react38.createElement)("div", { className: "bt-fold-body" }, bubble) : bubble,
+        control
+      ),
+      references
+    );
+  }
   const content = renderFactorySlot("conversation.chat.user.content", {
-    content: { text: shown, attachments: prepared.attachments, extraBlocks: prepared.extraBlocks },
+    content: { text: shown, attachments: rest, extraBlocks: prepared.extraBlocks },
     loadImage,
     facts: prepared.facts,
     interactive: true
@@ -45836,13 +46092,14 @@ function HostContent({ data, prepared, shown, folded, control, loadImage, render
   return (0, import_react38.createElement)(
     import_react38.Fragment,
     null,
+    players.length > 0 ? (0, import_react38.createElement)("div", { className: "bt-uattach" }, players) : null,
     (0, import_react38.createElement)(
       "div",
       { className: "bt-uhost", title: clock4(data.time), "data-folded": folded || void 0, onClick },
       control ? (0, import_react38.createElement)("div", { className: "bt-fold-body" }, content) : content,
       control
     ),
-    referenceLabels.length > 0 ? (0, import_react38.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null
+    references
   );
 }
 var USER_ROSTER_FIELDS = ["bots", "byId", "roomsById", "imVia", "apiVia", "api"];
@@ -45909,7 +46166,7 @@ function UserMessageCell({ node, sessionId, useRoster, actions, renderMessageIma
     (0, import_react38.createElement)(
       "div",
       { className: "bt-ustack" },
-      prepared === void 0 ? (0, import_react38.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill }) : (0, import_react38.createElement)(HostContent, { ...fold, prepared, loadImage, renderFactorySlot }),
+      prepared === void 0 ? (0, import_react38.createElement)(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill }) : (0, import_react38.createElement)(HostContent, { ...fold, prepared, loadImage, renderFactorySlot, sessionId, actions }),
       sentAt || via ? (0, import_react38.createElement)("div", { className: "bt-utime", title: clockLabel(data.time) }, ...via ? [(0, import_react38.createElement)(ViaTag, { key: "via", via })] : [], sentAt) : null
     ),
     text === "" ? null : (0, import_react38.createElement)("div", { className: "bt-utools", "data-open": toolsOpen || void 0 }, (0, import_react38.createElement)(CopyButton, { text: copyText }))
@@ -45937,6 +46194,21 @@ var USER_MESSAGE_CSS = `
 .bt-ufile-text{display:flex;flex-direction:column;min-width:0}
 .bt-ufile-name{font-size:14px;line-height:22px;font-weight:500;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ufile-meta{font-size:12px;line-height:15px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-voice-message{max-width:100%;box-sizing:border-box;background:var(--bt-user);color:var(--bt-user-ink);border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:8px;font-size:var(--dsh-content-font-size,14px);line-height:calc(var(--dsh-content-font-size,14px) + 10px)}
+.bt-voice-clip-row{display:flex;flex-wrap:wrap;gap:8px;max-width:100%}
+.bt-voice-clip{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:280px;max-width:100%;min-height:56px;padding:8px 10px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card);color:var(--bt-ink)}
+.bt-voice-message .bt-voice-clip{border-color:color-mix(in srgb,var(--bt-user-ink) 22%,transparent);background:color-mix(in srgb,var(--bt-user-ink) 7%,transparent);color:inherit}
+.bt-voice-clip-button{flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:50%;corner-shape:round;background:var(--bt-accent);color:var(--bt-accent-ink);cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-voice-clip-button:disabled{background:var(--bt-hover);color:var(--bt-ink-3);cursor:default}
+.bt-voice-message .bt-voice-clip-button:disabled{background:color-mix(in srgb,var(--bt-user-ink) 12%,transparent);color:color-mix(in srgb,var(--bt-user-ink) 48%,transparent)}
+.bt-voice-clip-button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-voice-clip-button svg{width:16px;height:16px}
+.bt-voice-clip-progress{flex:1;min-width:0;height:28px;margin:0;accent-color:var(--bt-accent);cursor:pointer}
+.bt-voice-clip-progress:disabled{cursor:default;opacity:.55}
+.bt-voice-clip-time{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.bt-voice-message .bt-voice-clip-time{color:inherit;opacity:.66}
+.bt-voice-transcript{padding:0 4px 2px;white-space:pre-wrap;word-break:break-word;text-wrap:pretty;text-autospace:normal}
+.bt-voice-transcript a{color:inherit}
 .bt-pfiles{display:flex;flex-wrap:wrap;gap:8px;max-width:100%}
 .bt-pfiles-row{display:flex;align-items:flex-end;gap:8px;max-width:100%}
 .bt-pfiles-row>.bt-lead{margin-bottom:3px}
@@ -46598,9 +46870,9 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   ) : secretSpans.length > 0 ? (0, import_react39.createElement)(MaskedUserInline, { text: shown, spans: secretSpans, revealed: revealedSecrets, onToggle: toggleSecret }) : (0, import_react39.createElement)(import_dsh_client_ui_primitives.MarkdownText, { text: shown, labels: mdLabels(), variant: "compact" }) : null;
   const area = foldArea(body, code, codeHead, actions);
   const hasRich = typeof renderUserAttachments === "function" && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0);
-  const attachments = hasRich ? renderUserAttachments(row) : null;
-  const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
-  const showBubble = Boolean(body || code !== void 0 || !hasRich && (row.images || fileNames));
+  const files = row.fileRefs ?? [];
+  const attachments = hasRich ? renderUserAttachments(row) : files.length > 0 ? (0, import_react39.createElement)(Attachments, { sessionId, actions, attachments: files.map((attachment) => ({ type: "file", attachment })) }) : null;
+  const showBubble = Boolean(body || code !== void 0 || !hasRich && row.images);
   const hasMeta = row.via !== void 0 || showTime && Number.isFinite(row.time);
   return (0, import_react39.createElement)(
     "div",
@@ -46611,8 +46883,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       { className: "bt-ububble", "data-folded": folded || void 0, "data-text-interaction-source": body || code !== void 0 ? "" : void 0 },
       control ? (0, import_react39.createElement)("div", { className: "bt-fold-body" }, area) : area,
       control,
-      !hasRich && row.images ? (0, import_react39.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
-      fileNames ? (0, import_react39.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
+      !hasRich && row.images ? (0, import_react39.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null
     ) : null,
     hasMeta ? (0, import_react39.createElement)(
       "div",
@@ -68297,6 +68568,17 @@ function closingReplyText(chat, turn) {
   if (closing === null) return "";
   return (closing.blocks ?? []).filter((block) => block.kind === "text" && block.text.trim() !== "").map((block) => block.text).join("\n\n");
 }
+function turnForRequest(chat, requestId) {
+  if (typeof requestId !== "string" || requestId === "") return void 0;
+  for (const key of chat?.order ?? []) {
+    const node = chat?.nodes?.get?.(key);
+    const source = node?.data?.source;
+    if (source?.kind !== "user" || source.rpcId !== requestId) continue;
+    const location2 = node?.location;
+    if ((location2?.kind === "turn" || location2?.kind === "step") && Number.isInteger(location2.turn?.turn)) return location2.turn.turn;
+  }
+  return void 0;
+}
 function turnDetector({ loud = 0.12, quiet = 0.06, quietMs = 1200 } = {}) {
   let spokeAt = 0;
   let quietSince = 0;
@@ -68310,6 +68592,24 @@ function turnDetector({ loud = 0.12, quiet = 0.06, quietMs = 1200 } = {}) {
     if (level < quiet) quietSince ||= now2;
     return quietSince && now2 - quietSince >= quietMs ? "done" : "speech";
   };
+}
+
+// src/client/voice-draft.js
+function attachVoiceDraft({ wave: wave2, sessionId, actions, inputActions, addFiles }) {
+  if (!(wave2?.byteLength > 0)) return false;
+  let ids;
+  try {
+    const file = new File([wave2], `voice-message-${Date.now()}.wav`, { type: "audio/wav" });
+    if (addFiles) return addFiles([file]);
+    if (typeof actions?.restoreDraftFiles !== "function" || typeof inputActions?.addAttachments !== "function") return false;
+    ids = actions.restoreDraftFiles(sessionId, [file]);
+    if (!Array.isArray(ids) || ids.length === 0) return false;
+    if (inputActions.addAttachments(ids) !== false) return true;
+  } catch (error) {
+    console.warn("[ds-bot] could not attach the recording", error);
+  }
+  if (ids?.length) actions.releaseDraftFiles?.(ids);
+  return false;
 }
 
 // src/client/composer.js
@@ -68390,7 +68690,7 @@ function useDictation(onText) {
   const stop = () => recognition.current?.stop();
   return { listening: listening2, note, start, stop };
 }
-function ComposerVoice({ sessionId, inputActions, useInput, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
+function ComposerVoice({ sessionId, inputActions, addFiles, useInput, actions, useUi, useRoster, voiceChat = true, disabled = false }) {
   const enterToSend = useRoster((state) => sendsOnEnter(state.prefs));
   const draftRef = (0, import_react83.useRef)("");
   useInput?.((state) => {
@@ -68518,6 +68818,10 @@ function ComposerVoice({ sessionId, inputActions, useInput, actions, useUi, useR
         const beforeChar = at2 && at2.start > 0 ? value[at2.start - 1] ?? "" : "";
         const afterChar = at2 && at2.end < value.length ? value[at2.end] ?? "" : "";
         inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at2);
+        if (!attachVoiceDraft({ wave: wave2, sessionId, actions, inputActions, addFiles })) {
+          setHostNote(t("Audio unavailable"));
+          return;
+        }
       }
       if (limitReached && mounted2.current) setHostNote(t("That was too long to recognize"));
     }).catch((error) => {
@@ -72122,6 +72426,7 @@ async function openLiveVoiceSession({
   idleTimeoutS,
   vadThreshold,
   speakIdleMs = DEFAULT_SPEAK_IDLE_MS,
+  delegationTranscriptWaitMs = 800,
   createSession,
   closeSession,
   onEvent,
@@ -72158,6 +72463,9 @@ async function openLiveVoiceSession({
   let currentPhase = "connecting";
   let inputText2 = "";
   let outputText = "";
+  let rawInput = "";
+  let rawInputDone = false;
+  let delegationHold = null;
   let delegatedThisTurn = false;
   let committedInput = false;
   let committedOutput = false;
@@ -72225,12 +72533,32 @@ async function openLiveVoiceSession({
       inputText2 = "";
       committedInput = false;
       delegatedThisTurn = false;
+      if (delegationHold === null) resetSpeechInput();
     }
+  };
+  const fireDelegation = (held) => {
+    const payload = held.event.delegation?.query ?? held.event.delegation?.input ?? held.event.delegation?.prompt;
+    const query = typeof payload === "string" && payload.trim() !== "" ? payload.trim() : rawInput.trim();
+    onDelegation?.({ delegationId: held.delegationId, query, rawText: rawInput, event: held.event });
+  };
+  const clearDelegationHold = () => {
+    if (delegationHold?.timer) clearTimeout(delegationHold.timer);
+    delegationHold = null;
+  };
+  const flushDelegation = () => {
+    const held = delegationHold;
+    clearDelegationHold();
+    if (held) fireDelegation(held);
+  };
+  const resetSpeechInput = () => {
+    rawInput = "";
+    rawInputDone = false;
   };
   const cleanup = ({ notifyClose = true } = {}) => {
     if (closed) return;
     closed = true;
     clearSpeakingTimer();
+    clearDelegationHold();
     if (diagTimer) {
       clearTimeout(diagTimer);
       diagTimer = null;
@@ -72389,6 +72717,7 @@ async function openLiveVoiceSession({
           break;
         case "session.paused":
           clearSpeakingTimer();
+          flushDelegation();
           commitInput();
           commitOutput();
           inputText2 = "";
@@ -72396,6 +72725,7 @@ async function openLiveVoiceSession({
           delegatedThisTurn = false;
           committedInput = false;
           committedOutput = false;
+          resetSpeechInput();
           setPhase("standby");
           break;
         case "session.resumed":
@@ -72404,28 +72734,38 @@ async function openLiveVoiceSession({
         case "input_audio_buffer.speech_started":
         case "session.input_speech.started":
           clearSpeakingTimer();
+          flushDelegation();
           commitOutput();
           inputText2 = "";
           outputText = "";
           delegatedThisTurn = false;
           committedInput = false;
           committedOutput = false;
+          resetSpeechInput();
           setPhase("listening");
           break;
         case "session.input_transcript.delta":
+        case "conversation.item.input_audio_transcription.delta":
           beginUserTurn();
           inputText2 += String(event.delta ?? "");
+          rawInput += String(event.delta ?? "");
+          rawInputDone = false;
           onTranscript?.({ role: "user", text: inputText2 });
           if (currentPhase !== "listening") setPhase("listening");
           break;
         case "session.input_transcript.done":
+          rawInputDone = true;
           commitInput();
+          flushDelegation();
           break;
         case "conversation.item.input_audio_transcription.completed":
           beginUserTurn();
           inputText2 = String(event.transcript ?? "");
+          rawInput = String(event.transcript ?? "");
+          rawInputDone = true;
           onTranscript?.({ role: "user", text: inputText2 });
           commitInput();
+          flushDelegation();
           break;
         case "session.output_transcript.delta":
         case "response.output_audio_transcript.delta":
@@ -72447,9 +72787,19 @@ async function openLiveVoiceSession({
         case "session.delegation.created": {
           clearSpeakingTimer();
           delegatedThisTurn = true;
+          flushDelegation();
           const delegationId = event.delegation?.id ?? event.delegation_id ?? null;
-          const query = String(event.delegation?.query ?? event.delegation?.input ?? event.delegation?.prompt ?? inputText2).trim();
-          onDelegation?.({ delegationId, query, event });
+          if (!rawInputDone && delegationTranscriptWaitMs > 0) {
+            delegationHold = {
+              delegationId,
+              event,
+              timer: setTimeout(() => {
+                if (!closed) flushDelegation();
+              }, delegationTranscriptWaitMs)
+            };
+          } else {
+            fireDelegation({ delegationId, event });
+          }
           break;
         }
         case "error":
@@ -72583,7 +72933,7 @@ async function transcribeUtterance({ speech, catalog, capture, isCurrent, ctl, s
     ctl.current = controller;
     const text = await transcribeWave(speech, catalog, wave2, controller.signal);
     if (!isCurrent() || controller.signal.aborted) return;
-    if (text) submit(text);
+    if (text) submit(text, wave2);
     else resume();
   } catch (error) {
     if (!isCurrent() || controller.signal.aborted) return;
@@ -72591,6 +72941,41 @@ async function transcribeUtterance({ speech, catalog, capture, isCurrent, ctl, s
   } finally {
     if (ctl.current === controller) ctl.current = null;
   }
+}
+async function prepareVoiceMessage({ actions, sessionId, text }) {
+  let finalText = text.trim();
+  let refineFailed = false;
+  if (finalText !== "" && typeof actions.voiceRefine === "function") {
+    try {
+      const refined = await actions.voiceRefine(sessionId, finalText);
+      const refinedText = typeof refined === "string" ? refined : refined?.text;
+      if (typeof refinedText === "string" && refinedText.trim() !== "") finalText = refinedText.trim();
+    } catch {
+      refineFailed = true;
+      void actions.voiceDiag?.(sessionId, "voice refinement failed; raw transcript used", "error");
+    }
+  }
+  return { text: finalText, refineFailed };
+}
+async function sendVoiceMessage({ actions, sessionId, text, wave: wave2, requestId, voiceInterruption = false, voiceInterruptionText }) {
+  const files = [];
+  if (wave2?.byteLength > 0 && typeof actions.stageFile === "function") {
+    try {
+      const staged = await actions.stageFile(`voice-message-${Date.now()}.wav`, base64Of(wave2), "audio/wav");
+      const id = typeof staged === "string" ? staged : staged?.id;
+      if (typeof id !== "string" || id === "") throw new Error("the host returned no staged file id");
+      files.push(id);
+    } catch (error) {
+      void actions.voiceDiag?.(sessionId, `voice attachment unavailable; transcript sent without audio: ${error?.message ?? error}`, "error");
+      actions.notice?.(t("Audio unavailable"));
+    }
+  }
+  return actions.send(sessionId, text, {
+    files,
+    ...typeof requestId === "string" && requestId.trim() !== "" ? { requestId: requestId.trim() } : {},
+    ...voiceInterruption === true ? { voiceInterruption: true } : {},
+    ...voiceInterruption === true && typeof voiceInterruptionText === "string" && voiceInterruptionText.trim() !== "" ? { voiceInterruptionText } : {}
+  });
 }
 function watchReply(read, watch2, consume) {
   let off = () => {
@@ -72611,6 +72996,33 @@ function watchReply(read, watch2, consume) {
     off();
   };
 }
+function watchVoiceReply(readTurn, readReply, watch2, consume) {
+  let off = () => {
+  };
+  let consumed = false;
+  let turn;
+  const attempt = () => {
+    if (consumed) return;
+    if (turn === void 0) {
+      const found = readTurn();
+      if (found === void 0) return;
+      turn = found;
+    }
+    const text = readReply(turn);
+    if (text === void 0) return;
+    consumed = true;
+    off();
+    consume(text);
+  };
+  off = watch2(attempt);
+  if (consumed) off();
+  else attempt();
+  return () => {
+    consumed = true;
+    off();
+  };
+}
+var voiceRequestId = () => globalThis.crypto?.randomUUID?.() ?? `voice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 function useMicLevel(enabled, targetRef) {
   (0, import_react94.useEffect)(() => {
     if (!enabled || !navigator.mediaDevices?.getUserMedia) return void 0;
@@ -72666,17 +73078,11 @@ function useMicLevel(enabled, targetRef) {
     };
   }, [enabled]);
 }
-function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay = false, onOwnConversation = true, paneRight, roster, actions, useSessions, useSessionStatus }) {
+function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay = false, onOwnConversation = true, paneRight, roster, actions }) {
   const bot = roster.byId[sessionId];
   const room2 = roster.roomsById[sessionId];
   const name = bot?.name ?? room2?.name ?? t("Bot");
   const runtime = runtimeOf(roster, sessionId);
-  const running = useSessionStatus((map) => map.get(sessionId)?.running === true);
-  const lastReply = useSessions((list) => {
-    const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline;
-    const entry = Array.isArray(outline2) ? outline2[outline2.length - 1] : void 0;
-    return entry ? `${outline2.length}|${entry.turn}` : "0|";
-  });
   const [speech] = (0, import_react94.useState)(() => actions.speech());
   const hasVoiceStatus = typeof actions.voiceStatus === "function";
   const [engine, setEngine] = (0, import_react94.useState)(() => hasVoiceStatus ? "probing" : "legacy");
@@ -72686,6 +73092,7 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
   const [heard, setHeard] = (0, import_react94.useState)("");
   const [said, setSaid] = (0, import_react94.useState)("");
   const [note, setNote] = (0, import_react94.useState)("");
+  const [queuedDelivery, setQueuedDelivery] = (0, import_react94.useState)(false);
   const [cycle, setCycle] = (0, import_react94.useState)(0);
   const [liveAttempt, setLiveAttempt] = (0, import_react94.useState)(0);
   const [expanded, setExpanded] = (0, import_react94.useState)(false);
@@ -72696,8 +73103,7 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
   const toggleFocusRef = (0, import_react94.useRef)(null);
   const restoreToggleFocus = (0, import_react94.useRef)(false);
   const waiting = (0, import_react94.useRef)(null);
-  const reply = (0, import_react94.useRef)(lastReply);
-  reply.current = lastReply;
+  const [replyWait, setReplyWait] = (0, import_react94.useState)(null);
   const liveRef = (0, import_react94.useRef)(null);
   const pendingDelegation = (0, import_react94.useRef)(null);
   const prevLocation = (0, import_react94.useRef)(runtime.location);
@@ -72869,24 +73275,32 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
       wrap2.removeAttribute("data-dragging");
     };
   }, [expanded, panelShown, panelOverlay, paneRight]);
-  const submit = (text) => {
+  const submit = (text, wave2, controlText) => {
     const raw = text.trim();
+    const interruptionText = typeof controlText === "string" && controlText.trim() !== "" ? controlText.trim() : raw;
     setHeard(raw);
+    setQueuedDelivery(false);
     setPhase("thinking");
-    waiting.current = reply.current.split("|")[0];
+    const requestId = voiceRequestId();
+    const pending = { requestId };
+    waiting.current = pending;
+    setReplyWait(null);
     void (async () => {
-      let finalText = raw;
-      if (raw !== "" && typeof actions.voiceRefine === "function") {
-        try {
-          const refined = await actions.voiceRefine(sessionId, raw);
-          if (typeof refined?.text === "string" && refined.text.trim() !== "") finalText = refined.text.trim();
-          if (finalText !== raw) setHeard(finalText);
-        } catch {
-          void actions.voiceDiag?.(sessionId, "voice refinement failed; raw transcript used", "error");
-        }
-      }
-      await actions.send(sessionId, finalText);
-    })().catch(() => setPhase("listening"));
+      const prepared = await prepareVoiceMessage({ actions, sessionId, text: raw });
+      if (waiting.current === pending && prepared.text !== raw) setHeard(prepared.text);
+      const sent = await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave: wave2, requestId, voiceInterruption: true, voiceInterruptionText: interruptionText });
+      if (waiting.current !== pending) return;
+      if (sent?.delivery === "steered") setNote(t("Interrupting…"));
+      else if (sent?.delivery === "queued") setQueuedDelivery(true);
+      waiting.current = { requestId, sessionId: sent?.sessionId ?? sessionId };
+      setReplyWait(waiting.current);
+    })().catch(() => {
+      if (waiting.current !== pending) return;
+      waiting.current = null;
+      setReplyWait(null);
+      setQueuedDelivery(false);
+      setPhase("listening");
+    });
   };
   const dictation = useDictation((text, final) => {
     setHeard(text);
@@ -72951,10 +73365,10 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
       onLevel: (value) => {
         if (!disposed) orbRef.current?.style.setProperty("--bt-level", String(value));
       },
-      onDelegation: ({ delegationId, query }) => {
+      onDelegation: ({ delegationId, query, rawText }) => {
         if (disposed || !query) return;
         pendingDelegation.current = delegationId ?? null;
-        submit(query);
+        submit(query, void 0, rawText);
       },
       onDiag: (text) => void actions.voiceDiag?.(sessionId, text, "info"),
       onError: (msg) => {
@@ -73113,12 +73527,13 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
     };
   }, [engine, speech, catalog, listen, cycle]);
   (0, import_react94.useEffect)(() => {
-    if (engine !== "live" && phase !== "thinking" || running || waiting.current === null) return void 0;
-    const count = lastReply.slice(0, lastReply.indexOf("|"));
-    const turn2 = Number(lastReply.slice(lastReply.indexOf("|") + 1));
-    if (count === waiting.current) return void 0;
-    const speak = (text) => {
+    if (engine !== "live" && phase !== "thinking" || replyWait?.requestId === void 0) return void 0;
+    const clearWaiting = () => {
       waiting.current = null;
+      setReplyWait(null);
+    };
+    const speak = (text) => {
+      clearWaiting();
       if (engine === "live" && liveRef.current) {
         const delegationId = pendingDelegation.current;
         pendingDelegation.current = null;
@@ -73160,12 +73575,16 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
     };
-    return watchReply(
-      () => actions.closingReply(sessionId, turn2),
-      (listener) => actions.watchTurns(sessionId, listener),
+    const replySession = replyWait.sessionId;
+    return watchVoiceReply(
+      () => actions.turnForRequest?.(replySession, replyWait.requestId),
+      (turn2) => actions.closingReply(replySession, turn2),
+      (listener) => (actions.watchVoiceTurns ?? actions.watchTurns)(replySession, listener),
       (text) => {
+        if (waiting.current !== replyWait) return;
+        setQueuedDelivery(false);
         if (text === null) {
-          waiting.current = null;
+          clearWaiting();
           pendingDelegation.current = null;
           setPhase("listening");
           return;
@@ -73173,8 +73592,9 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
         speak(text);
       }
     );
-  }, [phase, running, lastReply, engine]);
+  }, [phase, replyWait, engine]);
   (0, import_react94.useEffect)(() => () => {
+    waiting.current = null;
     turn.current += 1;
     transcribeCtl.current?.abort();
     stopSpeech();
@@ -73259,7 +73679,7 @@ function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay =
     });
   };
   const caption = phase === "speaking" ? said : heard;
-  const shownNote = note || dictation.note;
+  const shownNote = note || (queuedDelivery ? t("Queued") : "") || dictation.note;
   const modelBadge = liveMeta?.model === "gpt-live-1" ? "GPT-Live 1" : "GPT-Live 1.1";
   const locationBadge = runtime.location === "cloud" ? t("Cloud") : t("Local");
   const metaLabel = engine === "live" ? `${modelBadge} · ${locationBadge}${phase === "standby" ? ` · ${t("Standby")}` : ""}` : null;
@@ -79469,6 +79889,15 @@ function apply(ctx) {
       return null;
     }
   };
+  actions.turnForRequest = (sessionId, requestId) => {
+    try {
+      const binding = ctx.sessions.binding(sessionId);
+      if (binding === void 0) return void 0;
+      return turnForRequest(ctx.uiConversation.binding(binding).target("chat").getSnapshot(), requestId);
+    } catch {
+      return void 0;
+    }
+  };
   actions.seatAccount = (on) => ui.set((state) => state.accountSeated === on ? state : { ...state, accountSeated: on });
   actions.installUpdate = async () => {
     const value = await call("update-install");
@@ -79768,6 +80197,35 @@ function apply(ctx) {
       return () => {
       };
     }
+  };
+  actions.watchVoiceTurns = (sessionId, listener) => {
+    const list = ctx.sessions.list;
+    let retained;
+    let connecting = false;
+    let offTurns = () => {
+    };
+    const connect = () => {
+      if (connecting || retained !== void 0 || list.getSnapshot().byId?.[sessionId] === void 0) return;
+      connecting = true;
+      try {
+        retained = ctx.sessions.retain(sessionId, { source: "ds-bot-voice" });
+      } catch (error) {
+        quietly("retain voice reply session")(error);
+        return;
+      } finally {
+        connecting = false;
+      }
+      offTurns = actions.watchTurns(sessionId, listener);
+      void retained.ready.then(listener, quietly("open voice reply session"));
+    };
+    const offList = list.subscribe(connect);
+    connect();
+    if (retained === void 0) void Promise.resolve(ctx.sessions.refresh?.()).catch(quietly("refresh sessions"));
+    return () => {
+      offList();
+      offTurns();
+      retained?.release();
+    };
   };
   actions.steerQueued = async (sessionId) => {
     const session = ctx.sessions.binding(sessionId)?.session;

@@ -1,6 +1,9 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  'Could not load this audio': 'No se pudo cargar este audio',
+  'Play audio': 'Reproducir audio',
+  'Pause audio': 'Pausar audio',
   'Auto review': 'Revisión automática',
   'Session only': 'Solo esta sesión',
   'Permission preset': 'Preajuste de permisos',
@@ -1334,6 +1337,8 @@ export const ES = {
   'At least {count} characters.': 'Al menos {count} caracteres.',
   'Replace value': 'Reemplazar valor',
   'Saving…': 'Guardando…',
+  'Voice message': 'Mensaje de voz',
+  'Audio unavailable': 'Audio no disponible',
   'Could not save this file': 'No se pudo guardar este archivo',
   Save: 'Guardar',
   'Allowing…': 'Permitiendo…',
@@ -1508,6 +1513,8 @@ export const ES = {
   "Cloud": "Nube",
   "Couldn't connect voice session": "No se pudo conectar la sesión de voz",
   'Recognizing…': 'Reconociendo…',
+  'Interrupting…': 'Interrumpiendo…',
+  Queued: 'En cola',
   'Voice input needs its speech model': 'La entrada de voz necesita su modelo de voz',
   'Set up voice input': 'Configurar entrada de voz',
   'Preparing voice input…': 'Preparando entrada de voz…',

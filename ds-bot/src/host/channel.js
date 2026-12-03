@@ -11,9 +11,12 @@ import { validateOnePasswordConfig } from './secret-providers/onepassword.js'
 import { BACKGROUND_AFTER_MAX_SEC, COLORS, EXTRA_COLORS, ROUTE } from './constants.js'
 import { presentedFileName } from '../shared/group-replies.js'
 import { COMPUTER_APPEARANCE_FIELDS } from '../shared/appearance.js'
+import { textOf } from './text.js'
+import { classifyVoiceInterruption } from './voice-interruption.js'
 
 const STAGED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const STAGED_MS = 30 * 60_000
+const VOICE_INTERRUPTION_TEXT_MAX = 4000
 const STAGED_SWEEP_MS = 5 * 60_000
 const STAGED_FILE_MAX = 16 * 1024 * 1024
 const STAGED_TOTAL_MAX = 64 * 1024 * 1024
@@ -1111,19 +1114,29 @@ export function install(rt) {
           for (const id of fileIds) stagedFiles.delete(id)
           const requestId = typeof body.requestId === 'string' && body.requestId.trim() !== '' ? body.requestId.trim() : undefined
           const mode = body.mode === 'steer' ? 'steer' : 'queue'
+          const voiceInterruptionText = typeof body.voiceInterruptionText === 'string' && body.voiceInterruptionText.trim() !== ''
+            ? body.voiceInterruptionText.trim().slice(0, VOICE_INTERRUPTION_TEXT_MAX)
+            : undefined
           try {
             await rt.load()
-            await rt.sendUser({
+            const sent = await rt.sendUser({
               sessionId: body.sessionId,
               ...(requestId !== undefined ? { requestId } : {}),
               mode,
+              voiceInterruption: body.voiceInterruption === true,
+              ...(voiceInterruptionText === undefined ? {} : { voiceInterruptionText }),
               content: [
                 ...(text === '' ? [] : [{ type: 'text', text }]),
                 ...images.map(({ mediaType, data, name }) => ({ type: 'image', mediaType, data, ...(name ? { name } : {}) })),
               ],
               ...(files.length > 0 ? { files } : {}),
             })
-            return ok(true)
+            // Voice Chat follows the prompt to the session that admitted it, even after a handoff.
+            return ok(body.voiceInterruption !== true ? true : {
+              sent: true,
+              sessionId: sent.sessionId,
+              ...(sent.delivery === undefined ? {} : { delivery: sent.delivery }),
+            })
           } catch (error) {
             const now = Date.now()
             for (const [id, entry] of claimedImages) {
@@ -1574,7 +1587,34 @@ export function install(rt) {
     return undefined
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, mode = 'queue' }, canAdmit) {
+  const voiceAgentFacts = (sessionId) => {
+    const agents = ctx.get?.('agents')
+    const agent = typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
+    const running = agent?.status === 'running'
+    return {
+      botState: running ? 'running' : 'idle',
+      queuedCount: (agent?.inbox?.nextTurn?.length ?? 0) + (agent?.inbox?.nextStep?.length ?? 0),
+    }
+  }
+
+  // 'active' steers high-confidence interruptions; 'shadow' classifies and logs but
+  // never upgrades the mode; 'off' skips classification. Anything else reads as active.
+  const voiceInterruptionMode = () => {
+    const raw = String(rt.config?.voiceInterruption ?? process.env.DS_BOT_VOICE_INTERRUPTION ?? 'active').trim().toLowerCase()
+    return raw === 'off' || raw === 'shadow' ? raw : 'active'
+  }
+
+  const noteVoiceInterruption = (sessionId, classification, transcript, appliedMode, outcome) => {
+    if (classification.intent === 'ordinary' && appliedMode !== 'steer') return
+    rt.noteFailure?.({
+      level: 'info',
+      source: 'voice-interruption',
+      sessionId,
+      text: `decision=${classification.decision}; classified=${classification.sendMode}; mode=${appliedMode}; outcome=${outcome}; intent=${classification.intent}; confidence=${classification.confidence}; state=${classification.botState}; queued=${classification.queuedCount}; chars=${transcript.length}; reason=${classification.reason}${classification.match === undefined ? '' : `; match=${classification.match}`}`,
+    })
+  }
+
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, mode = 'queue', voiceInterruption = false, voiceInterruptionText }, canAdmit) {
     const callerSupplied = providedRequestId !== undefined
     const requestId = providedRequestId ?? randomUUID()
     const past = rt.pastOwners.get(ref)
@@ -1629,7 +1669,21 @@ export function install(rt) {
     await rt.ensureCapabilities(sessionId)
     // Internal callers can have a hold that became stale while preparing the send.
     if (canAdmit !== undefined && !canAdmit(sessionId)) return undefined
-    const promptMode = !handoffFallback && mode === 'steer' ? 'steer' : 'queue'
+    let promptMode = !handoffFallback && mode === 'steer' ? 'steer' : 'queue'
+    let voiceClassification
+    let voiceClassificationText = textOf(blocks)
+    const agentFacts = voiceAgentFacts(sessionId)
+    if (voiceInterruption === true && voiceInterruptionMode() !== 'off') {
+      // Refinement can remove discourse markers; classify the bounded raw speech when supplied.
+      voiceClassificationText = typeof voiceInterruptionText === 'string' && voiceInterruptionText.trim() !== '' ? voiceInterruptionText.trim() : voiceClassificationText
+      voiceClassification = classifyVoiceInterruption({ transcript: voiceClassificationText, ...agentFacts })
+      const canSteer = !handoffFallback && rt.isLocalCliSession?.(sessionId) !== true && voiceClassification.sendMode === 'steer'
+        && voiceInterruptionMode() === 'active'
+      if (canSteer) promptMode = 'steer'
+    }
+    // What the caller can expect next: a steered message joins the running turn, a
+    // queued one waits behind it, and an idle Bot starts on the message right away.
+    const delivery = promptMode === 'steer' ? 'steered' : handoffFallback || agentFacts.botState === 'running' ? 'queued' : 'started'
     try {
       await ctx.sessionController.prompt({
         requestId,
@@ -1637,19 +1691,27 @@ export function install(rt) {
         mode: promptMode,
         content: blocks,
       }, AbortSignal.timeout(30_000))
+      if (voiceClassification !== undefined) noteVoiceInterruption(sessionId, voiceClassification, voiceClassificationText, promptMode, 'sent')
       rt.noteSendPrompted?.(sessionId, requestId)
-      return { sessionId, alreadyAdmitted: false, durable: false }
+      return { sessionId, alreadyAdmitted: false, durable: false, delivery }
     } catch (error) {
       if (promptMode === 'steer' && error?.code === 'session/steer-unavailable') {
-        await ctx.sessionController.prompt({
-          requestId,
-          sessionId,
-          mode: 'queue',
-          content: blocks,
-        }, AbortSignal.timeout(30_000))
-        rt.noteSendPrompted?.(sessionId, requestId)
-        return { sessionId, alreadyAdmitted: false, durable: false }
+        try {
+          await ctx.sessionController.prompt({
+            requestId,
+            sessionId,
+            mode: 'queue',
+            content: blocks,
+          }, AbortSignal.timeout(30_000))
+          if (voiceClassification !== undefined) noteVoiceInterruption(sessionId, voiceClassification, voiceClassificationText, 'queue', 'steer-unavailable')
+          rt.noteSendPrompted?.(sessionId, requestId)
+          return { sessionId, alreadyAdmitted: false, durable: false, delivery: agentFacts.botState === 'running' ? 'queued' : 'started' }
+        } catch (fallbackError) {
+          if (voiceClassification !== undefined) noteVoiceInterruption(sessionId, voiceClassification, voiceClassificationText, 'queue', 'failed')
+          throw fallbackError
+        }
       }
+      if (voiceClassification !== undefined) noteVoiceInterruption(sessionId, voiceClassification, voiceClassificationText, promptMode, 'failed')
       throw error
     }
   }

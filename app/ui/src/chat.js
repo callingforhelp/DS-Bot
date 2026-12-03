@@ -827,9 +827,9 @@ function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, a
   }, [feed, sessionId])
 
   const addFiles = useCallback((fileList, extraMeta = null) => {
-    if (disabled) return
+    if (disabled) return false
     const list = Array.from(fileList ?? []).filter(Boolean)
-    if (list.length === 0) return
+    if (list.length === 0) return false
     const { next, oversized, overBudget } = buildAttachmentEntries(list, extraMeta)
     if (oversized) setError(t('File too large (max {size})', { size: '16 MB' }))
     else if (overBudget) setError(t('File too large (max {size})', { size: '64 MB' }))
@@ -838,6 +838,7 @@ function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, a
       draftEditSeqRef.current += 1
       setAttachments(current => [...current, ...next])
     }
+    return next.length > 0
   }, [disabled, buildAttachmentEntries])
 
   if (addFilesRef) addFilesRef.current = addFiles
@@ -1398,7 +1399,7 @@ function Composer({ sessionId, placeholder, disabled, running, onSend, onStop, a
     }))
 
   const trailingControls = h('div', { className: 'dsb-composer-trailing' },
-    h(ComposerVoice, { sessionId, inputActions, actions, useUi, useRoster, voiceChat: !isAgentChat, disabled }),
+    h(ComposerVoice, { key: sessionId, sessionId, addFiles, inputActions, actions, useUi, useRoster, voiceChat: !isAgentChat, disabled }),
     running && typeof onStop === 'function' ? h('button', {
       type: 'button',
       className: 'dsb-stop',

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRuntime } from '../index.js'
-import { base64Of, closingReplyText, preparationStep, requestPreparation, speechCatalog, transcribeWave, turnDetector, waveBytes } from '../src/client/speech.js'
+import { base64Of, closingReplyText, preparationStep, requestPreparation, speechCatalog, transcribeWave, turnDetector, turnForRequest, waveBytes } from '../src/client/speech.js'
 import { spacedDictation } from '../src/client/composer.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -109,6 +109,25 @@ test('closingReplyText reads the full closing text, not the preview', () => {
   // A turn that closed with no Assistant text goes back to listening silently.
   assert.equal(closingReplyText(chat([3, tail(null)]), 3), '')
   assert.equal(closingReplyText(chat([3, tail({ blocks: [] })]), 3), '')
+})
+
+test('turnForRequest finds the exact admitted prompt turn by rpc id', () => {
+  const node = (rpcId, turn) => ({
+    data: { source: { kind: 'user', rpcId } },
+    location: { kind: 'turn', turn: { turn } },
+  })
+  const chat = {
+    order: ['older', 'wanted', 'other'],
+    nodes: new Map([
+      ['older', node('older-request', 2)],
+      ['wanted', node('voice-request', 4)],
+      ['other', { data: { source: { kind: 'user', rpcId: 'other-request' } }, location: { kind: 'composer' } }],
+    ]),
+  }
+  assert.equal(turnForRequest(chat, 'voice-request'), 4)
+  assert.equal(turnForRequest(chat, 'missing'), undefined)
+  assert.equal(turnForRequest(chat, ''), undefined)
+  assert.equal(turnForRequest(undefined, 'voice-request'), undefined)
 })
 
 test('turnDetector ends a turn after a pause that follows speech', () => {

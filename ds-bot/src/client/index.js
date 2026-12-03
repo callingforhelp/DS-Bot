@@ -20,7 +20,7 @@ import { ComposerRuntimeChip, CloudHandoffDock, RUNTIME_CSS } from './runtime-pi
 import { CHATS_SOURCE, atSources } from './at-menu.js'
 import { BtwDock, BtwTurnTail } from './btw.js'
 import { SIDE_CSS, sideSource } from './side-chat.js'
-import { VOICE_BUNDLE, closingReplyText, requestPreparation } from './speech.js'
+import { VOICE_BUNDLE, closingReplyText, requestPreparation, turnForRequest as turnForRequestInChat } from './speech.js'
 import { sameVersion } from './dsh-offer.js'
 import { QuestionCard, QuestionDock } from './questions.js'
 import { AnsweredReply, WidgetDock, WIDGET_CSS } from './widget-cell.js'
@@ -1086,6 +1086,15 @@ export function apply(ctx) {
       return null
     }
   }
+  actions.turnForRequest = (sessionId, requestId) => {
+    try {
+      const binding = ctx.sessions.binding(sessionId)
+      if (binding === undefined) return undefined
+      return turnForRequestInChat(ctx.uiConversation.binding(binding).target('chat').getSnapshot(), requestId)
+    } catch {
+      return undefined
+    }
+  }
   actions.seatAccount = on => ui.set(state => (state.accountSeated === on ? state : { ...state, accountSeated: on }))
   // The install runs on the host; the check loop follows it every two seconds.
   actions.installUpdate = async () => {
@@ -1358,6 +1367,31 @@ export function apply(ctx) {
     } catch {
       return () => {}
     }
+  }
+  actions.watchVoiceTurns = (sessionId, listener) => {
+    const list = ctx.sessions.list
+    let retained
+    let connecting = false
+    let offTurns = () => {}
+    const connect = () => {
+      if (connecting || retained !== undefined || list.getSnapshot().byId?.[sessionId] === undefined) return
+      connecting = true
+      try {
+        retained = ctx.sessions.retain(sessionId, { source: 'ds-bot-voice' })
+      } catch (error) {
+        quietly('retain voice reply session')(error)
+        return
+      } finally {
+        connecting = false
+      }
+      offTurns = actions.watchTurns(sessionId, listener)
+      void retained.ready.then(listener, quietly('open voice reply session'))
+    }
+    // A foreground handoff can create a session before it reaches the client list.
+    const offList = list.subscribe(connect)
+    connect()
+    if (retained === undefined) void Promise.resolve(ctx.sessions.refresh?.()).catch(quietly('refresh sessions'))
+    return () => { offList(); offTurns(); retained?.release() }
   }
   // Enter on an empty composer while the Bot works sends the user's queued
   // messages into the running turn (the "+" owns the key; #839).

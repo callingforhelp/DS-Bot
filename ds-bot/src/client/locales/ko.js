@@ -1,6 +1,9 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'Could not load this audio': '이 오디오를 불러올 수 없습니다',
+  'Play audio': '오디오 재생',
+  'Pause audio': '오디오 일시 중지',
   'Auto review': '자동 검토',
   'Session only': '이 세션만',
   'Permission preset': '권한 프리셋',
@@ -1334,6 +1337,8 @@ export const KO = {
   'At least {count} characters.': '최소 {count}자 이상이어야 합니다.',
   'Replace value': '값 교체',
   'Saving…': '저장 중…',
+  'Voice message': '음성 메시지',
+  'Audio unavailable': '오디오를 사용할 수 없습니다',
   'Could not save this file': '이 파일을 저장하지 못했습니다',
   Save: '저장',
   'Allowing…': '허용 중…',
@@ -1508,6 +1513,8 @@ export const KO = {
   "Cloud": "클라우드",
   "Couldn't connect voice session": "음성 세션에 연결하지 못했습니다",
   'Recognizing…': '인식 중…',
+  'Interrupting…': '끼어들기…',
+  Queued: '대기열에 추가',
   'Voice input needs its speech model': '음성 입력을 사용하려면 음성 모델이 필요합니다',
   'Set up voice input': '음성 입력 설정',
   'Preparing voice input…': '음성 입력 준비 중…',

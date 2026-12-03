@@ -11,6 +11,9 @@ import { DSH_DE, HOST_ERRORS_DE, DE } from './locales/de.js'
 export const NAMESPACE = 'ds-bot'
 
 const ZH = {
+  'Could not load this audio': '无法加载此音频',
+  'Play audio': '播放音频',
+  'Pause audio': '暂停音频',
   'Auto review': '自动审批',
   'Session only': '仅本次会话',
   'Permission preset': '权限模式',
@@ -1415,6 +1418,8 @@ const ZH = {
   'At least {count} characters.': '至少 {count} 个字符。',
   'Replace value': '替换值',
   'Saving…': '保存中…',
+  'Voice message': '语音消息',
+  'Audio unavailable': '音频不可用',
   'Could not save this file': '保存这个文件失败',
   Save: '保存',
   'Allowing…': '允许中…',
@@ -1589,6 +1594,8 @@ const ZH = {
   Cloud: '云端',
   "Couldn't connect voice session": '无法连接语音会话',
   'Recognizing…': '识别中…',
+  'Interrupting…': '插话中…',
+  Queued: '已排队',
   'Voice input needs its speech model': '语音输入还没有语音模型',
   'Set up voice input': '设置语音输入',
   'Preparing voice input…': '正在准备语音输入…',

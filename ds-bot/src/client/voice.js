@@ -6,7 +6,7 @@ import { speechApi, useDictation } from './composer.js'
 import { Shimmer } from './cells.js'
 import { useEscape } from './overlay-hooks.js'
 import { t } from './i18n.js'
-import { openCapture, preparationStep, speechCatalog, transcribeWave, turnDetector } from './speech.js'
+import { base64Of, openCapture, preparationStep, speechCatalog, transcribeWave, turnDetector } from './speech.js'
 import { createSpeechPlayer, replyVoice, settleSpeech } from './speech-playback.js'
 import { openLiveVoiceSession } from './voice-live.js'
 import { runtimeOf } from './runtime-pill.js'
@@ -37,7 +37,7 @@ export async function transcribeUtterance({ speech, catalog, capture, isCurrent,
     ctl.current = controller
     const text = await transcribeWave(speech, catalog, wave, controller.signal)
     if (!isCurrent() || controller.signal.aborted) return
-    if (text) submit(text)
+    if (text) submit(text, wave)
     else resume()
   } catch (error) {
     if (!isCurrent() || controller.signal.aborted) return
@@ -45,6 +45,47 @@ export async function transcribeUtterance({ speech, catalog, capture, isCurrent,
   } finally {
     if (ctl.current === controller) ctl.current = null
   }
+}
+
+export async function prepareVoiceMessage({ actions, sessionId, text }) {
+  let finalText = text.trim()
+  let refineFailed = false
+  if (finalText !== '' && typeof actions.voiceRefine === 'function') {
+    try {
+      const refined = await actions.voiceRefine(sessionId, finalText)
+      const refinedText = typeof refined === 'string' ? refined : refined?.text
+      if (typeof refinedText === 'string' && refinedText.trim() !== '') finalText = refinedText.trim()
+    } catch {
+      refineFailed = true
+      void actions.voiceDiag?.(sessionId, 'voice refinement failed; raw transcript used', 'error')
+    }
+  }
+  return { text: finalText, refineFailed }
+}
+
+// Voice-mode utterances use the same first-class shape as composer dictation:
+// the transcript is the message text and the recording rides as a WAV file.
+// If the host cannot stage files, the words still send and the pane says what
+// was lost instead of dropping the whole utterance.
+export async function sendVoiceMessage({ actions, sessionId, text, wave, requestId, voiceInterruption = false, voiceInterruptionText }) {
+  const files = []
+  if (wave?.byteLength > 0 && typeof actions.stageFile === 'function') {
+    try {
+      const staged = await actions.stageFile(`voice-message-${Date.now()}.wav`, base64Of(wave), 'audio/wav')
+      const id = typeof staged === 'string' ? staged : staged?.id
+      if (typeof id !== 'string' || id === '') throw new Error('the host returned no staged file id')
+      files.push(id)
+    } catch (error) {
+      void actions.voiceDiag?.(sessionId, `voice attachment unavailable; transcript sent without audio: ${error?.message ?? error}`, 'error')
+      actions.notice?.(t('Audio unavailable'))
+    }
+  }
+  return actions.send(sessionId, text, {
+    files,
+    ...(typeof requestId === 'string' && requestId.trim() !== '' ? { requestId: requestId.trim() } : {}),
+    ...(voiceInterruption === true ? { voiceInterruption: true } : {}),
+    ...(voiceInterruption === true && typeof voiceInterruptionText === 'string' && voiceInterruptionText.trim() !== '' ? { voiceInterruptionText } : {}),
+  })
 }
 
 // Reads the reply until it lands, then consumes it once. The chat target can
@@ -66,6 +107,35 @@ export function watchReply(read, watch, consume) {
   attempt()
   return () => { consumed = true; off() }
 }
+
+// Waits first for the utterance's durable prompt identity to enter a turn,
+// then for that exact turn's closing reply. Steering and queueing both use the
+// same rpc identity, so a queued utterance cannot accidentally consume the
+// reply to the turn it was waiting behind.
+export function watchVoiceReply(readTurn, readReply, watch, consume) {
+  let off = () => {}
+  let consumed = false
+  let turn
+  const attempt = () => {
+    if (consumed) return
+    if (turn === undefined) {
+      const found = readTurn()
+      if (found === undefined) return
+      turn = found
+    }
+    const text = readReply(turn)
+    if (text === undefined) return
+    consumed = true
+    off()
+    consume(text)
+  }
+  off = watch(attempt)
+  if (consumed) off()
+  else attempt()
+  return () => { consumed = true; off() }
+}
+
+const voiceRequestId = () => globalThis.crypto?.randomUUID?.() ?? `voice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 
 function useMicLevel(enabled, targetRef) {
   useEffect(() => {
@@ -117,17 +187,11 @@ function useMicLevel(enabled, targetRef) {
   }, [enabled])
 }
 
-export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay = false, onOwnConversation = true, paneRight, roster, actions, useSessions, useSessionStatus }) {
+export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOverlay = false, onOwnConversation = true, paneRight, roster, actions }) {
   const bot = roster.byId[sessionId]
   const room = roster.roomsById[sessionId]
   const name = bot?.name ?? room?.name ?? t('Bot')
   const runtime = runtimeOf(roster, sessionId)
-  const running = useSessionStatus(map => map.get(sessionId)?.running === true)
-  const lastReply = useSessions((list) => {
-    const outline = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline
-    const entry = Array.isArray(outline) ? outline[outline.length - 1] : undefined
-    return entry ? `${outline.length}|${entry.turn}` : '0|'
-  })
   // The Voice Input plugin's Remote, read once: the engine does not change mid-chat.
   const [speech] = useState(() => actions.speech())
   const hasVoiceStatus = typeof actions.voiceStatus === 'function'
@@ -138,6 +202,7 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
   const [heard, setHeard] = useState('')
   const [said, setSaid] = useState('')
   const [note, setNote] = useState('')
+  const [queuedDelivery, setQueuedDelivery] = useState(false)
   const [cycle, setCycle] = useState(0)
   const [liveAttempt, setLiveAttempt] = useState(0)
   const [expanded, setExpanded] = useState(false)
@@ -148,8 +213,7 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
   const toggleFocusRef = useRef(null)
   const restoreToggleFocus = useRef(false)
   const waiting = useRef(null)
-  const reply = useRef(lastReply)
-  reply.current = lastReply
+  const [replyWait, setReplyWait] = useState(null)
   const liveRef = useRef(null)
   const pendingDelegation = useRef(null)
   const prevLocation = useRef(runtime.location)
@@ -342,24 +406,35 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
       wrap.removeAttribute('data-dragging')
     }
   }, [expanded, panelShown, panelOverlay, paneRight])
-  const submit = (text) => {
+  const submit = (text, wave, controlText) => {
     const raw = text.trim()
+    const interruptionText = typeof controlText === 'string' && controlText.trim() !== '' ? controlText.trim() : raw
     setHeard(raw)
+    setQueuedDelivery(false)
     setPhase('thinking')
-    waiting.current = reply.current.split('|')[0]
+    const requestId = voiceRequestId()
+    const pending = { requestId }
+    waiting.current = pending
+    setReplyWait(null)
     void (async () => {
-      let finalText = raw
-      if (raw !== '' && typeof actions.voiceRefine === 'function') {
-        try {
-          const refined = await actions.voiceRefine(sessionId, raw)
-          if (typeof refined?.text === 'string' && refined.text.trim() !== '') finalText = refined.text.trim()
-          if (finalText !== raw) setHeard(finalText)
-        } catch {
-          void actions.voiceDiag?.(sessionId, 'voice refinement failed; raw transcript used', 'error')
-        }
-      }
-      await actions.send(sessionId, finalText)
-    })().catch(() => setPhase('listening'))
+      const prepared = await prepareVoiceMessage({ actions, sessionId, text: raw })
+      if (waiting.current === pending && prepared.text !== raw) setHeard(prepared.text)
+      const sent = await sendVoiceMessage({ actions, sessionId, text: prepared.text, wave, requestId, voiceInterruption: true, voiceInterruptionText: interruptionText })
+      if (waiting.current !== pending) return
+      // The host decides queue vs steer with the authoritative agent state. A
+      // queued utterance can wait indefinitely, so that state must outlive the
+      // transient note timeout instead of decaying back to a misleading "Thinking".
+      if (sent?.delivery === 'steered') setNote(t('Interrupting…'))
+      else if (sent?.delivery === 'queued') setQueuedDelivery(true)
+      waiting.current = { requestId, sessionId: sent?.sessionId ?? sessionId }
+      setReplyWait(waiting.current)
+    })().catch(() => {
+      if (waiting.current !== pending) return
+      waiting.current = null
+      setReplyWait(null)
+      setQueuedDelivery(false)
+      setPhase('listening')
+    })
   }
   const dictation = useDictation((text, final) => {
     setHeard(text)
@@ -420,10 +495,10 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
         void actions.voiceTranscriptAppend?.(sessionId, role, text)
       },
       onLevel: (value) => { if (!disposed) orbRef.current?.style.setProperty('--bt-level', String(value)) },
-      onDelegation: ({ delegationId, query }) => {
+      onDelegation: ({ delegationId, query, rawText }) => {
         if (disposed || !query) return
         pendingDelegation.current = delegationId ?? null
-        submit(query)
+        submit(query, undefined, rawText)
       },
       onDiag: text => void actions.voiceDiag?.(sessionId, text, 'info'),
       onError: (msg) => {
@@ -575,12 +650,13 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
     }
   }, [engine, speech, catalog, listen, cycle])
   useEffect(() => {
-    if ((engine !== 'live' && phase !== 'thinking') || running || waiting.current === null) return undefined
-    const count = lastReply.slice(0, lastReply.indexOf('|'))
-    const turn = Number(lastReply.slice(lastReply.indexOf('|') + 1))
-    if (count === waiting.current) return undefined
-    const speak = (text) => {
+    if ((engine !== 'live' && phase !== 'thinking') || replyWait?.requestId === undefined) return undefined
+    const clearWaiting = () => {
       waiting.current = null
+      setReplyWait(null)
+    }
+    const speak = (text) => {
+      clearWaiting()
       if (engine === 'live' && liveRef.current) {
         const delegationId = pendingDelegation.current
         pendingDelegation.current = null
@@ -622,26 +698,30 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
       window.speechSynthesis.cancel()
       window.speechSynthesis.speak(utterance)
     }
-    // The outline commits at turn/end but only holds a bounded preview; the
-    // closing Assistant text can trail it, so the answer is read through the
-    // chat view's own changes until it lands (or the Session goes away).
-    return watchReply(
-      () => actions.closingReply(sessionId, turn),
-      listener => actions.watchTurns(sessionId, listener),
+    // The exact prompt rpc first identifies the turn (the same turn for a
+    // steer, or the later claimed turn for a queue). The full closing text can
+    // still trail the turn boundary, so the chat view's own changes drive both reads.
+    const replySession = replyWait.sessionId
+    return watchVoiceReply(
+      () => actions.turnForRequest?.(replySession, replyWait.requestId),
+      turn => actions.closingReply(replySession, turn),
+      listener => (actions.watchVoiceTurns ?? actions.watchTurns)(replySession, listener),
       (text) => {
+        if (waiting.current !== replyWait) return
+        setQueuedDelivery(false)
         if (text === null) {
-          waiting.current = null
+          clearWaiting()
           pendingDelegation.current = null
           setPhase('listening')
           return
         }
         speak(text)
       })
-  }, [phase, running, lastReply, engine])
+  }, [phase, replyWait, engine])
   // Unmount (close, or the pane's key moving to another Session) invalidates
   // every pending completion before it settles: the late transcript drops and
   // the say's then is stale before its state writes would land.
-  useEffect(() => () => { turn.current += 1; transcribeCtl.current?.abort(); stopSpeech() }, [])
+  useEffect(() => () => { waiting.current = null; turn.current += 1; transcribeCtl.current?.abort(); stopSpeech() }, [])
   useMicLevel(engine === 'legacy' && !speech && phase === 'listening' && dictation.listening, orbRef)
   const markState = phase === 'thinking' || phase === 'transcribing' || phase === 'connecting' ? 'thinking' : phase === 'speaking' ? 'sending' : 'idle'
   const blocked = phase === 'unsupported' || phase === 'setup' || phase === 'starting' || phase === 'preparing' || phase === 'connecting'
@@ -703,7 +783,7 @@ export function VoiceMode({ sessionId, paneLeft = 0, panelShown = false, panelOv
     })
   }
   const caption = phase === 'speaking' ? said : heard
-  const shownNote = note || dictation.note
+  const shownNote = note || (queuedDelivery ? t('Queued') : '') || dictation.note
   const modelBadge = liveMeta?.model === 'gpt-live-1' ? 'GPT-Live 1' : 'GPT-Live 1.1'
   const locationBadge = runtime.location === 'cloud' ? t('Cloud') : t('Local')
   const metaLabel = engine === 'live'

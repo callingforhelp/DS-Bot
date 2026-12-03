@@ -1,6 +1,9 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  'Could not load this audio': 'Impossible de charger cet audio',
+  'Play audio': 'Lire l’audio',
+  'Pause audio': 'Mettre l’audio en pause',
   'Auto review': 'Validation automatique',
   'Session only': 'Cette session uniquement',
   'Permission preset': 'Préréglage de permissions',
@@ -1315,6 +1318,8 @@ export const FR = {
   "At least {count} characters.": "Au moins {count} caractères.",
   "Replace value": "Remplacer la valeur",
   "Saving…": "Enregistrement…",
+  'Voice message': 'Message vocal',
+  'Audio unavailable': 'Audio indisponible',
   "Could not save this file": "Impossible d’enregistrer ce fichier",
   "Save": "Enregistrer",
   "Allowing…": "Autorisation…",
@@ -1483,6 +1488,8 @@ export const FR = {
   "Cloud": "Cloud",
   "Couldn't connect voice session": "Impossible de connecter la session vocale",
   "Recognizing…": "Reconnaissance…",
+  "Interrupting…": "Interruption…",
+  Queued: "En file d'attente",
   "Voice input needs its speech model": "La saisie vocale nécessite son modèle vocal",
   "Set up voice input": "Configurer la saisie vocale",
   "Preparing voice input…": "Préparation de la saisie vocale…",
