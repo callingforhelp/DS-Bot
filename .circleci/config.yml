@@ -1,0 +1,130 @@
+version: 2.1
+
+commands:
+  candidate:
+    parameters:
+      revision:
+        type: enum
+        enum: [voice, combined]
+    steps:
+      - checkout:
+          method: full
+      - run:
+          name: Select and verify the << parameters.revision >> candidate
+          command: |
+            base=ee94a55ad190dcb672e25c70bddccc88a9ba3a6f
+            voice=b16e8954ecd7fe68b1bd78b826dde7dfb8b4ea32
+            ultrafast=4f882246aeeca880b271b68c2317ae8f49aed87d
+
+            git fetch --no-tags origin refs/pull/35/head
+            test "$(git rev-parse FETCH_HEAD)" = "$voice"
+            git merge-base --is-ancestor "$base" "$voice"
+            git checkout --detach "$voice"
+            expected_tree=54d33acbfb830d6f91792c3f7de0b3d706c381c5
+
+            if [ "<< parameters.revision >>" = combined ]; then
+              git fetch --no-tags origin refs/pull/36/head
+              test "$(git rev-parse FETCH_HEAD)" = "$ultrafast"
+              git merge-base --is-ancestor "$base" "$ultrafast"
+              git -c user.name=CircleCI -c user.email=ci@circleci.invalid \
+                merge --no-ff --no-commit "$ultrafast"
+              expected_tree=21f723688dd6ccc03997151256033e6dd1bb644f
+            fi
+
+            tree="$(git write-tree)"
+            test "$tree" = "$expected_tree"
+            git diff --exit-code
+            printf 'Candidate %s tree %s\n' "<< parameters.revision >>" "$tree"
+            node --version
+
+jobs:
+  check:
+    parameters:
+      revision:
+        type: enum
+        enum: [voice, combined]
+      suite:
+        type: enum
+        enum: [plugin, browser, desktop, mobile, scan]
+    docker:
+      - image: cimg/node:24.22.0
+    resource_class: medium
+    steps:
+      - candidate:
+          revision: << parameters.revision >>
+      - run:
+          name: Run << parameters.suite >> checks
+          no_output_timeout: 20m
+          command: |
+            mkdir -p /tmp/ds-bot-ci
+            case "<< parameters.suite >>" in
+              plugin)
+                npm ci --no-fund --no-audit --prefix link
+                cd ds-bot
+                npm ci --no-fund --no-audit
+                npm run harness
+                npm test 2>&1 | tee /tmp/ds-bot-ci/plugin.log
+                npm run lint
+                node scripts/build-client.mjs --check
+                ;;
+              browser)
+                npm ci --no-fund --no-audit --prefix link
+                cd ds-bot
+                npm ci --no-fund --no-audit
+                npm run harness
+                npx playwright-core install --with-deps --only-shell chromium
+                npm run test:browser
+                ;;
+              desktop)
+                cd app
+                ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-fund --no-audit
+                npm run build
+                npm test
+                ;;
+              mobile)
+                npm ci --no-fund --no-audit --prefix link
+                cd mobile
+                npm ci --no-fund --no-audit
+                npm run typecheck
+                npm test
+                ;;
+              scan)
+                tree_dir="$(mktemp -d)"
+                git archive "$(git write-tree)" | tar -x -C "$tree_dir"
+                node scripts/scan.mjs "$tree_dir"
+                ;;
+            esac
+      - store_artifacts:
+          path: /tmp/ds-bot-ci
+  result:
+    docker:
+      - image: cimg/node:24.22.0
+    resource_class: medium
+    steps:
+      - run: echo "All required CircleCI candidate checks passed."
+
+workflows:
+  voice-verification:
+    jobs:
+      - check:
+          name: voice-<< matrix.suite >>
+          revision: voice
+          matrix:
+            alias: voice-suites
+            parameters:
+              suite: [plugin, browser, desktop, mobile, scan]
+      - result:
+          name: Voice Test result
+          requires: [voice-suites]
+  combined-verification:
+    jobs:
+      - check:
+          name: combined-<< matrix.suite >>
+          revision: combined
+          matrix:
+            alias: combined-suites
+            parameters:
+              suite: [plugin, browser, desktop, mobile, scan]
+      - result:
+          name: Combined Test result
+          requires: [combined-suites]
