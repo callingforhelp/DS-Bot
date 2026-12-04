@@ -295,6 +295,8 @@ export const FR = {
   "Bot": "Bot",
   "a Bot": "un Bot",
   "Stopped result from {name}": "Résultat arrêté de {name}",
+  "Request to {name} did not start": "La demande adressée à {name} n’a pas démarré",
+  "This queued request was saved by an older version and could not be verified.": "Cette demande en attente a été enregistrée par une version antérieure et n’a pas pu être vérifiée.",
   "It came back after this task reached its hop limit, so no turn started.": "Il est revenu une fois la limite de sauts atteinte, donc aucun tour n’a démarré.",
   "It came back after this task used up its turns, so no turn started.": "Il est revenu une fois les tours de cette tâche épuisés, donc aucun tour n’a démarré.",
   "The response policy did not allow a new turn.": "La règle de réponse n’a pas autorisé de nouveau tour.",

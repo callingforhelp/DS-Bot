@@ -425,6 +425,8 @@ var JA = {
   "Bot": "Bot",
   "a Bot": "Bot",
   "Stopped result from {name}": "{name} からの停止した結果",
+  "Request to {name} did not start": "{name} への依頼は開始されませんでした",
+  "This queued request was saved by an older version and could not be verified.": "この待機中の依頼は古いバージョンで保存されたため、確認できませんでした。",
   "It came back after this task reached its hop limit, so no turn started.": "このタスクがホップ上限に達した後に戻ってきたため、ターンは開始されませんでした。",
   "It came back after this task used up its turns, so no turn started.": "このタスクがターン枠を使い切った後に戻ってきたため、ターンは開始されませんでした。",
   "The response policy did not allow a new turn.": "応答ポリシーにより、新しいターンは開始されませんでした。",
@@ -4170,6 +4172,8 @@ var KO = {
   Bot: "Bot",
   "a Bot": "Bot",
   "Stopped result from {name}": "{name}의 중지된 결과",
+  "Request to {name} did not start": "{name}에게 보낸 요청이 시작되지 않았습니다",
+  "This queued request was saved by an older version and could not be verified.": "이 대기 중인 요청은 이전 버전에서 저장되어 확인할 수 없습니다.",
   "It came back after this task reached its hop limit, so no turn started.": "이 작업이 홉 한도에 도달한 뒤 돌아왔기에 턴이 시작되지 않았습니다.",
   "It came back after this task used up its turns, so no turn started.": "이 작업이 턴 한도를 모두 쓴 뒤 돌아왔기에 턴이 시작되지 않았습니다.",
   "The response policy did not allow a new turn.": "응답 정책이 새 턴을 허용하지 않았습니다.",
@@ -7959,6 +7963,8 @@ var ES = {
   Bot: "Bot",
   "a Bot": "un Bot",
   "Stopped result from {name}": "Resultado detenido de {name}",
+  "Request to {name} did not start": "No se inició la solicitud a {name}",
+  "This queued request was saved by an older version and could not be verified.": "Esta solicitud en cola se guardó con una versión anterior y no se pudo verificar.",
   "It came back after this task reached its hop limit, so no turn started.": "Volvió cuando esta tarea ya alcanzó su límite de saltos, así que no se inició ningún turno.",
   "It came back after this task used up its turns, so no turn started.": "Volvió cuando esta tarea ya agotó sus turnos, así que no se inició ningún turno.",
   "The response policy did not allow a new turn.": "La política de respuesta no permitió iniciar otro turno.",
@@ -11747,6 +11753,8 @@ var FR = {
   "Bot": "Bot",
   "a Bot": "un Bot",
   "Stopped result from {name}": "Résultat arrêté de {name}",
+  "Request to {name} did not start": "La demande adressée à {name} n’a pas démarré",
+  "This queued request was saved by an older version and could not be verified.": "Cette demande en attente a été enregistrée par une version antérieure et n’a pas pu être vérifiée.",
   "It came back after this task reached its hop limit, so no turn started.": "Il est revenu une fois la limite de sauts atteinte, donc aucun tour n’a démarré.",
   "It came back after this task used up its turns, so no turn started.": "Il est revenu une fois les tours de cette tâche épuisés, donc aucun tour n’a démarré.",
   "The response policy did not allow a new turn.": "La règle de réponse n’a pas autorisé de nouveau tour.",
@@ -15492,6 +15500,8 @@ var DE = {
   Bot: "Bot",
   "a Bot": "ein Bot",
   "Stopped result from {name}": "Gestopptes Ergebnis von {name}",
+  "Request to {name} did not start": "Die Anfrage an {name} wurde nicht gestartet",
+  "This queued request was saved by an older version and could not be verified.": "Diese Anfrage wurde von einer älteren Version gespeichert und konnte nicht überprüft werden.",
   "It came back after this task reached its hop limit, so no turn started.": "Es kam zurück, nachdem diese Aufgabe ihr Sprunglimit erreicht hatte; es wurde kein Zug gestartet.",
   "It came back after this task used up its turns, so no turn started.": "Es kam zurück, nachdem diese Aufgabe ihre Züge aufgebraucht hatte; es wurde kein Zug gestartet.",
   "The response policy did not allow a new turn.": "Die Antwortregeln erlaubten keinen neuen Zug.",
@@ -19149,6 +19159,8 @@ var ZH = {
   Bot: "Bot",
   "a Bot": "一个 Bot",
   "Stopped result from {name}": "来自 {name} 的已停止结果",
+  "Request to {name} did not start": "发给 {name} 的请求未启动",
+  "This queued request was saved by an older version and could not be verified.": "这个排队中的请求由旧版本保存，无法验证。",
   "It came back after this task reached its hop limit, so no turn started.": "它返回时这件活已到达跳数上限，因此没有开始新回合。",
   "It came back after this task used up its turns, so no turn started.": "它返回时这件活已用完回合额度，因此没有开始新回合。",
   "The response policy did not allow a new turn.": "回复规则不允许开始新回合。",
@@ -78567,7 +78579,8 @@ function watchBotCompletions({ roster, sessions, statuses, unread, ui }) {
 // src/client/stopped-result-dock.js
 var import_react103 = require("react");
 var EMPTY4 = [];
-function reasonFor2(reason) {
+function reasonFor2(reason, request) {
+  if (request && reason === "unrecorded-admission") return t("This queued request was saved by an older version and could not be verified.");
   switch (reason) {
     case "chain-hop-limit":
       return t("It came back after this task reached its hop limit, so no turn started.");
@@ -78603,9 +78616,9 @@ function StoppedResultCard({ item }) {
           "p",
           { className: "bt-q-title", id: titleId },
           ref ? (0, import_react103.createElement)("span", { className: "bt-tag", style: { marginRight: "6px" } }, ref) : null,
-          t("Stopped result from {name}", { name: fromName })
+          item.request ? t("Request to {name} did not start", { name: fromName }) : t("Stopped result from {name}", { name: fromName })
         ),
-        (0, import_react103.createElement)("div", { className: "bt-q-detail" }, reasonFor2(item.reason)),
+        (0, import_react103.createElement)("div", { className: "bt-q-detail" }, reasonFor2(item.reason, item.request)),
         item.text ? (0, import_react103.createElement)("div", { className: "bt-work-pause-goal", style: { whiteSpace: "pre-wrap" } }, item.text) : null
       )
     )

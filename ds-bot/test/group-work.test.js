@@ -216,6 +216,184 @@ test('delegate_work from a group to one of its members calls it there, as "@Name
   assert.deepEqual([host.agentOf('b').calls, host.agentOf('gc').calls], [[], []])
 })
 
+test('user group settings write, read back, and clear the response policy', async (t) => {
+  const host = await start(t)
+  const saved = await host.call('update-room', { id: 'r1', botResponse: { mode: 'off' } })
+  assert.equal(saved.value.room.botResponse?.mode, 'off')
+  assert.equal((await host.call('state')).value.rooms.find(room => room.id === 'r1').botResponse?.mode, 'off')
+  assert.equal(JSON.parse(readFileSync(join(host.home, 'state.json'))).rooms.r1.botResponse.mode, 'off')
+  await host.call('update-room', { id: 'r1', notice: 'unchanged policy' })
+  assert.equal(rt.roomOf('r1').botResponse.mode, 'off')
+  assert.equal((await host.call('update-room', { id: 'r1', botResponse: null })).value.room.botResponse, undefined)
+})
+
+for (const mode of ['recipient-off in a new round', 'recipient-off in an active round', 'legacy review after restart']) {
+  test(`queued refusal settles its exact request: ${mode}`, async (t) => {
+    let host = await start(t)
+    const initial = host.round('first', host.say('@Chief assign Writer'))
+    await settle(() => host.agentOf('ga').calls.length === 1)
+    host.begin('ga')
+    await host.tool('delegate_work', { to: 'Writer', goal: 'Coordinate a fixture check' }, 'ga')
+    host.finish('ga', '[PASS]')
+    await settle(() => host.agentOf('gb').calls.length === 1)
+    const caller = host.begin('gb')
+    rt.roomWaiters.get(caller.source.exchangeId)?.resolve({ working: true })
+    await initial.wait()
+    const finding = { pr: 'fixture/review#1', commit: '8'.repeat(40), id: 'F' }
+    const request = { to: 'Tester', goal: 'Independently check the fixture', request_id: 'queued-check', action: 'review_fix',
+      finding_pr: finding.pr, finding_commit: finding.commit, finding_id: finding.id }
+    await host.tool('delegate_work', request, 'gb')
+    const queued = host.takePost()
+    const route = queued.source.admitted.c
+    const unrelated = await rt.botResponse.reserve({ sender: 'b', recipient: rt.botOf('c'), room: rt.roomOf('r1'), event: 'unrelated' })
+    host.finish('gb', '[PASS]')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(rt.state.roomBatches?.[queued.source.parentBatchKey])
+    if (mode.startsWith('legacy')) {
+      rt.state.botRouting.events[route.key] = true // Only unit tests model the older on-disk format this way.
+      await rt.save({ required: true })
+      host = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+    } else {
+      await rt.updateBot('c', { botResponse: { mode: 'off' } })
+    }
+    let active
+    const chiefBefore = host.agentOf('ga').calls.length
+    if (mode.includes('active round')) {
+      active = host.round('unrelated', host.say('@Chief hold this unrelated round'))
+      await settle(() => host.agentOf('ga').calls.length > chiefBefore)
+      host.begin('ga')
+    }
+    const dispatch = host.round('dispatch', queued)
+    if (active === undefined) await dispatch.wait()
+    else await settle(() => rt.state.botRouting.events[route.key] === 'taken' && !rt.state.roomBatches?.[queued.source.parentBatchKey], 2000)
+    assert.deepEqual(Object.values(rt.state.roomBatches ?? {}), [])
+    assert.equal(rt.state.botRouting.events[route.key], 'taken')
+    assert.equal(rt.state.botRouting.events[unrelated.routing.key], true)
+    assert.equal(rt.botResponse.attemptsOf(finding), 1)
+    assert.deepEqual(host.agentOf('gc').calls, [])
+    assert.equal(host.agentOf('ga').calls.length, chiefBefore + (active === undefined ? 0 : 1))
+    assert.equal(host.agentOf('gb').calls.length, mode.startsWith('legacy') ? 0 : 1)
+    if (active !== undefined) {
+      host.finish('ga', '[PASS]')
+      await active.wait()
+      await dispatch.wait()
+    }
+    const room = rt.roomOf('r1')
+    const line = room.log.find(line => line.text?.includes(request.goal))
+    const reason = mode.startsWith('legacy') ? 'unrecorded-admission' : 'recipient-off'
+    const assertReceipt = async () => {
+      const receipts = (await host.call('stopped-results', { sessionId: 'r1' })).value
+      assert.deepEqual(receipts.map(({ reason, text, workRef, request }) => [reason, text, workRef, request]), [[reason, '', `G${line.seq}`, true]])
+      for (const sessionId of ['a', 'b', 'c']) assert.deepEqual((await host.call('stopped-results', { sessionId })).value, [])
+    }
+    await assertReceipt()
+    await rt.save({ required: true })
+    host = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+    await host.round('replay', queued).wait()
+    await assertReceipt()
+    assert.equal(rt.roomOf('r1').log.filter(line => line.text?.includes(request.goal)).length, 1)
+    for (const sessionId of ['ga', 'gb', 'gc']) assert.deepEqual(host.agentOf(sessionId).calls, [])
+  })
+}
+
+test('cold group recovery cancels only a pending legacy review and resumes a failed flush without a second receipt', async (t) => {
+  let host = await start(t)
+  const room = rt.roomOf('r1')
+  const finding = { pr: 'fixture/review#1', commit: '8'.repeat(40), id: 'F' }
+  const options = { sender: 'b', recipient: rt.botOf('c'), room, roomMember: true, category: 'coding' }
+  const legacy = (await rt.botResponse.reserve({ ...options, finding, text: 'old review', event: 'old' })).routing
+  const current = (await rt.botResponse.reserve({ ...options, finding, text: 'current review', event: 'current', relayText: '@Tester current review' })).routing
+  const unrelated = (await rt.botResponse.reserve({ ...options, event: 'unrelated' })).routing
+  const msg = (id, routing, body) => ({
+    id, role: 'user', content: [{ type: 'text', text: `[Group post from Writer]\n@Tester ${body}` }],
+    source: { kind: 'bot', form: 'relay', role: 'post', exchangeId: id, roomId: 'r1', senderName: 'Writer', senderSessionId: 'b',
+      progress: true, explicitDelegate: true, reviewFix: true, finding, category: 'coding',
+      route: { kind: 'request', to: ['c'], expectsResult: true }, admitted: { c: routing } },
+  })
+  const pending = msg('pending', legacy, 'old review')
+  const ordinary = msg('ordinary', unrelated, 'not a review request')
+  delete ordinary.source.reviewFix
+  const protectedRows = [msg('current', current, 'current review'), ordinary,
+    msg('misaddressed', { ...unrelated, roomId: 'elsewhere' }, 'not from this room'),
+    { ...host.say('leave user messages alone'), id: 'user', role: 'user' }]
+  const currentReservation = structuredClone(rt.state.botRouting.events[current.key])
+  const fill = rows => {
+    const agent = host.agentOf('r1')
+    agent.status = 'idle'
+    agent.inbox.nextTurn.push(...rows)
+    return agent
+  }
+  const groupAgent = fill([pending, ...protectedRows])
+  host.ctx.sessions.flush = async () => { throw Error('fixture flush failed') }
+  await rt.recoverLegacyGroupRelays()
+  assert.deepEqual(groupAgent.inbox.nextTurn, protectedRows)
+  assert.equal((await host.call('stopped-results', { sessionId: 'r1' })).value.length, 1)
+  assert.equal(await rt.botResponse.claim(legacy), false)
+  assert.deepEqual(rt.botResponse.permitted(legacy, rt.botOf('c')), { allow: false, reason: 'unrecorded-admission' })
+  await rt.save({ required: true })
+
+  host = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+  const retryAgent = fill([pending, ...protectedRows])
+  await rt.recoverLegacyGroupRelays()
+  assert.deepEqual(retryAgent.inbox.nextTurn, protectedRows)
+  assert.equal(rt.state.botRouting.events[legacy.key], 'taken')
+  assert.deepEqual(rt.state.botRouting.events[current.key], currentReservation)
+  assert.equal(rt.state.botRouting.events[unrelated.key], true)
+  assert.equal(rt.botResponse.attemptsOf(finding), 2)
+  assert.deepEqual(rt.roomOf('r1').log.map(line => line.relayRequestId), ['pending'])
+  const groupReceipts = (await host.call('stopped-results', { sessionId: 'r1' })).value
+  assert.deepEqual(groupReceipts.map(({ reason, request, roomId }) => [reason, request, roomId]), [['unrecorded-admission', true, 'r1']])
+  assert.deepEqual((await host.call('stopped-results', { sessionId: 'b' })).value, [])
+  for (const sessionId of ['r1', 'ga', 'gb', 'gc']) assert.deepEqual(host.agentOf(sessionId).calls, [])
+})
+
+test('an in-round refused relay does not drop an accepted sibling of the same assignment', async (t) => {
+  const host = await start(t, { members: ['a', 'b', 'c', 'd'], sessions: { a: 'ga', b: 'gb', c: 'gc', d: 'gd' } }, undefined, {}, { d: {} })
+  const initial = host.round('first', host.say('@Chief assign Writer'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  await host.tool('delegate_work', { to: 'Writer', goal: 'Coordinate fixture checks' }, 'ga')
+  host.finish('ga', '[PASS]')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  const caller = host.begin('gb')
+  rt.roomWaiters.get(caller.source.exchangeId)?.resolve({ working: true })
+  await initial.wait()
+
+  await host.tool('delegate_work', { to: 'Tester', goal: 'Check the length' }, 'gb')
+  const refused = host.takePost()
+  await host.tool('delegate_work', { to: 'Reviewer', goal: 'Check the width' }, 'gb')
+  const admitted = host.takePost()
+  const parent = refused.source.parentBatchKey
+  assert.ok(parent)
+  assert.equal(admitted.source.parentBatchKey, parent)
+  await rt.updateBot('c', { botResponse: { mode: 'off' } })
+  host.finish('gb', '[PASS]')
+  await new Promise(resolve => setImmediate(resolve))
+
+  const active = host.round('unrelated', host.say('@Chief hold this unrelated round'))
+  await settle(() => host.agentOf('ga').calls.length === 2)
+  host.begin('ga')
+  host.emit('r1', 'user/message', refused)
+  const joined = host.round('folded', admitted)
+  await settle(() => host.agentOf('gd').calls.length === 1)
+  assert.deepEqual(rt.state.roomBatches[parent].pending, ['b'])
+  assert.deepEqual(host.agentOf('gc').calls, [])
+  assert.equal((await host.call('stopped-results', { sessionId: 'r1' })).value.length, 1)
+  host.begin('gd')
+  host.finish('gd', 'Width verified.')
+  host.finish('ga', '[PASS]')
+  await settle(() => host.agentOf('gb').calls.length === 2)
+  assert.match(text(host.begin('gb')), /Width verified/)
+  host.finish('gb', 'Reported the width to Chief.')
+  await settle(() => host.agentOf('ga').calls.length === 3)
+  assert.match(text(host.begin('ga')), /Reported the width to Chief/)
+  host.finish('ga', '[PASS]')
+  await active.wait()
+  await joined.wait()
+  assert.deepEqual(Object.values(rt.state.roomBatches ?? {}), [])
+  assert.deepEqual(host.agentOf('gc').calls, [])
+})
+
 test('replaying a queued group result after the batch closed cannot wake its caller again', async (t) => {
   const host = await start(t)
   const room = rt.roomOf('r1')

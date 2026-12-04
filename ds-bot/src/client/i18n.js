@@ -173,6 +173,8 @@ const ZH = {
   Bot: 'Bot',
   'a Bot': '一个 Bot',
   'Stopped result from {name}': '来自 {name} 的已停止结果',
+  'Request to {name} did not start': '发给 {name} 的请求未启动',
+  'This queued request was saved by an older version and could not be verified.': '这个排队中的请求由旧版本保存，无法验证。',
   'It came back after this task reached its hop limit, so no turn started.': '它返回时这件活已到达跳数上限，因此没有开始新回合。',
   'It came back after this task used up its turns, so no turn started.': '它返回时这件活已用完回合额度，因此没有开始新回合。',
   'The response policy did not allow a new turn.': '回复规则不允许开始新回合。',

@@ -295,6 +295,8 @@ export const JA = {
   "Bot": "Bot",
   "a Bot": "Bot",
   "Stopped result from {name}": "{name} からの停止した結果",
+  "Request to {name} did not start": "{name} への依頼は開始されませんでした",
+  "This queued request was saved by an older version and could not be verified.": "この待機中の依頼は古いバージョンで保存されたため、確認できませんでした。",
   "It came back after this task reached its hop limit, so no turn started.": "このタスクがホップ上限に達した後に戻ってきたため、ターンは開始されませんでした。",
   "It came back after this task used up its turns, so no turn started.": "このタスクがターン枠を使い切った後に戻ってきたため、ターンは開始されませんでした。",
   "The response policy did not allow a new turn.": "応答ポリシーにより、新しいターンは開始されませんでした。",

@@ -572,11 +572,11 @@ export function install(rt) {
 
   // This receipt is chat data, not inbox context. Make it durable before removing
   // the parent wait or the queued delivery that would recover it after a restart.
-  async function publishStoppedResult({ fromId, toId, sessionId, exchangeId, fromName, text, workRef, reason, work, replyTo, files, length, failureRequestId, roomId = sessionRoomId(state, toId, sessionId) }) {
+  async function publishStoppedResult({ fromId, toId, sessionId, exchangeId, fromName, text, workRef, reason, work, replyTo, files, length, failureRequestId, request, roomId = sessionRoomId(state, toId, sessionId) }) {
     const book = stoppedBook(toId)
     if (stoppedResult(toId, exchangeId) === undefined) {
       rt.ledger.append(book, { id: exchangeId, sessionId, fromName, text, reason, time: Date.now(),
-        ...(workRef ? { workRef } : {}), ...(roomId ? { roomId } : {}),
+        ...(workRef ? { workRef } : {}), ...(roomId ? { roomId } : {}), ...(request ? { request: true } : {}),
         ...(length !== undefined ? { files, length } : {}) })
     }
     await rt.ledger.written(book)

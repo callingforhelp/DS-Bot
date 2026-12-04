@@ -1786,6 +1786,8 @@ export function install(rt) {
       await rt.recoverProfileNotices().catch(error => rt.warn('ds-bot: recovering profile notices failed: %s', error))
     }
     recoveredSnapshotPending = false
+    const legacyRelays = rt.recoverLegacyGroupRelays?.()
+    if (legacyRelays !== undefined) await legacyRelays
     if ((coord?.listTerminalMarkers?.().length ?? 0) > 0) {
       await reconcileTerminalMarkers().catch(error => rt.warn('ds-bot: reconciling terminal markers failed: %s', error))
     }
@@ -1939,6 +1941,15 @@ export function install(rt) {
       || (interrupted.terminalMarkers?.length ?? 0) > 0
     // With nothing to pick up, orphaned tasks and group batches a restart left are settled at once.
     let fastStartup = Promise.resolve()
+    const continueFastStartup = () => {
+      firstTurn = undefined
+      taken = undefined
+      const hasWork = (coord?.listTerminalMarkers?.().length ?? 0) > 0
+        || (coord?.listPendingObligations?.().length ?? 0) > 0
+      return hasWork
+        ? reconcileTerminalMarkers().then(() => recoverObligations()).then(() => rt.reconcileTasksAfterRestart?.(new Set()))
+        : rt.reconcileTasksAfterRestart?.(new Set())
+    }
     const timer = pending
       ? setTimeout(() => void resumeAll().catch(error => rt.warn('ds-bot: picking up interrupted work failed: %s', error)), RESUME_DELAY_MS)
       : setTimeout(() => {
@@ -1950,14 +1961,10 @@ export function install(rt) {
                 recoveredSnapshotPending = false
                 return resumeAll()
               }
+              const legacyRelays = rt.recoverLegacyGroupRelays?.()
+              if (legacyRelays !== undefined) return legacyRelays.then(continueFastStartup)
             }
-            firstTurn = undefined
-            taken = undefined
-            const hasWork = (coord?.listTerminalMarkers?.().length ?? 0) > 0
-              || (coord?.listPendingObligations?.().length ?? 0) > 0
-            return hasWork
-              ? reconcileTerminalMarkers().then(() => recoverObligations()).then(() => rt.reconcileTasksAfterRestart?.(new Set()))
-              : rt.reconcileTasksAfterRestart?.(new Set())
+            return continueFastStartup()
           })
           .then(() => rt.settleRoomBatches?.())
           .then(() => rt.settleRoomReports?.(undefined, { startup: true }))

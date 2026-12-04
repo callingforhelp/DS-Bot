@@ -296,6 +296,8 @@ export const KO = {
   Bot: 'Bot',
   'a Bot': 'Bot',
   'Stopped result from {name}': '{name}의 중지된 결과',
+  "Request to {name} did not start": "{name}에게 보낸 요청이 시작되지 않았습니다",
+  "This queued request was saved by an older version and could not be verified.": "이 대기 중인 요청은 이전 버전에서 저장되어 확인할 수 없습니다.",
   'It came back after this task reached its hop limit, so no turn started.': '이 작업이 홉 한도에 도달한 뒤 돌아왔기에 턴이 시작되지 않았습니다.',
   'It came back after this task used up its turns, so no turn started.': '이 작업이 턴 한도를 모두 쓴 뒤 돌아왔기에 턴이 시작되지 않았습니다.',
   'The response policy did not allow a new turn.': '응답 정책이 새 턴을 허용하지 않았습니다.',

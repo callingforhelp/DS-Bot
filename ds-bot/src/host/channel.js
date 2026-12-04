@@ -765,6 +765,7 @@ export function install(rt) {
             workDir: body.workDir,
             extraDirs: body.extraDirs,
             permission: body.permission,
+            botResponse: body.botResponse,
             section: body.section,
             sectionId: body.sectionId,
           })

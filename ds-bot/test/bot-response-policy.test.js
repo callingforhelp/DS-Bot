@@ -130,6 +130,7 @@ test('a persisted group relay reservation is bound to its exact request and one 
   const route = JSON.parse(JSON.stringify(second.routing))
   const preview = { ...base, text: request.relayText }
   const recheck = restarted.botResponse.checkGroupRelay
+  const onRefused = () => assert.fail('a forged or consumed reservation may not publish a refusal')
   assert.equal(restarted.botResponse.check(preview).reason, 'finding-attempt-limit')
   for (const [options, admission] of [
     [preview, undefined],
@@ -141,13 +142,38 @@ test('a persisted group relay reservation is bound to its exact request and one 
     [{ ...preview, room: { ...room, id: 'other' } }, { ...route, roomId: 'other' }],
     [{ ...preview, finding: { ...finding, id: 'other' } }, route],
     [{ ...preview, text: '@B Different measurements' }, route],
-  ]) assert.deepEqual(await recheck(options, admission), { allow: false, reason: 'unrecorded-admission' })
+  ]) assert.deepEqual(await recheck(options, admission, { onRefused }), { allow: false, reason: 'unrecorded-admission' })
   assert.equal((await recheck(preview, route)).allow, true)
   assert.equal(await restarted.botResponse.claim(route), true)
-  assert.equal((await recheck(preview, route)).allow, false)
+  assert.equal((await recheck(preview, route, { onRefused })).allow, false)
   assert.equal(await restarted.botResponse.take(route), true)
-  assert.equal((await recheck(preview, route)).allow, false)
+  assert.equal((await recheck(preview, route, { onRefused })).allow, false)
+  assert.equal(restarted.state.botRouting.events[first.routing.key], true)
   assert.equal(restarted.botResponse.attemptsOf(finding), 2)
+})
+
+test('a queued refusal publishes before retiring, without letting a competing claim start', async () => {
+  const rt = { state: {} }
+  install(rt)
+  const room = { id: 'r', name: 'R', members: ['a', 'b'] }
+  const request = { sender: 'a', recipient: bot('b'), room, text: 'Check the drawing', relayText: '@B Check the drawing' }
+  const { routing } = await rt.botResponse.reserve(request)
+  const entered = Promise.withResolvers()
+  const written = Promise.withResolvers()
+  const refused = rt.botResponse.checkGroupRelay({ ...request, recipient: bot('b', { mode: 'off' }), text: request.relayText }, routing, {
+    async onRefused(reason) {
+      assert.equal(reason, 'recipient-off')
+      entered.resolve()
+      await written.promise
+    },
+  })
+  await entered.promise
+  assert.equal(rt.state.botRouting.events[routing.key].status, true)
+  const racingClaim = rt.botResponse.claim(routing)
+  written.resolve()
+  assert.equal((await refused).reported, true)
+  assert.equal(await racingClaim, false)
+  assert.equal(rt.state.botRouting.events[routing.key], 'taken')
 })
 
 test('an event runs once, and the log keeps reasons and a digest, not the message', async () => {

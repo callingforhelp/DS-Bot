@@ -344,10 +344,16 @@ export function install(rt) {
     return { allow, reason, explicit: decision.explicit }
   }
 
+  function serialize(operation) {
+    const run = writing.then(operation)
+    writing = run.catch(() => {})
+    return run
+  }
+
   // Serialize check and write together. A crash after the write burns the reservation,
   // so an outcome that might already have reached an inbox cannot start work twice.
   function reserve(options) {
-    const run = writing.then(async () => {
+    return serialize(async () => {
       const { sender, recipient, room, finding, text, parent, continuation } = options
       const event = options.event ?? randomUUID()
       const key = sender == null ? undefined : eventKey(sender, recipient, room, event)
@@ -391,13 +397,13 @@ export function install(rt) {
       await rt.save?.({ required: true })
       return { ...decision, routing }
     })
-    writing = run.catch(() => {})
-    return run
   }
 
+  const LEGACY_REFUSAL = 'refusing-legacy-relay'
   const permitted = (routing, recipient) => {
     const room = rt.roomOf?.(routing.roomId)
-    if (routing.recipient !== recipient?.id || !safety().events[routing.key]) return { allow: false, reason: 'unrecorded-admission' }
+    const entry = safety().events[routing.key]
+    if (routing.recipient !== recipient?.id || !entry || entry?.status === LEGACY_REFUSAL) return { allow: false, reason: 'unrecorded-admission' }
     if (routing.roomId !== undefined && (!room || (routing.roomMember && !room.members.includes(recipient.id)))) return { allow: false, reason: 'left-group' }
     const decision = decideAuthors(routing.sender, recipient, room, routing.result ? routing.resultSenders : undefined)
     // A continuation stays inside the task it already belongs to, so the recipient's
@@ -411,7 +417,7 @@ export function install(rt) {
   }
 
   function advance(routing, previous, next) {
-    const run = writing.then(async () => {
+    return serialize(async () => {
       const events = safety().events
       const entry = events[routing.key]
       if ((entry?.status ?? entry) !== previous) return false
@@ -419,26 +425,66 @@ export function install(rt) {
       await rt.save?.({ required: true })
       return true
     })
-    writing = run.catch(() => {})
-    return run
   }
 
   const relayBinding = (text, finding) => digest(JSON.stringify([text, findingKey(finding)]))
-  async function checkGroupRelay(options, routing) {
-    const { sender, recipient, room, text, finding } = options
-    const saved = typeof routing?.key === 'string' ? safety().events[routing.key] : undefined
-    if (saved?.status !== true || saved.relayBinding !== relayBinding(text, finding)
-      || routing.sender !== sender || routing.recipient !== recipient.id || routing.roomId !== room.id
-      || !isDeepStrictEqual(saved.routing, routing)) return { allow: false, reason: 'unrecorded-admission' }
-    // This exact finding was counted by delegate_work. The other guards, including
-    // the current policies, still apply; delivery claims the reservation once.
-    const decision = check(options, true)
-    if (!decision.allow) await advance(routing, true, 'taken')
-    return decision
+  const matchesGroupRoute = ({ sender, recipient, room }, routing) => typeof routing?.key === 'string'
+    && routing.sender === sender && routing.recipient === recipient.id && routing.roomId === room.id
+  const legacyReservation = routing => routing.roomMember === true && PROGRESS_KEY.test(routing.key)
+    && safety().events[routing.key] === true
+
+  const legacyGroupRefusals = () => {
+    const events = Object.entries(state.botRouting?.events ?? {})
+    return {
+      mayHavePending: events.some(([, entry]) => entry === true),
+      staged: events.flatMap(([key, entry]) => entry?.status === LEGACY_REFUSAL ? [{ key, ...entry.queue }] : []),
+    }
+  }
+
+  function stageLegacyGroupRefusal(options, routing, queue, writeRefusal) {
+    return serialize(async () => {
+      if (!matchesGroupRoute(options, routing) || !legacyReservation(routing)) return false
+      if (!await writeRefusal()) return false
+      // The receipt is durable. Seal this one reservation before touching DSH's
+      // inbox; keep its exact queue identity until the cancellation is durable too.
+      safety().events[routing.key] = { status: LEGACY_REFUSAL, queue }
+      await rt.save?.({ required: true })
+      return true
+    })
+  }
+
+  function checkGroupRelay(options, routing, { legacyQueued = false, onRefused } = {}) {
+    return serialize(async () => {
+      const { text, finding } = options
+      const unrecorded = { allow: false, reason: 'unrecorded-admission' }
+      if (!matchesGroupRoute(options, routing)) return unrecorded
+      const saved = safety().events[routing.key]
+      const refuseReservation = async (decision) => {
+        // A restart after publishing, but before retiring the reservation, can only
+        // republish the same receipt. A replay of a retired reservation cannot run.
+        await onRefused?.(decision.reason)
+        safety().events[routing.key] = 'taken'
+        await rt.save?.({ required: true })
+        return onRefused === undefined ? decision : { ...decision, reported: true }
+      }
+      if (legacyQueued && onRefused !== undefined && legacyReservation(routing)) {
+        // The old on-disk value has no request binding. Only the host's queued relay
+        // can name that exact reservation for retirement. It is never proof to run it.
+        return refuseReservation(unrecorded)
+      }
+      if (saved?.status !== true || saved.relayBinding !== relayBinding(text, finding)
+        || !isDeepStrictEqual(saved.routing, routing)) return unrecorded
+      // This exact finding was counted by delegate_work. The other guards, including
+      // the current policies, still apply; delivery claims the reservation once.
+      const decision = check(options, true)
+      return decision.allow ? decision : refuseReservation(decision)
+    })
   }
 
   rt.botResponse = {
     check: options => check(options), checkGroupRelay, reserve, permitted, decide: decideBotResponse, log: () => [...log],
+    legacyGroupRefusals, stageLegacyGroupRefusal,
+    finishLegacyGroupRefusal: key => advance({ key }, LEGACY_REFUSAL, 'taken'),
     claim: routing => advance(routing, true, 'dispatched'),
     waiting: routing => {
       const entry = safety().events[routing.key]

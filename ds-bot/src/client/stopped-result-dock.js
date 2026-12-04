@@ -8,7 +8,8 @@ import { t } from './i18n.js'
 
 const EMPTY = []
 
-function reasonFor(reason) {
+function reasonFor(reason, request) {
+  if (request && reason === 'unrecorded-admission') return t('This queued request was saved by an older version and could not be verified.')
   switch (reason) {
     case 'chain-hop-limit':
       return t('It came back after this task reached its hop limit, so no turn started.')
@@ -37,8 +38,8 @@ export function StoppedResultCard({ item }) {
       h('div', { className: 'bt-q-text' },
         h('p', { className: 'bt-q-title', id: titleId },
           ref ? h('span', { className: 'bt-tag', style: { marginRight: '6px' } }, ref) : null,
-          t('Stopped result from {name}', { name: fromName })),
-        h('div', { className: 'bt-q-detail' }, reasonFor(item.reason)),
+          item.request ? t('Request to {name} did not start', { name: fromName }) : t('Stopped result from {name}', { name: fromName })),
+        h('div', { className: 'bt-q-detail' }, reasonFor(item.reason, item.request)),
         item.text ? h('div', { className: 'bt-work-pause-goal', style: { whiteSpace: 'pre-wrap' } }, item.text) : null)))
 }
 
