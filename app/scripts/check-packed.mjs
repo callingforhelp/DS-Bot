@@ -214,6 +214,36 @@ function wordDocument(text) {
   })
 }
 
+function checkMacPython(app) {
+  const runtime = resolve(app, '..', '..', 'Resources', 'primary-runtime')
+  const script = join(root, 'scripts', 'check-packed-python.py')
+  const home = join(work, 'home')
+  runInHost(app, 'bundled Python', `
+    const { execFileSync } = require('node:child_process')
+    const { mkdirSync, realpathSync } = require('node:fs')
+    const { dirname, join } = require('node:path')
+    const { pathToFileURL } = require('node:url')
+    ;(async () => {
+      const { resolvePrimaryRuntime } = await import(pathToFileURL(appRequire.resolve('@deepseek-ai/dsh-tool-workspace-dependencies')).href)
+      const { python } = await resolvePrimaryRuntime(${JSON.stringify(runtime)})
+      const env = { HOME: ${JSON.stringify(home)}, PATH: dirname(python) + ':/usr/bin:/bin' }
+      const modes = [[python, []], ['python', []], [realpathSync(python), ['-I']]]
+      for (const [i, [command, flags]] of modes.entries()) {
+        const output = join(process.cwd(), 'python-' + i)
+        mkdirSync(output)
+        const result = JSON.parse(execFileSync(command, [...flags, ${JSON.stringify(script)}, output], {
+          env, encoding: 'utf8', timeout: 30_000,
+        }))
+        assert.equal(realpathSync(result.executable), realpathSync(python))
+        assert.equal(result.isolated, flags.includes('-I'))
+        assert.equal(result.parent, true, 'Python must disable bytecode writes without an environment flag')
+        assert.equal(result.child, true, 'an isolated child with a clean environment must also disable bytecode writes')
+      }
+      console.log('check-packed: bundled Python XLSX, DOCX and PNG passed via absolute path, PATH, and isolated child')
+    })().catch(error => { console.error(error); process.exitCode = 1 })
+  `, 120_000)
+}
+
 // File previews convert Office files with the LibreOffice engine, a program that the kit
 // resolves and starts. From inside the asar it cannot start, and every preview fails (#679).
 function checkOffice(app) {
@@ -607,6 +637,7 @@ try {
   const packedApp = outsideCheckout(resolve(executable))
   checkAsarCopy(packedApp)
   checkSharp(packedApp)
+  if (process.platform === 'darwin') checkMacPython(packedApp)
   checkOffice(packedApp)
   checkPlaywright(packedApp)
   if (process.platform === 'win32') checkComputerUse(packedApp)
