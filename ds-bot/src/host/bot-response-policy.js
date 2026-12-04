@@ -32,8 +32,14 @@ export const FINDING_ATTEMPT_LIMIT = 2
 
 const LOG_MAX = 200
 const LOGGED_MAX = 2000
-export const BOT_TURN_LIMIT = 8
 export const BOT_HOP_LIMIT = 6
+export const BOT_TURN_LIMIT = 8
+export const BOT_HOP_LIMIT_MAX = 16
+const HOPS_PER_NEW_FINDING = 2
+const MAX_FINDINGS = 1 + (BOT_HOP_LIMIT_MAX - BOT_HOP_LIMIT) / HOPS_PER_NEW_FINDING
+// The first finding identifies the problem, not progress away from it. Keep the
+// existing turn headroom for fan-out, with a hard maximum of 18 turns per task.
+const headroomFor = findings => HOPS_PER_NEW_FINDING * Math.max(0, Math.min(MAX_FINDINGS, findings.length) - 1)
 const WARN_EVERY_MS = 60_000
 
 // Bounded retention for the saved admission tables. Pending admissions (true or
@@ -196,6 +202,26 @@ export function decideBotResponse({ sender, recipient, room }) {
 
 const digest = text => createHash('sha256').update(String(text ?? '')).digest('hex')
 const findingKey = finding => (finding?.pr && finding.commit && finding.id ? digest(JSON.stringify([finding.pr, finding.commit, finding.id])) : undefined)
+
+function progressKey(finding) {
+  if (findingKey(finding) === undefined) return undefined
+  const match = /^(?:https:\/\/github\.com\/)?([\w.-]+\/[\w.-]+)(?:#|\/pull\/)(\d+)\/?$/i.exec(finding.pr)
+  if (!match || !/[1-9]/.test(match[2])) return undefined
+  // Canonicalize common spellings without changing the original exact-commit guard.
+  return digest(JSON.stringify([match[1].toLowerCase(), match[2].replace(/^0+/, ''), finding.id]))
+}
+
+const PROGRESS_KEY = /^[0-9a-f]{64}$/
+function progressFor(parent, finding) {
+  // Only the host's admitted route carries this field; the tool supplies the finding,
+  // never the accumulated budget. Anything unreadable or over-long is dropped, so a
+  // saved or forwarded route can never carry more headroom than the hard maximum.
+  const saved = Array.isArray(parent?.reviewProgress) ? parent.reviewProgress : []
+  const prior = [...new Set(saved.filter(key => typeof key === 'string' && PROGRESS_KEY.test(key)))].slice(-MAX_FINDINGS)
+  const key = progressKey(finding)
+  return key !== undefined && prior.length < MAX_FINDINGS && !prior.includes(key) ? [...prior, key] : prior
+}
+
 export const findingOf = ({ pr, commit, id } = {}) => {
   const clean = value => (typeof value === 'string' && value.trim() !== '' && value.trim().length <= 120 ? value.trim() : undefined)
   const sha = clean(commit)
@@ -283,6 +309,7 @@ export function install(rt) {
       const key = findingKey(finding)
       const { events, findings, tasks } = safety()
       const prior = findings[key]
+      const headroom = headroomFor(progressFor(parent, continuation ? undefined : finding))
       if (!result && decision.explicit && !named && !hearsWithoutMention(recipient, sender, room)) reason = 'no-designated-recipient'
       else if (!result && decision.explicit && idle) reason = 'acknowledgment-or-status'
       else if (!result && decision.explicit && chain.includes(recipient.id)) reason = 'circular-chain'
@@ -292,14 +319,12 @@ export function install(rt) {
       // A responsibility preset names the work its Bot takes. The sender states the
       // category; an omitted one is refused with the accepted list, so it is never
       // silently read as a category the recipient rejects.
-      else if (!result && !continuation && recipient.responsibility) {
-        if (category === undefined) reason = 'task-category-required'
-        else if (!recipient.responsibility.categories.includes(category)) reason = 'task-category-not-permitted'
-      }
+      else if (!result && !continuation && recipient.responsibility && category === undefined) reason = 'task-category-required'
+      else if (!result && !continuation && recipient.responsibility && !recipient.responsibility.categories.includes(category)) reason = 'task-category-not-permitted'
       else if (key !== undefined && (prior?.count ?? 0) >= FINDING_ATTEMPT_LIMIT) reason = 'finding-attempt-limit'
       else if (key !== undefined && prior?.digest === digest(text)) reason = 'unchanged-finding'
-      else if ((parent?.hops ?? 0) + (continuation ? 0 : 1) > BOT_HOP_LIMIT) reason = 'chain-hop-limit'
-      else if ((tasks[parent?.task] ?? 0) >= BOT_TURN_LIMIT) reason = 'task-turn-limit'
+      else if ((parent?.hops ?? 0) + (continuation ? 0 : 1) > BOT_HOP_LIMIT + headroom) reason = 'chain-hop-limit'
+      else if ((tasks[parent?.task] ?? 0) >= BOT_TURN_LIMIT + headroom) reason = 'task-turn-limit'
       allow = reason === baseline
     }
     if (sender != null) {
@@ -327,8 +352,10 @@ export function install(rt) {
       const task = parent?.task ?? randomUUID()
       const priorTrail = parent?.trail ?? []
       const trail = continuation ? priorTrail : options.result ? priorTrail.slice(0, -1) : [...priorTrail, sender]
+      const reviewProgress = progressFor(parent, continuation ? undefined : finding)
       const routing = {
-        task, key, sender, recipient: recipient.id, trail, hops: (parent?.hops ?? 0) + (continuation ? 0 : 1),
+        task, key, sender, recipient: recipient.id, trail, reviewProgress,
+        hops: (parent?.hops ?? 0) + (continuation ? 0 : 1),
         ...(options.category === undefined ? {} : { category: options.category }), result: options.result === true,
         ...(room ? { roomId: room.id } : {}),
         ...(options.roomMember ? { roomMember: true } : {}),

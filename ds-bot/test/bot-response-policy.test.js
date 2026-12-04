@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { BOT_ROUTING_KEEP, BotResponseRefusal, cleanResponsePolicy, compactRouting, decideBotResponse, effectiveMention, effectiveUnnamed, FINDING_ATTEMPT_LIMIT, findingOf, hearsWithoutMention, install, newTaskContext, normalizeResponsePolicies, policyPatch, reviewFixOf } from '../src/host/bot-response-policy.js'
+import { BOT_HOP_LIMIT, BOT_HOP_LIMIT_MAX, BOT_ROUTING_KEEP, BotResponseRefusal, cleanResponsePolicy, compactRouting, decideBotResponse, effectiveMention, effectiveUnnamed, FINDING_ATTEMPT_LIMIT, findingOf, hearsWithoutMention, install, newTaskContext, normalizeResponsePolicies, policyPatch, reviewFixOf } from '../src/host/bot-response-policy.js'
 
 const bot = (id, botResponse) => ({ id, name: id.toUpperCase(), ...(botResponse ? { botResponse } : {}) })
 
@@ -235,4 +235,66 @@ test('a report of a finished fix is not a review-fix request; an imperative one 
   assert.equal(reviewFixOf('I addressed the review comments'), false)
   assert.equal(reviewFixOf('Please fix the review findings.'), true)
   assert.equal(reviewFixOf('address the reviewer comments before merging'), true)
+})
+
+const review = (id, i, pr = 'owner/repo#12') => findingOf({ pr, commit: (i + 1).toString(16).padStart(8, '0'), id })
+const reviewRecipient = { ...bot('b'), responsibility: { categories: ['coding'] } }
+const sendFinding = (reserve, parent, finding, event) => reserve({ sender: 'a', recipient: reviewRecipient,
+  parent, finding, event, kind: 'request', category: 'coding', text: `Fix the finding ${finding?.id ?? ''}` })
+
+test('same logical finding across distinct commits and aliases still stops at exactly six hops', async () => {
+  const state = {}
+  const { reserve } = gate(state)
+  let chain = newTaskContext()
+  for (let i = 0; i < BOT_HOP_LIMIT; i += 1) {
+    const pr = i % 2 ? 'https://github.com/Owner/Repo/pull/012' : 'owner/repo#12'
+    const decision = await sendFinding(reserve, chain, review('SV-1', i, pr), `hop:${i}`)
+    assert.equal(decision.allow, true)
+    chain = decision.routing
+    assert.equal(chain.reviewProgress.length, 1)
+  }
+  const reloaded = gate(structuredClone(state))
+  assert.equal((await sendFinding(reloaded.reserve, chain, review('SV-1', 6), 'hop:6')).reason, 'chain-hop-limit')
+  // Different commit remains a valid exact-commit attempt, but repeating this event is not.
+  assert.equal((await sendFinding(reloaded.reserve, chain, review('SV-2', 7), 'hop:5')).reason, 'duplicate-event')
+  const next = await sendFinding(reloaded.reserve, chain, review('SV-2', 7), 'hop:7')
+  assert.equal(next.allow, true, 'the new finding itself can cross the old ceiling')
+  assert.equal(next.routing.hops, 7)
+  assert.equal(next.routing.reviewProgress.length, 2)
+  const eighth = await sendFinding(reloaded.reserve, next.routing, review('SV-2', 8), 'hop:8')
+  assert.equal(eighth.routing.hops, 8)
+  assert.equal((await sendFinding(reloaded.reserve, eighth.routing, review('SV-2', 9), 'hop:9')).reason, 'chain-hop-limit')
+})
+
+test('unqualified review and prose do not earn headroom', async () => {
+  const { reserve } = gate({})
+  let chain = newTaskContext()
+  for (let i = 0; i < BOT_HOP_LIMIT; i += 1) {
+    const decision = await sendFinding(reserve, chain, review(`CAD-${i}`, i, 'unqualified'), `cad:${i}`)
+    assert.equal(decision.allow, true)
+    chain = decision.routing
+    assert.deepEqual(chain.reviewProgress, [])
+  }
+  assert.equal((await sendFinding(reserve, chain, review('CAD-new', 7, 'unqualified'), 'cad:new')).reason, 'chain-hop-limit')
+  const prose = await reserve({ sender: 'a', recipient: bot('b'), parent: chain, text: 'New issue SV-17 on owner/repo#12' })
+  assert.equal(prose.reason, 'chain-hop-limit')
+})
+
+test('progressing reviews still stop at sixteen hops and eighteen admitted turns', async () => {
+  const { reserve } = gate({})
+  let chain = newTaskContext()
+  for (let i = 0; i < BOT_HOP_LIMIT_MAX; i += 1) {
+    const decision = await sendFinding(reserve, chain, review(`F-${i}`, i), `long:${i}`)
+    assert.equal(decision.allow, true)
+    if (i === 12) {
+      const fan = await Promise.all(Array.from({ length: 2 }, (_, j) => sendFinding(reserve, chain, review(`fan-${j}`, 20+j), `fan:${j}`)))
+      assert.ok(fan.every(item => item.allow))
+    }
+    chain = decision.routing
+  }
+  assert.equal(chain.hops, BOT_HOP_LIMIT_MAX)
+  assert.equal(chain.reviewProgress.length, 6)
+  assert.equal((await sendFinding(reserve, chain, review('F-next', 30), 'long:next')).reason, 'chain-hop-limit')
+  const continued = await reserve({ sender: 'a', recipient: bot('b'), parent: chain, continuation: true })
+  assert.equal(continued.reason, 'task-turn-limit')
 })

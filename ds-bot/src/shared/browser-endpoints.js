@@ -13,6 +13,8 @@ export const BROWSER_ALLOWED = new Set([
   'file-text', 'file-download', 'stop-chat', 'stop-room-work',
   'answer-question', 'dismiss-question', 'view-reply', 'dismiss-view',
   'approval-answer', 'btw-delete', 'secret-cancel', 'connector-request-cancel',
+  // A stopped result is read-only chat data of the conversation being shown.
+  'stopped-results',
   'resume-work', 'cancel-work', 'resume-room-pause',
   // Bot background tasks
   'bot-stop-task',

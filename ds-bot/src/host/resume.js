@@ -359,9 +359,19 @@ export function install(rt) {
     if (address !== undefined) noted.sessionId = sessionId
     const repeat = noted.deferred === true && noted.resent !== true
     const key = `${sessionId}\u0000${noted.exchangeId}`
-    if (repeat) {
+    const freshResult = (noted.role === 'reply' || noted.role === 'report' || noted.resultFrom !== undefined || noted.routing?.result === true)
+      && !noted.deferred && !noted.resumed && !noted.retried
+    if (repeat || freshResult) {
       const running = sending.get(key)
       if (running !== undefined) return running
+    }
+    if (freshResult) {
+      const alreadyQueued = queued[sessionId]?.some(item => item.args?.exchangeId === noted.exchangeId
+        && item.args.fromId === noted.fromId && item.args.role === noted.role
+        && (item.args.routing !== undefined || item.args.passive === true))
+      if (alreadyQueued) return noted.exchangeId
+      if (noted.role === 'reply' && noted.replyTo !== undefined
+        && rt.deliveredReplyOf?.(noted.fromId, noted.toId, noted.replyTo)?.id === noted.exchangeId) return noted.exchangeId
     }
     const run = (async () => {
       // The response-policy gate every automatic delivery passes through. A refusal is
@@ -392,9 +402,17 @@ export function install(rt) {
       }
       if (authorized === undefined) throw new BotResponseRefusal('duplicate-event', rt.botOf(noted.toId), rt.botOf(noted.fromId ?? noted.askedBy), rt.roomOf(noted.roomId ?? noted.fromRoomId))
       if (authorized.passive === true) {
-        forgetQueued(noted.exchangeId, noted.routing?.key)
-        if (repeat) failed.delete(key)
-        return deliver(authorized)
+        // Keep the refusal recoverable until its receipt and work wait are saved.
+        rt.restoreDelivery(sessionId, authorized)
+        try {
+          const result = await deliver(authorized)
+          forgetQueued(noted.exchangeId, noted.routing?.key)
+          if (repeat) failed.delete(key)
+          return result
+        } catch (cause) {
+          // Recovery owns this result now; a failure notice must not wake a new turn.
+          throw Object.assign(new Error('Could not save the stopped result', { cause }), { delivered: true })
+        }
       }
       if (authorized.routing !== undefined) {
         noted.routing = authorized.routing
@@ -422,7 +440,7 @@ export function install(rt) {
     // The reservation is made before the first admission await can yield. A duplicate
     // repeat therefore shares authorization, delivery and failure instead of starting
     // a second admission for the same exchange.
-    if (repeat) {
+    if (repeat || freshResult) {
       sending.set(key, run)
       const done = () => { if (sending.get(key) === run) sending.delete(key) }
       run.then(done, done)
@@ -725,13 +743,12 @@ export function install(rt) {
         for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
           if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
         }
-        forgetQueued(args.exchangeId, args.routing?.key)
+        rt.restoreDelivery(dest, authorizedResend)
       }
       const ok = await deliver(authorizedResend)
         .then(() => true, (error) => { rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error); return false })
-      if (ok) {
-        active.add(dest)
-      }
+      if (ok && authorizedResend.passive === true) forgetQueued(args.exchangeId, args.routing?.key)
+      else if (ok) active.add(dest)
     }
     return active
   }

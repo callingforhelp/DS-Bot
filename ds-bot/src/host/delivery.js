@@ -5,7 +5,7 @@ import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURC
 import { isContextOnlySource } from './context-messages.js'
 import { BotResponseRefusal, reviewFixOf } from './bot-response-policy.js'
 import { headOf, textOf } from './text.js'
-import { addressedSession, sameConversation, threadCurrentOfPart } from './threads.js'
+import { addressedSession, sameConversation, sessionRoomId, threadCurrentOfPart } from './threads.js'
 import { workNotes } from './work-notes.js'
 
 export function install(rt) {
@@ -330,23 +330,39 @@ export function install(rt) {
     if (recipient === undefined) return next()
     const refused = new Set()
     const updated = new Map()
-    const discard = ({ id, source }) => {
+    const discard = async ({ id, source, content }, reason) => {
       refused.add(id)
-      rt.forgetDelivery?.(source.exchangeId, source.routing?.key)
+      if (reason === 'duplicate-event') return
       if (source.routing?.result || isResult(source.role, source.resultFrom)) {
-        if (source.work && source.replyTo) rt.takenWork?.(source.work, source.replyTo)
+        const primary = (content ?? []).find(block => block?.type === 'text')?.text ?? ''
+        const fromId = senderOf(source)
+        const original = pairRecords(fromId, recipient.id).written.get(source.exchangeId)
+        await publishStoppedResult({ fromId, toId: recipient.id, sessionId: agent.id, exchangeId: source.exchangeId,
+          fromName: source.role === 'room' ? rt.botOf(fromId)?.name : source.senderName,
+          text: source.role === 'room' ? '' : (original?.text ?? primary.slice(primary.indexOf('\n') + 1)),
+          workRef: source.workRef, reason, work: source.work, replyTo: source.replyTo,
+          files: original?.files, length: original?.length })
+        if (source.routing !== undefined) await rt.botResponse.take(source.routing)
       } else if (source.role !== 'room') rt.dropWork?.(source.exchangeId)
-      else rt.roomWaiters.get(source.exchangeId)?.resolve({ suppressed: true })
+      if (source.role === 'room') rt.roomWaiters.get(source.exchangeId)?.resolve({ suppressed: true })
+      rt.forgetDelivery?.(source.exchangeId, source.routing?.key)
     }
     for (const message of messages) {
       const { id, source, content } = message
       if (!automaticSource(source)) continue
+      const previous = (source.routing?.result || isResult(source.role, source.resultFrom)) && stoppedResult(recipient.id, source.exchangeId)
+      if (previous) {
+        await discard(message, previous.reason)
+        continue
+      }
       if (source.routing !== undefined && !rt.botResponse.waiting(source.routing)) {
         refused.add(id)
         rt.forgetDelivery?.(source.exchangeId, source.routing.key)
         continue
       }
-      if (source.routing !== undefined && rt.botResponse.permitted(source.routing, recipient).allow) continue
+      const permit = source.routing === undefined ? undefined : rt.botResponse.permitted(source.routing, recipient)
+      if (permit?.allow) continue
+      let reason = permit?.reason
       if (source.routing === undefined) {
         // A pending message saved by an older build can still carry its Bot sender.
         const args = await authorizeDelivery({
@@ -361,8 +377,9 @@ export function install(rt) {
           updated.set(id, { ...source, routing: args.routing })
           continue
         }
+        reason = args?.passiveReason
       }
-      discard(message)
+      await discard(message, reason ?? 'not-admitted')
     }
     if (step === 1 && refused.size === messages.length) return { kind: 'enter', messages: [] }
     const decision = await next()
@@ -372,8 +389,9 @@ export function install(rt) {
       if (refused.has(message.id)) continue
       const source = updated.get(message.id) ?? message.source
       if (automaticSource(source) && source.routing !== undefined) {
-        if (!rt.botResponse.permitted(source.routing, recipient).allow) {
-          discard({ id: message.id, source })
+        const permit = rt.botResponse.permitted(source.routing, recipient)
+        if (!permit.allow) {
+          await discard({ ...message, source }, permit.reason)
           continue
         }
         if (!await rt.botResponse.take(source.routing)) continue
@@ -443,7 +461,7 @@ export function install(rt) {
 
   function dropBotLedgers(botId) {
     if (typeof botId !== 'string' || botId === '') return
-    const booksToDrop = new Set()
+    const booksToDrop = new Set([stoppedBook(botId)])
     for (const otherId of Object.keys(state.bots ?? {})) {
       if (otherId !== botId) booksToDrop.add(pairBook(botId, otherId))
     }
@@ -549,6 +567,51 @@ export function install(rt) {
   const senderOf = source => source.senderSessionId ?? source.askedBy ?? source.resultFrom
   const isResult = (role, resultFrom) => role === 'reply' || role === 'report' || resultFrom !== undefined
 
+  const stoppedBook = botId => `stopped-results-${botId}`
+  const stoppedResult = (botId, id) => rt.ledger.records(stoppedBook(botId)).find(record => record.id === id)
+
+  // This receipt is chat data, not inbox context. Make it durable before removing
+  // the parent wait or the queued delivery that would recover it after a restart.
+  async function publishStoppedResult({ fromId, toId, sessionId, exchangeId, fromName, text, workRef, reason, work, replyTo, files, length, failureRequestId }) {
+    const book = stoppedBook(toId)
+    if (stoppedResult(toId, exchangeId) === undefined) {
+      const roomId = sessionRoomId(state, toId, sessionId)
+      rt.ledger.append(book, { id: exchangeId, sessionId, fromName, text, reason, time: Date.now(),
+        ...(workRef ? { workRef } : {}), ...(roomId ? { roomId } : {}),
+        ...(length !== undefined ? { files, length } : {}) })
+    }
+    await rt.ledger.written(book)
+    if (work !== undefined && replyTo !== undefined) {
+      rt.takenWork?.(work, replyTo)
+      await rt.save?.({ required: true })
+    }
+    if (fromId !== undefined) {
+      const { written, marks } = pairRecords(fromId, toId)
+      if (written.has(exchangeId)) {
+        const pair = pairBook(fromId, toId)
+        if (!marks.some(mark => mark.id === exchangeId && mark.passive)) {
+          rt.ledger.append(pair, { event: 'delivered', id: exchangeId, sessionId, passive: true, time: Date.now(),
+            passiveReason: reason, ...(failureRequestId ? { failureRequestId } : {}), ...(work ? { work } : {}) })
+        }
+        await rt.ledger.written(pair)
+      }
+    }
+  }
+
+  function stoppedResultsOf(sessionId) {
+    // A group's own Session, or one of its members' group Sessions, shows the group's
+    // stopped results. Any other Session — a Bot's own chat or a background task — is a
+    // Bot conversation and shows only what was stopped for that conversation.
+    const room = rt.roomOf(rt.roomOwners?.get(sessionId) ?? sessionId)
+      ?? rt.roomOf(sessionRoomId(state, rt.selfOf(sessionId), sessionId))
+    const bot = room === undefined ? rt.botOf(rt.selfOf(sessionId)) : undefined
+    const records = room !== undefined
+      ? room.members.flatMap(id => rt.ledger.records(stoppedBook(id)).filter(record => record.roomId === room.id))
+      : bot === undefined ? [] : rt.ledger.records(stoppedBook(bot.id)).filter(record =>
+        record.roomId === undefined && sameConversation(state, bot.id, record.sessionId, sessionId))
+    return records.sort((a, b) => a.time - b.time)
+  }
+
   // The admission gate every automatic Bot-to-Bot delivery passes through (reserve in
   // bot-response-policy.js). A fresh send reserves its event; a continuation of one
   // already admitted (resumed, retried, deferred) admits inside the same task; a resend
@@ -563,10 +626,13 @@ export function install(rt) {
     if (args.merged === true) return args
     const recipient = rt.botOf(toId)
     if (recipient === undefined) return args
+    // `address` is queue-supplied and must never widen the policy's room.
     const room = rt.roomOf(routing?.roomId ?? roomId ?? fromRoomId)
     const result = isResult(role, args.resultFrom) || routing?.result === true
-    if (result && rt.ledger.records(pairBook(sender, toId)).some(record => record.event === 'delivered' && record.id === exchangeId && record.passive)) {
-      return { ...args, passive: true }
+    if (result) {
+      const previous = stoppedResult(toId, exchangeId)
+        ?? pairRecords(sender, toId).marks.find(record => record.id === exchangeId && record.passive)
+      if (previous !== undefined) return { ...args, passive: true, passiveReason: previous.reason ?? previous.passiveReason ?? 'not-admitted' }
     }
     const continuation = resumed === true || retried === true || deferred === true
     const reuse = args.resent === true || reuseRouting === true
@@ -595,7 +661,9 @@ export function install(rt) {
       if (dispatched) return { ...args, routing: admitted }
       decision = { allow: false, reason: 'duplicate-event' }
     }
-    if (result) return { ...args, passive: true }
+    // A result is never refused outright; it is recorded and the work closed. Say why,
+    // so a stopped chain is visible instead of looking like a Bot that simply went quiet.
+    if (result) return { ...args, passive: true, passiveReason: decision?.reason ?? 'not-admitted' }
   }
 
   // `sessionId` defaults to the recipient's own chat; group turns name its group Session.
@@ -612,7 +680,7 @@ export function install(rt) {
   // result that came back goes on with. `merged`: a request that takes in an earlier
   // one its recipient had not read, under that one's exchange. `fromPart`: the Session
   // of the sending Bot, which a reply comes back to when that is a background part.
-  async function deliver({ fromId, fromName: senderName, pairFrom, toId, sessionId, address, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), transferId, steer = false, wake = true, afterCancel = false, deferred = false, resumed = false, retried = false, resent = false, merged = false, abandoned = false, abandonedReason, recordExchange = true, askedBy, resultRef, follows, batchKey, resumedUpstream = false, fromRoomId, fromPart, images = [], files = [], length, work, workRef, askWork, taskId, imOrigin, failureRequestId, routing, passive = false, resultFrom, taskContext, category }) {
+  async function deliver({ fromId, fromName: senderName, pairFrom, toId, sessionId, address, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), transferId, steer = false, wake = true, afterCancel = false, deferred = false, resumed = false, retried = false, resent = false, merged = false, abandoned = false, abandonedReason, recordExchange = true, askedBy, resultRef, follows, batchKey, resumedUpstream = false, fromRoomId, fromPart, images = [], files = [], length, work, workRef, askWork, taskId, imOrigin, failureRequestId, routing, passive = false, passiveReason, resultFrom, taskContext, category }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
@@ -673,17 +741,21 @@ export function install(rt) {
           ...(typeof work === 'string' && work !== '' ? { work } : {}),
         }
       : undefined
+    // A duplicate reservation is not a new policy refusal. The original delivery may
+    // already have been consumed or still be waiting to dispatch.
+    if (passive && passiveReason === 'duplicate-event') return exchangeId
     try {
       if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
         rt.ledger.append(book, { id: exchangeId, from: fromId ?? 'user', to: toId, role, text, time: Date.now(), ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}), ...(follows ? { follows } : {}), ...(length !== undefined ? { length, files } : {}), ...(replyTo ? { replyTo } : {}), ...(audience === 'user' ? { audience } : {}), ...(roomId ? { roomId } : {}) })
         await rt.ledger.written(book)
       }
       if (passive) {
-        if (book !== undefined && !pairRecords(bookPeer, toId).marks.some(record => record.id === exchangeId)) {
-          rt.ledger.append(book, { event: 'delivered', id: exchangeId, sessionId: targetSessionId, passive: true, time: Date.now() })
-          await rt.ledger.written(book)
-        }
-        if (work !== undefined && replyTo !== undefined) rt.takenWork?.(work, replyTo)
+        // Room model prompts contain internal context, not the answer (which is already in the room transcript).
+        const receiptName = role === 'room' ? rt.botOf(routing?.sender ?? askedBy)?.name : fromName
+        await publishStoppedResult({ fromId: bookPeer, toId, sessionId: targetSessionId, exchangeId, fromName: receiptName,
+          text: role === 'room' ? '' : text, workRef: resolvedWorkRef, reason: passiveReason ?? 'not-admitted', work, replyTo,
+          ...(role === 'room' ? {} : { files, length }), failureRequestId })
+        if (role === 'room') rt.roomWaiters.get(exchangeId)?.resolve({ suppressed: true })
         return exchangeId
       }
       await rt.ensureCapabilities(targetSessionId)
@@ -852,7 +924,7 @@ export function install(rt) {
   Object.assign(rt, {
     resolveAgent, authorizeDelivery, deliver, flushSilentNotes, takeSilentNotes, takeSilentEntries, putBackSilentNotes,
     markSilentDelivered, moveSilentNotes, restoreSilentNotes, injectSilent, dropBotLedgers,
-    migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById,
+    migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById, stoppedResultsOf,
     deliveredReplyOf, wasReplyDelivered, deliveredFailuresOf, wasFailureRequestDelivered,
   })
 }
