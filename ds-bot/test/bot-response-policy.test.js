@@ -114,6 +114,42 @@ test('two changed attempts per finding survive a restart and missing identity is
   assert.equal(check({ sender: 'a', recipient, reviewFix: true, text: 'fix F, PR 1 commit abc, again' }).reason, 'finding-identity-required')
 })
 
+test('a persisted group relay reservation is bound to its exact request and one dispatch', async () => {
+  const rt = { state: {} }
+  install(rt)
+  const room = { id: 'r', name: 'R', members: ['a', 'b', 'c'] }
+  const recipient = bot('b')
+  const finding = findingOf({ pr: 'fixture/review#1', commit: 'abc1234', id: 'F' })
+  const base = { sender: 'a', recipient, room, roomMember: true, finding, reviewFix: true, category: 'coding' }
+  const first = await rt.botResponse.reserve({ ...base, text: 'Check the drawing', event: 'one' })
+  const request = { ...base, text: 'Check the measurements', event: 'two', relayText: '@B Check the measurements' }
+  const second = await rt.botResponse.reserve(request)
+  assert.ok(first.allow && second.allow)
+  const restarted = { state: JSON.parse(JSON.stringify(rt.state)) }
+  install(restarted)
+  const route = JSON.parse(JSON.stringify(second.routing))
+  const preview = { ...base, text: request.relayText }
+  const recheck = restarted.botResponse.checkGroupRelay
+  assert.equal(restarted.botResponse.check(preview).reason, 'finding-attempt-limit')
+  for (const [options, admission] of [
+    [preview, undefined],
+    [preview, { ...route, key: 'forged' }],
+    [preview, { ...route, key: first.routing.key }],
+    [preview, { ...route, hops: 0 }],
+    [{ ...preview, sender: 'c' }, { ...route, sender: 'c' }],
+    [{ ...preview, recipient: bot('c') }, { ...route, recipient: 'c' }],
+    [{ ...preview, room: { ...room, id: 'other' } }, { ...route, roomId: 'other' }],
+    [{ ...preview, finding: { ...finding, id: 'other' } }, route],
+    [{ ...preview, text: '@B Different measurements' }, route],
+  ]) assert.deepEqual(await recheck(options, admission), { allow: false, reason: 'unrecorded-admission' })
+  assert.equal((await recheck(preview, route)).allow, true)
+  assert.equal(await restarted.botResponse.claim(route), true)
+  assert.equal((await recheck(preview, route)).allow, false)
+  assert.equal(await restarted.botResponse.take(route), true)
+  assert.equal((await recheck(preview, route)).allow, false)
+  assert.equal(restarted.botResponse.attemptsOf(finding), 2)
+})
+
 test('an event runs once, and the log keeps reasons and a digest, not the message', async () => {
   const { check, reserve, log, warnings } = gate()
   const recipient = bot('b', { mode: 'all' })

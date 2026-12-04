@@ -839,19 +839,22 @@ export function install(rt) {
       finding: post.finding,
       idle: isIdleRelayText(text ?? '', everyone, []),
       named: (mentionsOf(post, everyone) ?? mentionsIn(text ?? '', everyone)).found,
+      relay: post.explicitDelegate === true || post.admitted !== undefined ? post.admitted ?? {} : undefined,
       text,
     }
   }
-  const admitCallees = (room, sender, callees, input, { kind = 'call' } = {}) => {
+  const admitCallees = async (room, sender, callees, input, { kind = 'call' } = {}) => {
     const allowed = []
     for (const peer of callees) {
       const returning = input.upstream !== undefined && peer.id === input.upstream
-      const decision = rt.botResponse.check({
+      const options = {
         sender: sender.id, recipient: peer, room, result: returning,
         named: input.named.includes(peer), idle: input.idle,
         chain: input.trail, text: input.text, kind, parent: input.parent,
         reviewFix: input.reviewFix, category: input.category, finding: input.finding,
-      })
+      }
+      const decision = input.relay === undefined ? rt.botResponse.check(options)
+        : await rt.botResponse.checkGroupRelay(options, input.relay[peer.id])
       if (decision.allow) {
         allowed.push(peer)
         continue
@@ -2825,6 +2828,7 @@ export function install(rt) {
     }
     const actionable = open.filter(postIsActionable)
     const multiPost = actionable.length > 1
+    const refusedRelays = []
     let reportsOpened = false
     for (const post of actionable) {
       const poster = post.botId === undefined ? undefined : rt.botOf(post.botId)
@@ -2895,7 +2899,8 @@ export function install(rt) {
       // the round, and a responsibility preset's category refusal is said in the group.
       if (poster !== undefined && speakers.length > 0 && !event(post)) {
         const input = admissionInput(room, round, post, post.text ?? '', room.members.map(rt.botOf).filter(Boolean))
-        speakers = admitCallees(room, poster, speakers, input, { kind: post.route?.kind === 'request' ? 'post' : 'call' })
+        speakers = await admitCallees(room, poster, speakers, input, { kind: post.route?.kind === 'request' ? 'post' : 'call' })
+        if (speakers.length === 0 && input.relay !== undefined) refusedRelays.push({ by: poster.id, parentBatchKey: effectiveParentKey })
       }
       // A batch's last result wakes the Bot that asked, with the results of the whole batch.
       const wake = post.batch === undefined || post.askedBy === undefined ? undefined : wakeOf(post.batch)
@@ -3003,6 +3008,14 @@ export function install(rt) {
     rt.roomProgress.set(key, round)
     holder.settle(round)
     try {
+      // A refused relay never opened a child batch. Settle its waiting parent the
+      // same way as a child that passed, preserving any other member's results.
+      for (const { by, parentBatchKey } of refusedRelays) {
+        const parent = parentBatchKey === undefined ? undefined : upstreamBatchFor(room.id, by, parentBatchKey)
+        if (parent !== undefined && !activeInRoom(room, by, undefined, new Set(), parent.key, round)) {
+          await exitMemberBatches(room, by, { owed: [parent], round, signal })
+        }
+      }
       await runRound(room, round, signal, agent)
     } catch (error) {
       rt.warn('ds-bot: group round in %s stopped: %s', room.name, error)
@@ -3357,7 +3370,7 @@ export function install(rt) {
       }
     }
     const input = admissionInput(room, round, extra, text, everyone)
-    const admittedSpeakers = admitCallees(room, sender, speakers, input, { kind: extra.route?.kind === 'request' ? 'post' : 'call' })
+    const admittedSpeakers = await admitCallees(room, sender, speakers, input, { kind: extra.route?.kind === 'request' ? 'post' : 'call' })
     const by = admittedSpeakers.filter(peer => named.includes(peer))
     const rest = admittedSpeakers.filter(peer => !named.includes(peer))
     const wake = extra.batch === undefined ? undefined : wakeOf(extra.batch)

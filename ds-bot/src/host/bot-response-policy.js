@@ -21,6 +21,7 @@
 // who sent it, whom it names and, for review fixes, the structured finding it carries.
 
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 export const RESPONSE_MODES = ['off', 'selected', 'all']
 // Group delivery, independent of who is allowed. Missing fields keep today's behavior:
@@ -299,7 +300,7 @@ export function install(rt) {
     }
   }
 
-  function check({ sender, recipient, room, result = false, resultSenders, named = true, idle = false, chain = [], event, finding, reviewFix = false, category, text, kind = 'message', parent, continuation = false }) {
+  function check({ sender, recipient, room, result = false, resultSenders, named = true, idle = false, chain = [], event, finding, reviewFix = false, category, text, kind = 'message', parent, continuation = false }, admittedFinding = false) {
     const decision = decideAuthors(sender, recipient, room, result ? resultSenders : undefined)
     let { allow, reason } = decision
     // A group @ can reach a Bot who did not list the sender, when both cards say
@@ -330,8 +331,8 @@ export function install(rt) {
       // silently read as a category the recipient rejects.
       else if (!result && !continuation && recipient.responsibility && category === undefined) reason = 'task-category-required'
       else if (!result && !continuation && recipient.responsibility && !recipient.responsibility.categories.includes(category)) reason = 'task-category-not-permitted'
-      else if (key !== undefined && (prior?.count ?? 0) >= FINDING_ATTEMPT_LIMIT) reason = 'finding-attempt-limit'
-      else if (key !== undefined && prior?.digest === digest(text)) reason = 'unchanged-finding'
+      else if (!admittedFinding && key !== undefined && (prior?.count ?? 0) >= FINDING_ATTEMPT_LIMIT) reason = 'finding-attempt-limit'
+      else if (!admittedFinding && key !== undefined && prior?.digest === digest(text)) reason = 'unchanged-finding'
       else if ((parent?.hops ?? 0) + (continuation ? 0 : 1) > BOT_HOP_LIMIT + headroom) reason = 'chain-hop-limit'
       else if ((tasks[parent?.task] ?? 0) >= BOT_TURN_LIMIT + headroom) reason = 'task-turn-limit'
       allow = reason === baseline
@@ -374,7 +375,9 @@ export function install(rt) {
       const attempt = findingKey(finding)
       // A queued failure notice can lose its routing before either the reserve or claim
       // returns to delivery. Keep the exact queue binding and route in this same write.
-      events[key] = options.queueBinding === undefined ? true : { binding: options.queueBinding, routing, status: true }
+      if (options.relayText !== undefined) {
+        events[key] = { relayBinding: relayBinding(options.relayText, finding), routing, status: true }
+      } else events[key] = options.queueBinding === undefined ? true : { binding: options.queueBinding, routing, status: true }
       // Re-insert so insertion order stays last-use order for compaction.
       const turns = (tasks[task] ?? 0) + 1
       delete tasks[task]
@@ -420,8 +423,22 @@ export function install(rt) {
     return run
   }
 
+  const relayBinding = (text, finding) => digest(JSON.stringify([text, findingKey(finding)]))
+  async function checkGroupRelay(options, routing) {
+    const { sender, recipient, room, text, finding } = options
+    const saved = typeof routing?.key === 'string' ? safety().events[routing.key] : undefined
+    if (saved?.status !== true || saved.relayBinding !== relayBinding(text, finding)
+      || routing.sender !== sender || routing.recipient !== recipient.id || routing.roomId !== room.id
+      || !isDeepStrictEqual(saved.routing, routing)) return { allow: false, reason: 'unrecorded-admission' }
+    // This exact finding was counted by delegate_work. The other guards, including
+    // the current policies, still apply; delivery claims the reservation once.
+    const decision = check(options, true)
+    if (!decision.allow) await advance(routing, true, 'taken')
+    return decision
+  }
+
   rt.botResponse = {
-    check, reserve, permitted, decide: decideBotResponse, log: () => [...log],
+    check: options => check(options), checkGroupRelay, reserve, permitted, decide: decideBotResponse, log: () => [...log],
     claim: routing => advance(routing, true, 'dispatched'),
     waiting: routing => {
       const entry = safety().events[routing.key]
