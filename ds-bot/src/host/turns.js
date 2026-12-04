@@ -1413,7 +1413,7 @@ export function install(rt) {
             ...(source.askedBy ? { askedBy: source.askedBy } : {}),
             ...(source.batch ? { batch: source.batch } : {}),
             ...(source.batchEnd ? { batchEnd: true } : {}),
-            ...(source.explicitDelegate ? { explicitDelegate: true } : {}),
+            ...(source.explicitDelegate ? { explicitDelegate: true, queuedDelegate: source.form === 'relay' && source.roomId === roomId } : {}),
             ...(source.callerExchangeId ? { callerExchangeId: source.callerExchangeId } : {}),
             ...(source.callerId ? { callerId: source.callerId } : {}),
             ...(source.parentBatchKey ? { parentBatchKey: source.parentBatchKey } : {}),
@@ -1865,7 +1865,7 @@ export function install(rt) {
           if (waiter !== undefined) {
             if (failure !== undefined) waiter.fail(failure)
             else {
-              waiter.setTurn?.(turn)
+              waiter.setTurn?.(turn, info.routing)
               waiter.resolve(reason?.kind === 'aborted' ? null : state.questions[id] !== undefined || state.views[id] !== undefined ? { answer: true, text: groupReply() } : groupReply())
             }
           } else if (!stopped && reason?.kind !== 'aborted') {

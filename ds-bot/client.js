@@ -427,6 +427,15 @@ var JA = {
   "you": "あなた",
   "Bot": "Bot",
   "a Bot": "Bot",
+  "Stopped result from {name}": "{name} からの停止した結果",
+  "Request to {name} did not start": "{name} への依頼は開始されませんでした",
+  "This queued request was saved by an older version and could not be verified.": "この待機中の依頼は古いバージョンで保存されたため、確認できませんでした。",
+  "It came back after this task reached its hop limit, so no turn started.": "このタスクがホップ上限に達した後に戻ってきたため、ターンは開始されませんでした。",
+  "It came back after this task used up its turns, so no turn started.": "このタスクがターン枠を使い切った後に戻ってきたため、ターンは開始されませんでした。",
+  "The response policy did not allow a new turn.": "応答ポリシーにより、新しいターンは開始されませんでした。",
+  "It was kept without starting a turn.": "ターンを開始せずに保持されました。",
+  "This problem was already tried twice, so no turn started.": "この問題はすでに二度試したため、ターンは開始されませんでした。",
+  "It came without the finding it fixes, so no turn started.": "修正対象の指摘が付いていなかったため、ターンは開始されませんでした。",
   "a group chat": "グループチャット",
   " and ": "、",
   "and": "と",
@@ -4172,6 +4181,15 @@ var KO = {
   you: "나",
   Bot: "Bot",
   "a Bot": "Bot",
+  "Stopped result from {name}": "{name}의 중지된 결과",
+  "Request to {name} did not start": "{name}에게 보낸 요청이 시작되지 않았습니다",
+  "This queued request was saved by an older version and could not be verified.": "이 대기 중인 요청은 이전 버전에서 저장되어 확인할 수 없습니다.",
+  "It came back after this task reached its hop limit, so no turn started.": "이 작업이 홉 한도에 도달한 뒤 돌아왔기에 턴이 시작되지 않았습니다.",
+  "It came back after this task used up its turns, so no turn started.": "이 작업이 턴 한도를 모두 쓴 뒤 돌아왔기에 턴이 시작되지 않았습니다.",
+  "The response policy did not allow a new turn.": "응답 정책이 새 턴을 허용하지 않았습니다.",
+  "It was kept without starting a turn.": "턴을 시작하지 않고 보관했습니다.",
+  "This problem was already tried twice, so no turn started.": "이 문제는 이미 두 번 시도했기에 턴이 시작되지 않았습니다.",
+  "It came without the finding it fixes, so no turn started.": "고칠 지적이 함께 오지 않아 턴이 시작되지 않았습니다.",
   "a group chat": "그룹 채팅",
   " and ": " 및 ",
   and: "및",
@@ -7961,6 +7979,15 @@ var ES = {
   you: "tú",
   Bot: "Bot",
   "a Bot": "un Bot",
+  "Stopped result from {name}": "Resultado detenido de {name}",
+  "Request to {name} did not start": "No se inició la solicitud a {name}",
+  "This queued request was saved by an older version and could not be verified.": "Esta solicitud en cola se guardó con una versión anterior y no se pudo verificar.",
+  "It came back after this task reached its hop limit, so no turn started.": "Volvió cuando esta tarea ya alcanzó su límite de saltos, así que no se inició ningún turno.",
+  "It came back after this task used up its turns, so no turn started.": "Volvió cuando esta tarea ya agotó sus turnos, así que no se inició ningún turno.",
+  "The response policy did not allow a new turn.": "La política de respuesta no permitió iniciar otro turno.",
+  "It was kept without starting a turn.": "Se guardó sin iniciar un turno.",
+  "This problem was already tried twice, so no turn started.": "Este problema ya se intentó dos veces, así que no se inició ningún turno.",
+  "It came without the finding it fixes, so no turn started.": "Llegó sin el hallazgo que corrige, así que no se inició ningún turno.",
   "a group chat": "un chat grupal",
   " and ": " y ",
   and: "y",
@@ -11749,6 +11776,15 @@ var FR = {
   "you": "vous",
   "Bot": "Bot",
   "a Bot": "un Bot",
+  "Stopped result from {name}": "Résultat arrêté de {name}",
+  "Request to {name} did not start": "La demande adressée à {name} n’a pas démarré",
+  "This queued request was saved by an older version and could not be verified.": "Cette demande en attente a été enregistrée par une version antérieure et n’a pas pu être vérifiée.",
+  "It came back after this task reached its hop limit, so no turn started.": "Il est revenu une fois la limite de sauts atteinte, donc aucun tour n’a démarré.",
+  "It came back after this task used up its turns, so no turn started.": "Il est revenu une fois les tours de cette tâche épuisés, donc aucun tour n’a démarré.",
+  "The response policy did not allow a new turn.": "La règle de réponse n’a pas autorisé de nouveau tour.",
+  "It was kept without starting a turn.": "Il a été conservé sans démarrer de tour.",
+  "This problem was already tried twice, so no turn started.": "Ce problème a déjà été traité deux fois, donc aucun tour n’a démarré.",
+  "It came without the finding it fixes, so no turn started.": "Il est arrivé sans l’anomalie qu’il corrige, donc aucun tour n’a démarré.",
   "a group chat": "une discussion de groupe",
   " and ": " et ",
   "and": "et",
@@ -15494,6 +15530,15 @@ var DE = {
   you: "dir",
   Bot: "Bot",
   "a Bot": "ein Bot",
+  "Stopped result from {name}": "Gestopptes Ergebnis von {name}",
+  "Request to {name} did not start": "Die Anfrage an {name} wurde nicht gestartet",
+  "This queued request was saved by an older version and could not be verified.": "Diese Anfrage wurde von einer älteren Version gespeichert und konnte nicht überprüft werden.",
+  "It came back after this task reached its hop limit, so no turn started.": "Es kam zurück, nachdem diese Aufgabe ihr Sprunglimit erreicht hatte; es wurde kein Zug gestartet.",
+  "It came back after this task used up its turns, so no turn started.": "Es kam zurück, nachdem diese Aufgabe ihre Züge aufgebraucht hatte; es wurde kein Zug gestartet.",
+  "The response policy did not allow a new turn.": "Die Antwortregeln erlaubten keinen neuen Zug.",
+  "It was kept without starting a turn.": "Es wurde ohne Start eines Zugs aufbewahrt.",
+  "This problem was already tried twice, so no turn started.": "Dieses Problem wurde bereits zweimal versucht; es wurde kein Zug gestartet.",
+  "It came without the finding it fixes, so no turn started.": "Es kam ohne den Befund, den es behebt; es wurde kein Zug gestartet.",
   "a group chat": "ein Gruppenchat",
   " and ": " und ",
   and: "und",
@@ -19151,6 +19196,15 @@ var ZH = {
   you: "你",
   Bot: "Bot",
   "a Bot": "一个 Bot",
+  "Stopped result from {name}": "来自 {name} 的已停止结果",
+  "Request to {name} did not start": "发给 {name} 的请求未启动",
+  "This queued request was saved by an older version and could not be verified.": "这个排队中的请求由旧版本保存，无法验证。",
+  "It came back after this task reached its hop limit, so no turn started.": "它返回时这件活已到达跳数上限，因此没有开始新回合。",
+  "It came back after this task used up its turns, so no turn started.": "它返回时这件活已用完回合额度，因此没有开始新回合。",
+  "The response policy did not allow a new turn.": "回复规则不允许开始新回合。",
+  "It was kept without starting a turn.": "它被保留下来，但没有开始新回合。",
+  "This problem was already tried twice, so no turn started.": "这个问题已经试过两次，因此没有开始新回合。",
+  "It came without the finding it fixes, so no turn started.": "它没有带上所修正的问题编号，因此没有开始新回合。",
   "a group chat": "一个群聊",
   " and ": "、",
   and: "和",
@@ -22595,7 +22649,7 @@ function bodyOf(def, paint, flat = false) {
     return "";
   }
 }
-var eyeMarkup = ([cx, cy, w, h97, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h97 / 2}" width="${w}" height="${h97}" rx="${w / 2}"/></g>`;
+var eyeMarkup = ([cx, cy, w, h98, tilt]) => `<g transform="translate(${cx} ${cy}) rotate(${tilt})"><rect class="bt-eye" x="${-w / 2}" y="${-h98 / 2}" width="${w}" height="${h98}" rx="${w / 2}"/></g>`;
 var maskBox = (size) => `maskUnits="userSpaceOnUse" x="${-size}" y="${-size}" width="${size * 3}" height="${size * 3}"`;
 var holes = (def, eyes) => `<rect x="${-def.size}" y="${-def.size}" width="${def.size * 3}" height="${def.size * 3}" fill="#fff"/>${eyes}`;
 var MASK_ID = "%MASK%";
@@ -24200,6 +24254,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     scheduleCreate: (task) => call2("schedule-create", task),
     scheduleDelete: (sessionId, id) => call2("schedule-delete", { sessionId, id }),
     schedulePause: (sessionId, id, active) => call2("schedule-pause", { sessionId, id, active }),
+    stoppedResults: (sessionId) => call2("stopped-results", { sessionId }),
     exchange: (a, b2) => call2("exchange", { a, b: b2 }).catch(() => []),
     exchangeText: (id, a, b2) => call2("exchange-text", { id, ...a !== void 0 && b2 !== void 0 ? { a, b: b2 } : {} }).catch(() => void 0),
     fileText: (file) => call2("file-text", { file }).catch(() => void 0),
@@ -24623,14 +24678,14 @@ var hslOf = (hex) => {
   if (hi === lo) return [0, 0, l];
   const d = hi - lo;
   const s = d / (1 - Math.abs(2 * l - 1));
-  const h97 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h97 < 0 ? h97 + 360 : h97, s, l];
+  const h98 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h98 < 0 ? h98 + 360 : h98, s, l];
 };
-var hexOfHsl = (h97, s, l) => {
+var hexOfHsl = (h98, s, l) => {
   const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h97 / 60 % 2 - 1));
+  const x = c * (1 - Math.abs(h98 / 60 % 2 - 1));
   const m = l - c / 2;
-  const rgb = h97 < 60 ? [c, x, 0] : h97 < 120 ? [x, c, 0] : h97 < 180 ? [0, c, x] : h97 < 240 ? [0, x, c] : h97 < 300 ? [x, 0, c] : [c, 0, x];
+  const rgb = h98 < 60 ? [c, x, 0] : h98 < 120 ? [x, c, 0] : h98 < 180 ? [0, c, x] : h98 < 240 ? [0, x, c] : h98 < 300 ? [x, 0, c] : [c, 0, x];
   return toHex(rgb.map((value) => (value + m) * 255));
 };
 var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
@@ -25519,12 +25574,12 @@ function liveSprings(apply2) {
     const dt = Math.min(0.5, Math.max(1e-3, (now2 - last) / 1e3));
     last = now2;
     const steps = Math.ceil(dt * 240);
-    const h97 = dt / steps;
+    const h98 = dt / steps;
     let moving = false;
     for (const [key, value] of values) {
       for (let index = 0; index < steps; index += 1) {
-        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h97;
-        value.x += value.v * h97;
+        value.v += (-value.k * (value.x - value.to) - value.c * value.v) * h98;
+        value.x += value.v * h98;
       }
       if (Math.abs(value.x - value.to) < 0.05 && Math.abs(value.v) < 1) {
         value.x = value.to;
@@ -28294,9 +28349,9 @@ var mirror = (made, s) => {
 };
 var at = (keys, k) => keys.map(([t2, v, e]) => [t2 * k, v, e]);
 var HOP = 0.84;
-function hopTracks(h97, pace = 1) {
+function hopTracks(h98, pace = 1) {
   return {
-    y: at([[0, 0], [0.1, 0.8, "out"], [0.3, -h97, "out"], [0.36, -h97, "linear"], [0.54, 0, "in"], [0.84, 0, "linear"]], pace),
+    y: at([[0, 0], [0.1, 0.8, "out"], [0.3, -h98, "out"], [0.36, -h98, "linear"], [0.54, 0, "in"], [0.84, 0, "linear"]], pace),
     sq: at([[0, 0], [0.1, 0.09, "out"], [0.2, -0.09, "out"], [0.36, 0, "inOut"], [0.54, 0, "linear"], [0.6, 0.12, "out"], [0.72, -0.035, "inOut"], [0.84, 0, "inOut"]], pace),
     pitch: at([[0, 0], [0.1, 3], [0.3, -4], [0.56, 2.5], [0.76, 0]], pace)
   };
@@ -28689,13 +28744,13 @@ function capsule(W, H) {
 }
 var LID_ROUND = 0.6;
 var EYE_POINTS = 56;
-function liddedEye(w, h97, top, bottom) {
+function liddedEye(w, h98, top, bottom) {
   const r = w / 2;
-  const a = Math.max(0, h97 / 2 - r);
-  const ry2 = Math.min(r, h97 / 2);
+  const a = Math.max(0, h98 / 2 - r);
+  const ry2 = Math.min(r, h98 / 2);
   const deepest = (lid) => [-r, 0, r].map((x) => lid.at(x));
-  const kTop = top ? Math.min(LID_ROUND * w, Math.max(0, Math.max(...deepest(top)) + h97 / 2)) : 0;
-  const kBottom = bottom ? Math.min(LID_ROUND * w, Math.max(0, h97 / 2 - Math.min(...deepest(bottom)))) : 0;
+  const kTop = top ? Math.min(LID_ROUND * w, Math.max(0, Math.max(...deepest(top)) + h98 / 2)) : 0;
+  const kBottom = bottom ? Math.min(LID_ROUND * w, Math.max(0, h98 / 2 - Math.min(...deepest(bottom)))) : 0;
   const body = (x, y) => a > 0 ? Math.hypot(x, Math.max(Math.abs(y) - a, 0)) - r : (Math.hypot(x / r, y / ry2) - 1) * ry2;
   const inside = (x, y) => {
     let d = body(x, y);
@@ -28703,10 +28758,10 @@ function liddedEye(w, h97, top, bottom) {
     if (bottom) d = smoothMax(d, bottom.distance(x, y, -1), kBottom);
     return d;
   };
-  const upper = top ? Math.max(-h97 / 2, top.at(0)) : -h97 / 2;
-  const lower = bottom ? Math.min(h97 / 2, bottom.at(0)) : h97 / 2;
+  const upper = top ? Math.max(-h98 / 2, top.at(0)) : -h98 / 2;
+  const lower = bottom ? Math.min(h98 / 2, bottom.at(0)) : h98 / 2;
   const cy = (upper + lower) / 2;
-  const reach = Math.hypot(w, h97);
+  const reach = Math.hypot(w, h98);
   const points = [];
   for (let i = 0; i < EYE_POINTS; i += 1) {
     const angle = Math.PI + 2 * Math.PI * i / EYE_POINTS;
@@ -28754,8 +28809,8 @@ function lidOf(y0, slope, bow, width) {
 }
 function smoothMax(a, b2, k) {
   if (k <= 0) return Math.max(a, b2);
-  const h97 = Math.max(k - Math.abs(a - b2), 0) / k;
-  return Math.max(a, b2) + h97 * h97 * k / 4;
+  const h98 = Math.max(k - Math.abs(a - b2), 0) / k;
+  return Math.max(a, b2) + h98 * h98 * k / 4;
 }
 function stroke(centerline, width, out) {
   const n = centerline.length / 2;
@@ -28802,11 +28857,11 @@ function eyePolygons(shape, W, H, side2, closed = 0) {
   const out = [];
   if (shape.kind === "capsule") {
     const w = W * shape.w;
-    const h97 = H * shape.h;
+    const h98 = H * shape.h;
     const inner = -side2;
-    const top = shape.top > 0 ? lidOf(-h97 / 2 + shape.top * h97, Math.tan(shape.topTilt * Math.PI / 180) * -inner, 0, w) : null;
-    const bottom = shape.bottom > 0 ? lidOf(h97 / 2 - shape.bottom * h97, Math.tan(shape.bottomTilt * Math.PI / 180) * -inner, shape.bottomCurve * h97, w) : null;
-    const points = top || bottom ? liddedEye(w, h97, top, bottom) : capsule(w, h97);
+    const top = shape.top > 0 ? lidOf(-h98 / 2 + shape.top * h98, Math.tan(shape.topTilt * Math.PI / 180) * -inner, 0, w) : null;
+    const bottom = shape.bottom > 0 ? lidOf(h98 / 2 - shape.bottom * h98, Math.tan(shape.bottomTilt * Math.PI / 180) * -inner, shape.bottomCurve * h98, w) : null;
+    const points = top || bottom ? liddedEye(w, h98, top, bottom) : capsule(w, h98);
     for (let i = 0; i < points.length; i += 2) {
       points[i] += shape.dx * W;
       points[i + 1] += shape.dy * H;
@@ -29165,11 +29220,11 @@ var Avatar = class {
       const w = w0 * settle;
       let rest = dt;
       while (rest > 0) {
-        const h97 = Math.min(rest, 1 / 240);
+        const h98 = Math.min(rest, 1 / 240);
         const a = w * w * (spring2.target - spring2.x) - 2 * zeta * w * spring2.v;
-        spring2.v += a * h97;
-        spring2.x += spring2.v * h97;
-        rest -= h97;
+        spring2.v += a * h98;
+        spring2.x += spring2.v * h98;
+        rest -= h98;
       }
       if (Math.abs(spring2.target - spring2.x) > 1e-3 || Math.abs(spring2.v) > 1e-3) moving = true;
       else {
@@ -29507,8 +29562,8 @@ function capsule2(a, b2, r) {
   const ba = sub(b2, a);
   return (p) => {
     const pa = sub(p, a);
-    const h97 = Math.max(0, Math.min(1, dot(pa, ba) / dot(ba, ba)));
-    return len(sub(pa, ba.map((v) => v * h97))) - r;
+    const h98 = Math.max(0, Math.min(1, dot(pa, ba) / dot(ba, ba)));
+    return len(sub(pa, ba.map((v) => v * h98))) - r;
   };
 }
 function roundCone(a, b2, r1, r2) {
@@ -29548,8 +29603,8 @@ var box2 = (cx, cy, hx, hy) => (x, y) => {
 };
 var circle2 = (cx, cy, r) => (x, y) => Math.hypot(x - cx, y - cy) - r;
 var smin = (k, ...parts) => (p) => parts.map((f) => f(p)).reduce((a, b2) => {
-  const h97 = Math.max(k - Math.abs(a - b2), 0) / k;
-  return Math.min(a, b2) - h97 * h97 * k / 4;
+  const h98 = Math.max(k - Math.abs(a - b2), 0) / k;
+  return Math.min(a, b2) - h98 * h98 * k / 4;
 });
 var clipBelow = (f, y) => (p) => Math.max(f(p), y - p[1]);
 function flatten(d) {
@@ -29690,8 +29745,8 @@ function polygonDistance(loops, x, y) {
       const [x2, y2] = loop2[a];
       const dx = x2 - x1;
       const dy = y2 - y1;
-      const h97 = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
-      best = Math.min(best, Math.hypot(x - x1 - dx * h97, y - y1 - dy * h97));
+      const h98 = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
+      best = Math.min(best, Math.hypot(x - x1 - dx * h98, y - y1 - dy * h98));
       if (y1 > y !== y2 > y && x < x1 + (y - y1) * dx / dy) inside = !inside;
     }
   }
@@ -29816,8 +29871,8 @@ function createModels({ grid = 260 } = {}) {
         const outer = circle2(0.06, 0, 0.88)(x, y);
         const inner = circle2(-0.52, 0.24, 0.69)(x, y);
         const k = 0.14;
-        const h97 = Math.max(k - Math.abs(outer + inner), 0) / k;
-        return Math.max(outer, -inner) + h97 * h97 * k / 4;
+        const h98 = Math.max(k - Math.abs(outer + inner), 0) / k;
+        return Math.max(outer, -inner) + h98 * h98 * k / 4;
       }, 0.14, 0.22),
       eyes: [[0.14, -0.1], [0.48, -0.1]],
       eye: 0.82
@@ -41898,14 +41953,14 @@ var hslOf2 = (hex) => {
   if (hi === lo) return [0, 0, l];
   const d = hi - lo;
   const s = d / (1 - Math.abs(2 * l - 1));
-  const h97 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h97 < 0 ? h97 + 360 : h97, s, l];
+  const h98 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h98 < 0 ? h98 + 360 : h98, s, l];
 };
-var hexOfHsl2 = (h97, s, l) => {
+var hexOfHsl2 = (h98, s, l) => {
   const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h97 / 60 % 2 - 1));
+  const x = c * (1 - Math.abs(h98 / 60 % 2 - 1));
   const m = l - c / 2;
-  const rgb = h97 < 60 ? [c, x, 0] : h97 < 120 ? [x, c, 0] : h97 < 180 ? [0, c, x] : h97 < 240 ? [0, x, c] : h97 < 300 ? [x, 0, c] : [c, 0, x];
+  const rgb = h98 < 60 ? [c, x, 0] : h98 < 120 ? [x, c, 0] : h98 < 180 ? [0, c, x] : h98 < 240 ? [0, x, c] : h98 < 300 ? [x, 0, c] : [c, 0, x];
   return toHex2(rgb.map((value) => (value + m) * 255));
 };
 var MAP = {
@@ -41986,8 +42041,8 @@ function parseVscodeTheme(text, fallbackLabel = "VS Code theme") {
     else if (textReplaced && contrast(mode.text, mode[key]) < READABLE) mode[key] = canvas;
   }
   const flipped = hexOfHsl2(...(() => {
-    const [h97, s, l] = hslOf2(canvas);
-    return [h97, s, 1 - l];
+    const [h98, s, l] = hslOf2(canvas);
+    return [h98, s, 1 - l];
   })());
   const other = deriveThemeMode(flipped, mode.accent, dark ? "light" : "dark");
   const label = typeof parsed.name === "string" && parsed.name.trim() !== "" ? parsed.name.trim() : fallbackLabel;
@@ -58217,11 +58272,11 @@ var FileIcon2 = icon(["M6 3.5h5.2a1 1 0 0 1 .7.3l2.3 2.3a1 1 0 0 1 .3.7V15a1.5 1
 var PasteIcon = icon(["M7.5 3.75h5a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-1a1 1 0 0 1 1-1z", "M6.5 5.25H6A1.5 1.5 0 0 0 4.5 6.75v8A1.5 1.5 0 0 0 6 16.25h8a1.5 1.5 0 0 0 1.5-1.5v-8A1.5 1.5 0 0 0 14 5.25h-.5"]);
 function siteMatchesHost(site, host) {
   const s = String(site ?? "").replace(/^\.+/, "").toLowerCase();
-  const h97 = String(host ?? "").replace(/^\.+/, "").toLowerCase();
-  if (!s || !h97) return false;
-  if (s === h97) return true;
-  if (s.includes(".") && h97.endsWith(`.${s}`)) return true;
-  if (h97.includes(".") && s.endsWith(`.${h97}`)) return true;
+  const h98 = String(host ?? "").replace(/^\.+/, "").toLowerCase();
+  if (!s || !h98) return false;
+  if (s === h98) return true;
+  if (s.includes(".") && h98.endsWith(`.${s}`)) return true;
+  if (h98.includes(".") && s.endsWith(`.${h98}`)) return true;
   return false;
 }
 var hostOfUrl = (url) => {
@@ -78941,6 +78996,89 @@ function watchBotCompletions({ roster, sessions, statuses, unread, ui }) {
   };
 }
 
+// src/client/stopped-result-dock.js
+var import_react103 = require("react");
+var EMPTY4 = [];
+function reasonFor2(reason, request) {
+  if (request && reason === "unrecorded-admission") return t("This queued request was saved by an older version and could not be verified.");
+  switch (reason) {
+    case "chain-hop-limit":
+      return t("It came back after this task reached its hop limit, so no turn started.");
+    case "task-turn-limit":
+      return t("It came back after this task used up its turns, so no turn started.");
+    case "finding-attempt-limit":
+      return t("This problem was already tried twice, so no turn started.");
+    case "finding-identity-required":
+      return t("It came without the finding it fixes, so no turn started.");
+    case "recipient-off":
+    case "recipient-not-selected":
+    case "group-off":
+    case "group-not-selected":
+      return t("The response policy did not allow a new turn.");
+    default:
+      return t("It was kept without starting a turn.");
+  }
+}
+function StoppedResultCard({ item }) {
+  const titleId = (0, import_react103.useId)();
+  const fromName = item.fromName ?? t("a Bot");
+  const ref = item.workRef ? `#${item.workRef}` : "";
+  return (0, import_react103.createElement)(
+    "section",
+    { className: "bt-q bt-q-raised bt-work-pause", role: "group", "aria-labelledby": titleId },
+    (0, import_react103.createElement)(
+      "div",
+      { className: "bt-q-head" },
+      (0, import_react103.createElement)(
+        "div",
+        { className: "bt-q-text" },
+        (0, import_react103.createElement)(
+          "p",
+          { className: "bt-q-title", id: titleId },
+          ref ? (0, import_react103.createElement)("span", { className: "bt-tag", style: { marginRight: "6px" } }, ref) : null,
+          item.request ? t("Request to {name} did not start", { name: fromName }) : t("Stopped result from {name}", { name: fromName })
+        ),
+        (0, import_react103.createElement)("div", { className: "bt-q-detail" }, reasonFor2(item.reason, item.request)),
+        item.text ? (0, import_react103.createElement)("div", { className: "bt-work-pause-goal", style: { whiteSpace: "pre-wrap" } }, item.text) : null
+      )
+    )
+  );
+}
+function StoppedResultDock({ sessionId, useRoster, actions, enabled }) {
+  const isChat = useRoster((roster) => enabled ?? (roster.byId?.[sessionId] !== void 0 || roster.roomsById?.[sessionId] !== void 0));
+  const [loaded, setLoaded] = (0, import_react103.useState)(null);
+  (0, import_react103.useEffect)(() => {
+    if (!isChat || typeof actions.stoppedResults !== "function") return void 0;
+    let stop = false;
+    let timer2;
+    let seen = "";
+    const load = async () => {
+      const result = await actions.stoppedResults(sessionId).catch(() => null);
+      if (stop) return;
+      if (Array.isArray(result)) {
+        const key = JSON.stringify(result);
+        if (key !== seen) {
+          seen = key;
+          setLoaded({ sessionId, items: result });
+        }
+      }
+      timer2 = setTimeout(load, document.hidden ? 15e3 : 3e3);
+    };
+    void load();
+    return () => {
+      stop = true;
+      clearTimeout(timer2);
+    };
+  }, [actions, isChat, sessionId]);
+  const items = isChat && loaded?.sessionId === sessionId ? loaded.items : EMPTY4;
+  if (items.length === 0) return null;
+  return (0, import_react103.createElement)(
+    "div",
+    { style: { maxHeight: "min(32vh, 240px)", overflowY: "auto" } },
+    items.toReversed().map((item) => (0, import_react103.createElement)(StoppedResultCard, { key: item.id, item }))
+  );
+}
+
 // src/client/index.js
 var inject = ["sessions", "uiWorkspace", "uiConversation", "uiSession", "slots", "theme", "layout"];
 var WINDOWS = globalThis.navigator?.userAgentData?.platform === "Windows" || /^Win/u.test(globalThis.navigator?.platform ?? "");
@@ -80540,6 +80678,7 @@ function apply(ctx) {
     () => shadow("conversation.input.dock", { id: "bot-mail", order: -88, inject: face }, MailDock),
     () => shadow("conversation.input.dock", { id: "bot-cloud-handoff", order: -87, inject: face }, CloudHandoffDock),
     () => shadow("conversation.input.dock", { id: "bot-work-pause", order: -86, inject: face }, WorkPauseDock),
+    () => shadow("conversation.input.dock", { id: "bot-stopped-result", order: -85.5, inject: face }, StoppedResultDock),
     () => shadow("conversation.input.dock", { id: "bot-handoff", order: -85, inject: face }, HandoffDock),
     () => shadow("conversation.input.dock", { id: "bot-computer-handoff", order: -84, inject: face }, ComputerHandoffDock),
     () => shadow("conversation.input.dock", { id: "bot-computer-app", order: -83, inject: face }, AppAccessDock),

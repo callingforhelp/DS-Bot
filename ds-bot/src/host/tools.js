@@ -214,12 +214,14 @@ export function install(rt) {
     return `Not sent: ${target.name} is not in "${room.name}", and work for this group stays in it. Ask the user to add ${target.name} to the group${add}.`
   }
 
-  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, routing, category, finding, reviewFix } = {}) => {
-    if (waitsOnMember(state.roomBatches, room.id, sender.id, target.id)) refuse(`Not sent: ${target.name} is already waiting for your result. Write the result or blocking question in your reply.`)
-    const call = `@${target.name}`
+  const groupCallText = (room, target, message) => {
     const everyone = room.members.map(rt.botOf).filter(Boolean)
     const alreadyCalls = mentionSpans(message, everyone).some(span => !span.all && span.bot?.id === target.id)
-    const posted = await rt.postToRoom(room, sender, alreadyCalls ? message : `${call} ${message}`, {
+    return alreadyCalls ? message : `@${target.name} ${message}`
+  }
+  const callInGroup = async (room, sender, target, message, follows, { worked = false, callerExchangeId, callerId, parentBatchKey, routing, category, finding, reviewFix } = {}) => {
+    if (waitsOnMember(state.roomBatches, room.id, sender.id, target.id)) refuse(`Not sent: ${target.name} is already waiting for your result. Write the result or blocking question in your reply.`)
+    const posted = await rt.postToRoom(room, sender, message, {
       progress: true,
       explicitDelegate: true,
       ...(worked ? { worked: true } : {}),
@@ -720,9 +722,11 @@ export function install(rt) {
         const callerWorked = (rt.live.get(exec.agent?.id)?.workToolCount ?? 0) > 0
         const parentBatchKey = rt.activeRoomBatchKey?.(exec.agent?.id, trigger)
         const send = async () => {
-          const options = responseRequest(exec, sender, target, room, args, text.trim())
-          const routing = await reserveResponse(options)
-          const receipt = await callInGroup(room, sender, target, text.trim(), followUp, {
+          const goal = text.trim()
+          const relayText = groupCallText(room, target, goal)
+          const options = responseRequest(exec, sender, target, room, args, goal)
+          const routing = await reserveResponse({ ...options, relayText })
+          const receipt = await callInGroup(room, sender, target, relayText, followUp, {
             worked: callerWorked,
             callerExchangeId: trigger?.exchangeId,
             callerId: trigger?.askedBy,

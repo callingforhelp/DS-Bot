@@ -21,6 +21,7 @@
 // who sent it, whom it names and, for review fixes, the structured finding it carries.
 
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 export const RESPONSE_MODES = ['off', 'selected', 'all']
 // Group delivery, independent of who is allowed. Missing fields keep today's behavior:
@@ -32,8 +33,14 @@ export const FINDING_ATTEMPT_LIMIT = 2
 
 const LOG_MAX = 200
 const LOGGED_MAX = 2000
-export const BOT_TURN_LIMIT = 8
 export const BOT_HOP_LIMIT = 6
+export const BOT_TURN_LIMIT = 8
+export const BOT_HOP_LIMIT_MAX = 16
+const HOPS_PER_NEW_FINDING = 2
+const MAX_FINDINGS = 1 + (BOT_HOP_LIMIT_MAX - BOT_HOP_LIMIT) / HOPS_PER_NEW_FINDING
+// The first finding identifies the problem, not progress away from it. Keep the
+// existing turn headroom for fan-out, with a hard maximum of 18 turns per task.
+const headroomFor = findings => HOPS_PER_NEW_FINDING * Math.max(0, Math.min(MAX_FINDINGS, findings.length) - 1)
 const WARN_EVERY_MS = 60_000
 
 // Bounded retention for the saved admission tables. Pending admissions (true or
@@ -196,6 +203,26 @@ export function decideBotResponse({ sender, recipient, room }) {
 
 const digest = text => createHash('sha256').update(String(text ?? '')).digest('hex')
 const findingKey = finding => (finding?.pr && finding.commit && finding.id ? digest(JSON.stringify([finding.pr, finding.commit, finding.id])) : undefined)
+
+function progressKey(finding) {
+  if (findingKey(finding) === undefined) return undefined
+  const match = /^(?:https:\/\/github\.com\/)?([\w.-]+\/[\w.-]+)(?:#|\/pull\/)(\d+)\/?$/i.exec(finding.pr)
+  if (!match || !/[1-9]/.test(match[2])) return undefined
+  // Canonicalize common spellings without changing the original exact-commit guard.
+  return digest(JSON.stringify([match[1].toLowerCase(), match[2].replace(/^0+/, ''), finding.id]))
+}
+
+const PROGRESS_KEY = /^[0-9a-f]{64}$/
+function progressFor(parent, finding) {
+  // Only the host's admitted route carries this field; the tool supplies the finding,
+  // never the accumulated budget. Anything unreadable or over-long is dropped, so a
+  // saved or forwarded route can never carry more headroom than the hard maximum.
+  const saved = Array.isArray(parent?.reviewProgress) ? parent.reviewProgress : []
+  const prior = [...new Set(saved.filter(key => typeof key === 'string' && PROGRESS_KEY.test(key)))].slice(-MAX_FINDINGS)
+  const key = progressKey(finding)
+  return key !== undefined && prior.length < MAX_FINDINGS && !prior.includes(key) ? [...prior, key] : prior
+}
+
 export const findingOf = ({ pr, commit, id } = {}) => {
   const clean = value => (typeof value === 'string' && value.trim() !== '' && value.trim().length <= 120 ? value.trim() : undefined)
   const sha = clean(commit)
@@ -243,6 +270,15 @@ export function install(rt) {
   const eventKey = (sender, recipient, room, event) => digest(JSON.stringify([sender, recipient.id, room?.id ?? '', event]))
 
   const nameOf = id => rt.botOf?.(id)?.name
+  const decideAuthors = (sender, recipient, room, others) => {
+    const baseline = decideBotResponse({ sender, recipient, room })
+    if (!baseline.allow || !Array.isArray(others)) return baseline
+    for (const author of others) {
+      const decision = decideBotResponse({ sender: author, recipient, room })
+      if (!decision.allow) return decision
+    }
+    return baseline
+  }
 
   const record = (entry, key) => {
     if (key !== undefined) {
@@ -264,8 +300,8 @@ export function install(rt) {
     }
   }
 
-  function check({ sender, recipient, room, result = false, named = true, idle = false, chain = [], event, finding, reviewFix = false, category, text, kind = 'message', parent, continuation = false }) {
-    const decision = decideBotResponse({ sender, recipient, room })
+  function check({ sender, recipient, room, result = false, resultSenders, named = true, idle = false, chain = [], event, finding, reviewFix = false, category, text, kind = 'message', parent, continuation = false }, admittedFinding = false) {
+    const decision = decideAuthors(sender, recipient, room, result ? resultSenders : undefined)
     let { allow, reason } = decision
     // A group @ can reach a Bot who did not list the sender, when both cards say
     // mentions from anyone count. Off still refuses, and so does the stricter card.
@@ -283,6 +319,7 @@ export function install(rt) {
       const key = findingKey(finding)
       const { events, findings, tasks } = safety()
       const prior = findings[key]
+      const headroom = headroomFor(progressFor(parent, continuation ? undefined : finding))
       if (!result && decision.explicit && !named && !hearsWithoutMention(recipient, sender, room)) reason = 'no-designated-recipient'
       else if (!result && decision.explicit && idle) reason = 'acknowledgment-or-status'
       else if (!result && decision.explicit && chain.includes(recipient.id)) reason = 'circular-chain'
@@ -292,14 +329,12 @@ export function install(rt) {
       // A responsibility preset names the work its Bot takes. The sender states the
       // category; an omitted one is refused with the accepted list, so it is never
       // silently read as a category the recipient rejects.
-      else if (!result && !continuation && recipient.responsibility) {
-        if (category === undefined) reason = 'task-category-required'
-        else if (!recipient.responsibility.categories.includes(category)) reason = 'task-category-not-permitted'
-      }
-      else if (key !== undefined && (prior?.count ?? 0) >= FINDING_ATTEMPT_LIMIT) reason = 'finding-attempt-limit'
-      else if (key !== undefined && prior?.digest === digest(text)) reason = 'unchanged-finding'
-      else if ((parent?.hops ?? 0) + (continuation ? 0 : 1) > BOT_HOP_LIMIT) reason = 'chain-hop-limit'
-      else if ((tasks[parent?.task] ?? 0) >= BOT_TURN_LIMIT) reason = 'task-turn-limit'
+      else if (!result && !continuation && recipient.responsibility && category === undefined) reason = 'task-category-required'
+      else if (!result && !continuation && recipient.responsibility && !recipient.responsibility.categories.includes(category)) reason = 'task-category-not-permitted'
+      else if (!admittedFinding && key !== undefined && (prior?.count ?? 0) >= FINDING_ATTEMPT_LIMIT) reason = 'finding-attempt-limit'
+      else if (!admittedFinding && key !== undefined && prior?.digest === digest(text)) reason = 'unchanged-finding'
+      else if ((parent?.hops ?? 0) + (continuation ? 0 : 1) > BOT_HOP_LIMIT + headroom) reason = 'chain-hop-limit'
+      else if ((tasks[parent?.task] ?? 0) >= BOT_TURN_LIMIT + headroom) reason = 'task-turn-limit'
       allow = reason === baseline
     }
     if (sender != null) {
@@ -309,10 +344,16 @@ export function install(rt) {
     return { allow, reason, explicit: decision.explicit }
   }
 
+  function serialize(operation) {
+    const run = writing.then(operation)
+    writing = run.catch(() => {})
+    return run
+  }
+
   // Serialize check and write together. A crash after the write burns the reservation,
   // so an outcome that might already have reached an inbox cannot start work twice.
   function reserve(options) {
-    const run = writing.then(async () => {
+    return serialize(async () => {
       const { sender, recipient, room, finding, text, parent, continuation } = options
       const event = options.event ?? randomUUID()
       const key = sender == null ? undefined : eventKey(sender, recipient, room, event)
@@ -327,17 +368,22 @@ export function install(rt) {
       const task = parent?.task ?? randomUUID()
       const priorTrail = parent?.trail ?? []
       const trail = continuation ? priorTrail : options.result ? priorTrail.slice(0, -1) : [...priorTrail, sender]
+      const reviewProgress = progressFor(parent, continuation ? undefined : finding)
       const routing = {
-        task, key, sender, recipient: recipient.id, trail, hops: (parent?.hops ?? 0) + (continuation ? 0 : 1),
+        task, key, sender, recipient: recipient.id, trail, reviewProgress,
+        hops: (parent?.hops ?? 0) + (continuation ? 0 : 1),
         ...(options.category === undefined ? {} : { category: options.category }), result: options.result === true,
         ...(room ? { roomId: room.id } : {}),
         ...(options.roomMember ? { roomMember: true } : {}),
+        ...(options.result && Array.isArray(options.resultSenders) ? { resultSenders: options.resultSenders } : {}),
         ...(continuation ? { continuation: true } : {}),
       }
       const attempt = findingKey(finding)
       // A queued failure notice can lose its routing before either the reserve or claim
       // returns to delivery. Keep the exact queue binding and route in this same write.
-      events[key] = options.queueBinding === undefined ? true : { binding: options.queueBinding, routing, status: true }
+      if (options.relayText !== undefined) {
+        events[key] = { relayBinding: relayBinding(options.relayText, finding), routing, status: true }
+      } else events[key] = options.queueBinding === undefined ? true : { binding: options.queueBinding, routing, status: true }
       // Re-insert so insertion order stays last-use order for compaction.
       const turns = (tasks[task] ?? 0) + 1
       delete tasks[task]
@@ -351,15 +397,15 @@ export function install(rt) {
       await rt.save?.({ required: true })
       return { ...decision, routing }
     })
-    writing = run.catch(() => {})
-    return run
   }
 
+  const LEGACY_REFUSAL = 'refusing-legacy-relay'
   const permitted = (routing, recipient) => {
     const room = rt.roomOf?.(routing.roomId)
-    if (routing.recipient !== recipient?.id || !safety().events[routing.key]) return { allow: false, reason: 'unrecorded-admission' }
+    const entry = safety().events[routing.key]
+    if (routing.recipient !== recipient?.id || !entry || entry?.status === LEGACY_REFUSAL) return { allow: false, reason: 'unrecorded-admission' }
     if (routing.roomId !== undefined && (!room || (routing.roomMember && !room.members.includes(recipient.id)))) return { allow: false, reason: 'left-group' }
-    const decision = decideBotResponse({ sender: routing.sender, recipient, room })
+    const decision = decideAuthors(routing.sender, recipient, room, routing.result ? routing.resultSenders : undefined)
     // A continuation stays inside the task it already belongs to, so the recipient's
     // categories are not a second gate; the reserve that admitted it checked them for
     // new work, and a goal check or a resumed delivery must still reach its Bot.
@@ -371,7 +417,7 @@ export function install(rt) {
   }
 
   function advance(routing, previous, next) {
-    const run = writing.then(async () => {
+    return serialize(async () => {
       const events = safety().events
       const entry = events[routing.key]
       if ((entry?.status ?? entry) !== previous) return false
@@ -379,12 +425,66 @@ export function install(rt) {
       await rt.save?.({ required: true })
       return true
     })
-    writing = run.catch(() => {})
-    return run
+  }
+
+  const relayBinding = (text, finding) => digest(JSON.stringify([text, findingKey(finding)]))
+  const matchesGroupRoute = ({ sender, recipient, room }, routing) => typeof routing?.key === 'string'
+    && routing.sender === sender && routing.recipient === recipient.id && routing.roomId === room.id
+  const legacyReservation = routing => routing.roomMember === true && PROGRESS_KEY.test(routing.key)
+    && safety().events[routing.key] === true
+
+  const legacyGroupRefusals = () => {
+    const events = Object.entries(state.botRouting?.events ?? {})
+    return {
+      mayHavePending: events.some(([, entry]) => entry === true),
+      staged: events.flatMap(([key, entry]) => entry?.status === LEGACY_REFUSAL ? [{ key, ...entry.queue }] : []),
+    }
+  }
+
+  function stageLegacyGroupRefusal(options, routing, queue, writeRefusal) {
+    return serialize(async () => {
+      if (!matchesGroupRoute(options, routing) || !legacyReservation(routing)) return false
+      if (!await writeRefusal()) return false
+      // The receipt is durable. Seal this one reservation before touching DSH's
+      // inbox; keep its exact queue identity until the cancellation is durable too.
+      safety().events[routing.key] = { status: LEGACY_REFUSAL, queue }
+      await rt.save?.({ required: true })
+      return true
+    })
+  }
+
+  function checkGroupRelay(options, routing, { legacyQueued = false, onRefused } = {}) {
+    return serialize(async () => {
+      const { text, finding } = options
+      const unrecorded = { allow: false, reason: 'unrecorded-admission' }
+      if (!matchesGroupRoute(options, routing)) return unrecorded
+      const saved = safety().events[routing.key]
+      const refuseReservation = async (decision) => {
+        // A restart after publishing, but before retiring the reservation, can only
+        // republish the same receipt. A replay of a retired reservation cannot run.
+        await onRefused?.(decision.reason)
+        safety().events[routing.key] = 'taken'
+        await rt.save?.({ required: true })
+        return onRefused === undefined ? decision : { ...decision, reported: true }
+      }
+      if (legacyQueued && onRefused !== undefined && legacyReservation(routing)) {
+        // The old on-disk value has no request binding. Only the host's queued relay
+        // can name that exact reservation for retirement. It is never proof to run it.
+        return refuseReservation(unrecorded)
+      }
+      if (saved?.status !== true || saved.relayBinding !== relayBinding(text, finding)
+        || !isDeepStrictEqual(saved.routing, routing)) return unrecorded
+      // This exact finding was counted by delegate_work. The other guards, including
+      // the current policies, still apply; delivery claims the reservation once.
+      const decision = check(options, true)
+      return decision.allow ? decision : refuseReservation(decision)
+    })
   }
 
   rt.botResponse = {
-    check, reserve, permitted, decide: decideBotResponse, log: () => [...log],
+    check: options => check(options), checkGroupRelay, reserve, permitted, decide: decideBotResponse, log: () => [...log],
+    legacyGroupRefusals, stageLegacyGroupRefusal,
+    finishLegacyGroupRefusal: key => advance({ key }, LEGACY_REFUSAL, 'taken'),
     claim: routing => advance(routing, true, 'dispatched'),
     waiting: routing => {
       const entry = safety().events[routing.key]

@@ -251,6 +251,32 @@ const view = (prefs, ready = true, question, { ui = {}, roster: rosterExtras = {
   }
 }
 
+test('native Bot chat shows the stopped result once and reloads it only for its conversation', async () => {
+  const item = { id: 'reply:stopped', fromName: 'Writer', workRef: 'W2', reason: 'recipient-off', text: 'The fixture passes at 0.700 in.' }
+  const requests = []
+  const actions = { stoppedResults: async id => { requests.push(id); return id === 'current-part' ? [item] : [] } }
+  const roster = { byId: { b1: { id: 'b1', name: 'Caller', sessionId: 'current-part' }, b2: { id: 'b2', name: 'Other' } } }
+  const check = async (sessionId, expected) => {
+    const chat = view({}, true, undefined, { sessionId, roster, actions })
+    try {
+      await tick()
+      const tree = chat.tree()
+      const cards = all(tree, node => node.type === 'section' && node.props.className?.includes('bt-work-pause'))
+      assert.equal(cards.length, expected)
+      if (expected) {
+        const text = node => typeof node === 'string' ? node : (Array.isArray(node) ? node.map(text).join(' ') : text(node?.props?.children ?? []))
+        for (const line of ['#W2', 'Stopped result from Writer', 'The response policy did not allow a new turn.', item.text]) {
+          assert.equal(text(tree).split(line).length - 1, 1, line)
+        }
+      }
+    } finally { chat.unmount() }
+  }
+  await check('b1', 1)
+  await check('b2', 0)
+  await check('b1', 1)
+  assert.deepEqual(requests, ['current-part', 'b2', 'current-part'])
+})
+
 test('with Enter sending on, a plain Enter sends the draft and clears it', async () => {
   const { sent, tree } = view({ enterToSend: true })
   const event = enter()

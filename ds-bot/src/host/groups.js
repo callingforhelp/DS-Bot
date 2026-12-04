@@ -35,7 +35,7 @@ import { createRoomReports } from './room-reports.js'
 import { failureLine } from './turns.js'
 import { parseBook } from './ledger.js'
 import { addressedMembers, roomNote, roomRequest, roomResult } from './room-message.js'
-import { BotResponseRefusal, newTaskContext, reviewFixOf } from './bot-response-policy.js'
+import { BotResponseRefusal, findingOf, newTaskContext, reviewFixOf } from './bot-response-policy.js'
 
 const ROOM_LOG_MAX = 60
 const ROOM_FIRST_LOOK = 12
@@ -839,24 +839,41 @@ export function install(rt) {
       finding: post.finding,
       idle: isIdleRelayText(text ?? '', everyone, []),
       named: (mentionsOf(post, everyone) ?? mentionsIn(text ?? '', everyone)).found,
+      relay: post.explicitDelegate === true || post.admitted !== undefined ? post.admitted ?? {} : undefined,
       text,
     }
   }
-  const admitCallees = (room, sender, callees, input, { kind = 'call' } = {}) => {
+  async function publishGroupRequestRefusal(room, sender, peer, exchangeId, seq, reason) {
+    await rt.ledger.written(bookOf(room.id))
+    await rt.publishStoppedResult({
+      toId: sender.id, sessionId: rt.sessionOfRoom(room), roomId: room.id,
+      exchangeId: `group-request:${exchangeId}:${peer.id}`, fromName: peer.name,
+      text: '', workRef: `G${seq}`, reason, request: true,
+    })
+  }
+
+  const admitCallees = async (room, sender, callees, input, { kind = 'call', post } = {}) => {
     const allowed = []
     for (const peer of callees) {
       const returning = input.upstream !== undefined && peer.id === input.upstream
-      const decision = rt.botResponse.check({
+      const options = {
         sender: sender.id, recipient: peer, room, result: returning,
         named: input.named.includes(peer), idle: input.idle,
         chain: input.trail, text: input.text, kind, parent: input.parent,
         reviewFix: input.reviewFix, category: input.category, finding: input.finding,
-      })
+      }
+      const onRefused = post?.relayRequestSeq === undefined ? undefined
+        : reason => publishGroupRequestRefusal(room, sender, peer, post.exchangeId, post.relayRequestSeq, reason)
+      const legacyQueued = post?.queuedDelegate === true && post.route?.kind === 'request'
+        && post.route.to?.length === 1 && post.route.to[0] === peer.id
+        && input.reviewFix === true && input.finding !== undefined
+      const decision = input.relay === undefined ? rt.botResponse.check(options)
+        : await rt.botResponse.checkGroupRelay(options, input.relay[peer.id], { legacyQueued, onRefused })
       if (decision.allow) {
         allowed.push(peer)
         continue
       }
-      if (decision.reason === 'task-category-required' || decision.reason === 'task-category-not-permitted') {
+      if (!decision.reported && (decision.reason === 'task-category-required' || decision.reason === 'task-category-not-permitted')) {
         noteCategoryRefusal(room, sender, peer, decision.reason, input.category)
       }
     }
@@ -1326,6 +1343,7 @@ export function install(rt) {
         batch.done.push(...prev.done)
         batch.doneIds.push(...(prev.doneIds ?? []))
         batch.results.push(...prev.results)
+        if (prev.resultRoutes !== undefined) batch.resultRoutes = { ...prev.resultRoutes, ...batch.resultRoutes }
         batch.worked ||= prev.worked
         if (prev.returnRequested) batch.returnRequested = true
         if (batch.parentBatchKey === undefined && prev.parentBatchKey !== undefined) batch.parentBatchKey = prev.parentBatchKey
@@ -1447,6 +1465,12 @@ export function install(rt) {
     batch.results.push({ name, seq })
     saveSoon()
   }
+  const rememberResultRoute = (room, batch, member, routing) => {
+    if (routing?.recipient === member.id && routing.roomId === room.id) {
+      (batch.resultRoutes ??= {})[member.id] = routing
+    }
+  }
+
   // What a finished batch tells the Bot that asked: who finished and where their results are.
   const wakeOf = (key) => {
     const batch = key === undefined ? undefined : batches()[key]
@@ -1541,6 +1565,163 @@ export function install(rt) {
     }
   }
 
+  const isBatchReturn = post => post.batch !== undefined && post.askedBy !== undefined
+    && (post.route?.kind === 'result' || (post.route === undefined && post.batchEnd === true))
+
+  const resultPostId = post => isBatchReturn(post) && post.batchEnd ? post.exchangeId : undefined
+  const resultAlreadyPosted = (room, post) => {
+    const id = resultPostId(post)
+    return id !== undefined && rt.ledger.records(bookOf(room.id)).some(line => line.resultPostId === id)
+  }
+  const resultPostMarker = post => resultPostId(post) === undefined ? {} : { resultPostId: resultPostId(post) }
+  const relayRequestId = post => post.queuedDelegate === true && post.route?.kind === 'request' ? post.exchangeId : undefined
+  const relayRequestRecord = (room, id) => id === undefined ? undefined
+    : rt.ledger.records(bookOf(room.id)).find(line => line.relayRequestId === id)
+
+  function coldReviewRelay(room, message) {
+    const { source, content, id } = message
+    if (message.role !== 'user' || typeof id !== 'string' || id === ''
+      || source?.kind !== SOURCE_KIND || source.form !== 'relay' || source.role !== 'post'
+      || source.roomId !== room.id || typeof source.exchangeId !== 'string' || source.exchangeId === ''
+      || source.explicitDelegate !== true || source.progress !== true || source.reviewFix !== true
+      || source.category !== 'coding' || !findingOf(source.finding ?? {})
+      || source.route?.kind !== 'request' || source.route.expectsResult !== true
+      || !Array.isArray(source.route.to) || source.route.to.length !== 1) return
+    const [target] = source.route.to
+    const sender = rt.botOf(source.senderSessionId)
+    const peer = rt.botOf(target)
+    const routing = source.admitted?.[target]
+    if (sender === undefined || peer === undefined || sender === peer
+      || !room.members.includes(sender.id) || !room.members.includes(peer.id)
+      || Object.keys(source.admitted ?? {}).length !== 1 || routing?.result !== false || routing.category !== 'coding') return
+    if (typeof source.senderName !== 'string' || !Array.isArray(content) || content.length !== 1) return
+    const [block] = content
+    const header = `[Group post from ${source.senderName}]\n`
+    if (block?.type !== 'text' || typeof block.text !== 'string' || !block.text.startsWith(header)) return
+    const text = block.text.slice(header.length)
+    if (text.trim() !== '') return { sender, peer, routing, text }
+  }
+
+  // Old boolean reservations have no address. Look only at the team's own room
+  // inboxes, without a turn, and cancel only a still-pending, explicit review relay.
+  rt.recoverLegacyGroupRelays = () => {
+    if (disposed || rt.readOnly() !== undefined) return
+    const rooms = Object.values(rt.state.rooms)
+    if (rooms.length === 0) return
+    const { mayHavePending, staged } = rt.botResponse.legacyGroupRefusals()
+    if (mayHavePending || staged.length > 0) return recoverLegacyGroupRelays(rooms, mayHavePending, staged)
+  }
+
+  async function recoverLegacyGroupRelays(rooms, mayHavePending, staged) {
+    for (const room of rooms) {
+      const sessionId = rt.sessionOfRoom(room)
+      const ready = staged.filter(entry => entry.roomId === room.id && entry.sessionId === sessionId)
+      if (!mayHavePending && ready.length === 0) continue
+      try {
+        const agent = await rt.resolveAgent(sessionId)
+        const inbox = agent.inbox
+        const rows = () => [...(inbox.nextStep ?? []), ...(inbox.nextTurn ?? [])]
+        const idle = () => !disposed && rt.readOnly() === undefined && agent.status === 'idle'
+          && rt.roomOf(room.id) === room && rt.sessionOfRoom(room) === sessionId
+        if (!idle()) continue
+        if (mayHavePending) {
+          for (const message of rows()) {
+            const relay = coldReviewRelay(room, message)
+            if (relay === undefined) continue
+            const { sender, peer, routing, text } = relay
+            const { exchangeId, route } = message.source
+            const queue = { roomId: room.id, sessionId, messageId: message.id, exchangeId }
+            const sealed = await rt.botResponse.stageLegacyGroupRefusal({ sender: sender.id, recipient: peer, room }, routing, queue, async () => {
+              if (!idle() || !rows().some(row => row.id === message.id && row.source?.exchangeId === exchangeId)) return false
+              const line = relayRequestRecord(room, exchangeId) ?? say(room, {
+                who: sender.name, botId: sender.id, text, route, relayRequestId: exchangeId,
+              })
+              await publishGroupRequestRefusal(room, sender, peer, exchangeId, line.seq, 'unrecorded-admission')
+              return true
+            })
+            if (sealed) ready.push({ key: routing.key, ...queue })
+          }
+        }
+        for (const { key, messageId, exchangeId } of ready) {
+          if (!idle()) break
+          const message = rows().find(row => row.id === messageId)
+          if (message !== undefined && message.source?.exchangeId !== exchangeId) continue
+          if (message !== undefined) {
+            // Cancellation is not a user stop or a dispatch. Batch recovery below
+            // settles the old wait without treating any sibling as canceled.
+            withWithdrawingRelay(exchangeId, () => inbox.remove(messageId))
+            pendingDirectRelays.delete(exchangeId)
+            roomRelayTaken(room.id, exchangeId)
+          }
+          await ctx.sessions.flush(agent.session)
+          await rt.botResponse.finishLegacyGroupRefusal(key)
+        }
+      } catch (error) {
+        rt.warn('ds-bot: recovering refused legacy review in %s failed: %s', room.name, error)
+      }
+    }
+  }
+
+  async function settleRefusedRelays(room, round, refusedRelays) {
+    // First register any accepted siblings, then unwind only the precise parent wait
+    // whose caller no longer has an active turn or another child doing its work.
+    for (const { by, parentBatchKey } of refusedRelays) {
+      const parent = upstreamBatchFor(room.id, by, parentBatchKey)
+      if (parent !== undefined && !activeInRoom(room, by, undefined, new Set(), parent.key, round)) {
+        await exitMemberBatches(room, by, { owed: [parent], round, signal: round.abort.signal })
+      }
+    }
+  }
+
+  // The result text already lives in the room. Gate only the wake, using the actual
+  // contributors and the routes of the turns that did the work, never the relay carrier.
+  async function scheduleBatchReturn(room, round, batch) {
+    if (batch?.roomId !== room.id || batch.pending.length > 0 || batch.answered || batch.done.length === 0) return false
+    const caller = rt.botOf(batch.by)
+    if (caller === undefined || !room.members.includes(caller.id)) return false
+    const exchangeId = `group-result:${batch.key}`
+    const previous = rt.stoppedResult(caller.id, exchangeId)
+    const names = batch.done
+    const loggedIds = batch.results.map(({ seq }) => rt.ledger.record(bookOf(room.id), seq)?.botId).filter(Boolean)
+    const doneIds = batch.doneIds ?? []
+    // Older records have no author IDs. Prefer ledger IDs; current names are only a
+    // compatibility fallback for unconfigured teams, not proof for a selected policy.
+    const legacy = doneIds.length === 0 && loggedIds.length === 0
+    const authors = [...new Set([...doneIds, ...loggedIds])]
+    if (legacy && [caller, room].every(owner => owner.botResponse?.mode !== 'selected')) {
+      for (const peer of room.members.map(rt.botOf).filter(Boolean)) if (peer.id !== caller.id && names.includes(peer.name)) authors.push(peer.id)
+    }
+    let refusal
+    let result
+    for (const sender of authors) {
+      const parent = batch.resultRoutes?.[sender]
+      const decision = rt.botResponse.check({ sender, recipient: caller, room, parent, result: true, kind: 'room' })
+      if (!decision.allow) {
+        refusal = { sender, reason: decision.reason }
+        break
+      }
+      if (result === undefined || (parent?.hops ?? 0) >= (result.parent?.hops ?? 0)) result = { sender, parent }
+    }
+    if (result === undefined && refusal === undefined) refusal = { reason: 'unrecorded-admission' }
+    if (previous !== undefined || refusal !== undefined) {
+      await rt.ledger.written(bookOf(room.id))
+      await rt.publishStoppedResult({ toId: caller.id, sessionId: rt.sessionOfRoom(room), roomId: room.id,
+        exchangeId, fromName: previous?.fromName ?? rt.botOf(refusal?.sender)?.name ?? names.join(' and '), text: '', reason: previous?.reason ?? refusal.reason,
+        ...(batch.results.length > 0 ? { workRef: `G${batch.results.at(-1).seq}` } : {}) })
+      closeBatch(batch.key)
+      await unwindOrphanedCallers(room, [batch], undefined, { round, signal: round.abort?.signal })
+      return false
+    }
+    const upstream = upstreamBatchFor(room.id, caller.id, batch.parentBatchKey)
+    const wake = { names: [...names], results: [...batch.results] }
+    const batchReturn = { ...result, authors, exchangeId, seq: batch.results.at(-1)?.seq }
+    for (const author of authors) expandScopedReports(room.id, author, [caller])
+    callIn(round, [caller], finishedNote(names), undefined, { batchReturn, ...(upstream ? { resumeBatch: upstream } : { resultOnly: true }) })
+    giveResults(round, caller.id, wake, upstream?.key)
+    closeBatch(batch.key)
+    return true
+  }
+
   const batchCarrier = (room, batch, preferred) => {
     if (preferred !== undefined) return preferred
     const members = room.members.map(rt.botOf).filter(Boolean)
@@ -1577,28 +1758,19 @@ export function install(rt) {
       return { wokenCount: 0, usedFirstPost: false }
     }
     const inRound = round !== undefined && !round.closed
-    for (const batch of owed) leaveBatch(room, batch, botId, { keep: !inRound })
+    for (const batch of owed) leaveBatch(room, batch, botId, { keep: true })
     const ready = owed.filter(batch => batchReadyToWake(room, batch))
     const readySet = new Set(ready)
-    if (!inRound) {
-      for (const batch of owed) if (!readySet.has(batch)) closeBatch(batch.key)
-    }
+    for (const batch of owed) if (!readySet.has(batch)) closeBatch(batch.key)
     // If a child batch closed without waking its caller (e.g. child failed, passed, or
     // paused) and that caller was waiting on it to fulfill an upstream request, unwind
     // that specific upstream parent batch so nested delegations never deadlock.
     await unwindOrphanedCallers(room, owed.filter(batch => !readySet.has(batch)), botId, { round, signal })
     if (ready.length === 0) return { wokenCount: 0, usedFirstPost: false }
     if (inRound) {
-      for (const batch of ready) {
-        const caller = rt.botOf(batch.by)
-        if (caller === undefined || !room.members.includes(caller.id)) continue
-        const wake = { names: [...batch.done], results: [...batch.results] }
-        expandScopedReports(room.id, botId, [caller])
-        const upstream = upstreamBatchFor(room.id, caller.id, batch.parentBatchKey)
-        callIn(round, [caller], finishedNote(wake.names), undefined, upstream !== undefined ? { resumeBatch: upstream } : { resultOnly: true })
-        giveResults(round, caller.id, wake, upstream?.key)
-      }
-      return { wokenCount: ready.length, usedFirstPost: false }
+      let wokenCount = 0
+      for (const batch of ready) if (await scheduleBatchReturn(room, round, batch)) wokenCount += 1
+      return { wokenCount, usedFirstPost: false }
     }
     const toWake = ready.filter(batch => !wakingBatches.has(batch.key))
     for (const batch of toWake) wakingBatches.add(batch.key)
@@ -1669,9 +1841,10 @@ export function install(rt) {
   async function roomTurn(room, member, sessionId, { text, images = [], files = [], meta }, note, signal, round, slot, said = [], heard = () => {}, onWork = () => {}, onTurn = () => {}) {
     const by = slot.by
     const routing = slot.routing
-    const parent = slot.parent ?? slot.routing
+    const result = slot.batchReturn
+    const parent = result?.parent ?? slot.parent ?? slot.routing
     if (signal.aborted) return null
-    const exchangeId = randomUUID()
+    const exchangeId = result?.exchangeId ?? randomUUID()
     const explicitCalls = new Set()
     explicitCallsByExchange.set(exchangeId, explicitCalls)
     if (explicitCallsByExchange.size > 200) explicitCallsByExchange.delete(explicitCallsByExchange.keys().next().value)
@@ -1717,14 +1890,17 @@ export function install(rt) {
         explicitCalls: slot.explicitCalls,
         resolve: finish,
         fail: failure => finish({ failure }),
-        setTurn: (turnNumber) => { if (Number.isInteger(turnNumber)) onTurn(turnNumber) },
+        setTurn: (turnNumber, acceptedRouting) => {
+          slot.acceptedRouting = acceptedRouting
+          if (Number.isInteger(turnNumber)) onTurn(turnNumber)
+        },
         touch, work, say,
         approval: () => finish({ approval: true }),
       })
       signal.addEventListener('abort', onAbort, { once: true })
     })
     try {
-      await rt.deliver({ fromId: undefined, toId: member.id, sessionId, role: 'room', roomId: room.id, exchangeId, note, text, images, files, steer: busy, ...(by ? { askedBy: by } : {}), ...(slot.resultRef ? { resultRef: slot.resultRef } : {}), ...(slot.batchKey ? { batchKey: slot.batchKey } : {}), ...(slot.resumedUpstream ? { resumedUpstream: true } : {}), ...(routing !== undefined ? { routing } : {}), ...(parent !== undefined ? { taskContext: parent } : {}), ...(slot.category !== undefined ? { category: slot.category } : {}) })
+      await rt.deliver({ fromId: undefined, toId: member.id, sessionId, role: 'room', roomId: room.id, exchangeId, note, text, images, files, steer: busy, ...(by ? { askedBy: by } : {}), ...(slot.resultRef ? { resultRef: slot.resultRef } : {}), ...(result ? { resultFrom: result.sender, resultSenders: result.authors, ...(result.seq !== undefined ? { workRef: `G${result.seq}` } : {}) } : {}), ...(slot.batchKey ? { batchKey: slot.batchKey } : {}), ...(slot.resumedUpstream ? { resumedUpstream: true } : {}), ...(routing !== undefined ? { routing } : {}), ...(parent !== undefined ? { taskContext: parent } : {}), ...(slot.category !== undefined ? { category: slot.category } : {}) })
       // The prompt reached the member: its read position and group header snapshot move on.
       // Persisted together at round end (`await rt.save()`), avoiding a mid-round fsync per member.
       room.seen[member.id] = seenAt
@@ -1816,7 +1992,7 @@ export function install(rt) {
     return existing === undefined || !existing.pending.includes(slot.id)
   }
 
-  function callIn(round, callees, note, by, { ordered = false, resultOnly = false, returnRequested = false, parentBatchKey, resumeBatch, admitted, finding, reviewFix, category, parent } = {}) {
+  function callIn(round, callees, note, by, { ordered = false, resultOnly = false, returnRequested = false, parentBatchKey, resumeBatch, admitted, finding, reviewFix, category, parent, batchReturn } = {}) {
     if (callees.length === 0) return
     round.batches = (round.batches ?? 0) + 1
     const effectiveBy = resumeBatch !== undefined ? resumeBatch.by : by
@@ -1845,6 +2021,7 @@ export function install(rt) {
       // member it named, and the category a responsibility preset needs travels to the
       // delivery, which counts the admission when the turn starts.
       slot.routing = admitted?.[peer.id]
+      slot.batchReturn = batchReturn
       slot.category = category
       slot.finding = finding
       slot.reviewFix = reviewFix
@@ -2434,7 +2611,8 @@ export function install(rt) {
         if (batch !== undefined && !pendingChildren) {
           if (slot.status === 'posted') {
             batch.done.push(member.name)
-            batch.doneIds.push(member.id)
+            ;(batch.doneIds ??= []).push(member.id)
+            rememberResultRoute(room, batch, member, slot.acceptedRouting ?? slot.routing)
             batch.results.push(...posted.map(seq => ({ name: member.name, seq })))
             if (called.size > 0) batch.answered = true
             if (worked) batch.worked = true
@@ -2491,6 +2669,7 @@ export function install(rt) {
       return
     }
     const members = room.members.map(rt.botOf).filter(Boolean)
+    const refusedRelays = []
     for (const post of posts) {
       if (post.logged !== undefined || post.resumedPause === true || isStoppedRelay(post)) {
         if (post.exchangeId !== undefined) pendingDirectRelays.delete(post.exchangeId)
@@ -2504,18 +2683,23 @@ export function install(rt) {
       const sender = post.botId === undefined ? undefined : rt.botOf(post.botId)
       if (sender !== undefined) {
         const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
+        const requestId = relayRequestId(post)
+        const previousRequest = relayRequestRecord(room, requestId)
+        if (previousRequest !== undefined) post.relayRequestSeq = previousRequest.seq
         if (post.failed !== undefined) round.failed.push(sender.name)
         else if (post.resumed || post.stopped || post.done) say(room, { who: sender.name, botId: sender.id, kind: post.done ? 'done' : post.stopped ? 'stopped' : post.again ? 'cut' : 'resumed', text: '', ...(post.changes === undefined ? {} : { changes: post.changes }) })
-        else {
+        else if (previousRequest === undefined && !resultAlreadyPosted(room, post)) {
           const presented = presentedFiles(post.presented)
-          say(room, { who: sender.name, botId: sender.id, text, ...(post.route ? { route: post.route } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) })
+          const line = say(room, { who: sender.name, botId: sender.id, text, ...resultPostMarker(post), ...(requestId === undefined ? {} : { relayRequestId: requestId }), ...(post.route ? { route: post.route } : {}), ...(post.files === undefined ? {} : { files: post.files }), ...(presented.length > 0 ? { presented } : {}), ...(post.claims === undefined ? {} : { claims: post.claims }), ...(post.changes === undefined ? {} : { changes: post.changes }), session: true, ...(post.late !== true && post.progress !== true ? { openingPost: true } : {}) })
+          if (requestId !== undefined) post.relayRequestSeq = line.seq
           if (post.batch !== undefined && (text !== '' || presented.length > 0)) recordResult(post.batch, sender.name, room.seq)
         }
         const trackedRelay = post.exchangeId !== undefined ? pendingDirectRelays.get(post.exchangeId) : undefined
         const resolvedPost = trackedRelay?.parentBatchKey !== undefined && trackedRelay.parentBatchKey !== post.parentBatchKey
           ? { ...post, parentBatchKey: trackedRelay.parentBatchKey }
           : post
-        callPost(room, round, sender, resolvedPost.text ?? '', resolvedPost)
+        const outcome = await callPost(room, round, sender, resolvedPost.text ?? '', resolvedPost)
+        if (outcome === 'refused') refusedRelays.push({ by: sender.id, parentBatchKey: resolvedPost.parentBatchKey })
         if (post.exchangeId !== undefined) pendingDirectRelays.delete(post.exchangeId)
         settleQueuedReportInRound(room, post)
         if (post.batchEnd) closeBatch(post.batch)
@@ -2536,6 +2720,7 @@ export function install(rt) {
       const { speakers, ordered } = openingCall(room, { text: post.text ?? '' })
       callIn(round, speakers, all || found.length > 0 ? 'the user mentioned you' : 'new message from the user', undefined, { ordered, parent: post.parent })
     }
+    if (refusedRelays.length > 0) await settleRefusedRelays(room, round, refusedRelays)
     releaseParked(room, round)
     round.nudge?.()
     await rt.save()
@@ -2676,15 +2861,24 @@ export function install(rt) {
     const userPost = post => post.botId === undefined && post.kickoff !== true && !event(post)
     const stoppedOnly = posts.length > 0 && posts.every(item => event(item) && item.stopped === true && item.askedBy === undefined)
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
+      if (resultAlreadyPosted(room, post)) continue
+      const requestId = relayRequestId(post)
+      const previousRequest = relayRequestRecord(room, requestId)
+      if (previousRequest !== undefined) {
+        post.relayRequestSeq = previousRequest.seq
+        continue
+      }
       // Image readings go into the log only; `@` names are picked from what the user typed.
       // Images and files stay with their line and reach each member the line is shown to.
       const readings = post.images === undefined ? [] : await rt.imagesForGroup(post.images, rt.sessionOfRoom(room))
       const text = [post.text, ...readings, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
       const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : 'User'
       const presented = presentedFiles(post.presented)
-      say(room, {
+      const line = say(room, {
         who,
         ...(post.botId ? { botId: post.botId } : {}),
+        ...resultPostMarker(post),
+        ...(requestId === undefined ? {} : { relayRequestId: requestId }),
         ...(post.route ? { route: post.route } : {}),
         text,
         ...(post.images === undefined ? {} : { images: post.images }),
@@ -2697,6 +2891,7 @@ export function install(rt) {
         ...(post.goal === 'draft' ? {} : { session: true }),
         ...(post.botId !== undefined && post.late !== true && post.progress !== true ? { openingPost: true } : {}),
       })
+      if (requestId !== undefined) post.relayRequestSeq = line.seq
       post._afterSeq = room.seq + 1
       if (post.batch !== undefined && (text !== '' || presented.length > 0)) recordResult(post.batch, who, room.seq)
     }
@@ -2760,6 +2955,7 @@ export function install(rt) {
     }
     const actionable = open.filter(postIsActionable)
     const multiPost = actionable.length > 1
+    const refusedRelays = []
     let reportsOpened = false
     for (const post of actionable) {
       const poster = post.botId === undefined ? undefined : rt.botOf(post.botId)
@@ -2773,12 +2969,26 @@ export function install(rt) {
       // The pause holds a status post back: it is not answered, and the members it named
       // wait for the user. A post with work in it goes ahead.
       const holdsPost = idlePost && room.idlePaused !== undefined
+      if (isBatchReturn(post)) {
+        const batch = batches()[post.batch]
+        if (batch?.by === post.askedBy) await scheduleBatchReturn(room, round, batch)
+        continue
+      }
       const opened = openingCall(room, post)
+      const input = poster === undefined || event(post) || opened.speakers.length === 0 ? undefined
+        : admissionInput(room, round, post, post.text ?? '', everyone)
+      const kind = post.route?.kind === 'request' ? 'post' : 'call'
+      let speakers = opened.speakers
+      if (input?.relay !== undefined) speakers = await admitCallees(room, poster, speakers, input, { kind, post })
       const afterSeq = post._afterSeq ?? (typeof post.logged === 'number' ? post.logged + 1 : startSeq)
       const trackedRelay = post.exchangeId !== undefined ? pendingDirectRelays.get(post.exchangeId) : undefined
       const effectiveParentKey = trackedRelay?.parentBatchKey ?? post.parentBatchKey
+      if (input?.relay !== undefined && speakers.length === 0) {
+        refusedRelays.push({ by: poster.id, parentBatchKey: effectiveParentKey })
+        continue
+      }
       if (holdsPost) {
-        holdIdleCalls(room, round, poster, opened.speakers, { named, all: mentionResult.all === true, direct: post.route?.expectsResult === true, parentBatchKey: effectiveParentKey })
+        holdIdleCalls(room, round, poster, speakers, { named, all: mentionResult.all === true, direct: post.route?.expectsResult === true, parentBatchKey: effectiveParentKey })
         if (post.exchangeId !== undefined) pendingDirectRelays.delete(post.exchangeId)
         if (post.reportBack && poster !== undefined) {
           if (multiPost) trackScopedReport(room, poster, post, [], afterSeq, { paused: true })
@@ -2788,13 +2998,13 @@ export function install(rt) {
         continue
       }
       // Guard explicit delegate_work requests (including follow_up_to) against zero-work cycles and relay limits.
-      if (poster !== undefined && post.explicitDelegate === true && post.route?.kind === 'request' && opened.speakers.length > 0) {
+      if (poster !== undefined && post.explicitDelegate === true && post.route?.kind === 'request' && speakers.length > 0) {
         const delegateKey = post.callerExchangeId ?? poster.id
         const delegateTurns = (round.delegateIdleTurns ??= new Map())
         let delegateIdleTurn = delegateTurns.get(delegateKey)
         if (delegateIdleTurn === undefined) { delegateIdleTurn = { counted: false, idleCounted: false }; delegateTurns.set(delegateKey, delegateIdleTurn) }
         const byBot = Boolean(post.route.follows) || post.callerId !== undefined || (room.idleEdges?.length ?? 0) > 0
-        if (guardZeroWorkRequest(room, round, poster, post.text ?? '', opened.speakers, {
+        if (guardZeroWorkRequest(room, round, poster, post.text ?? '', speakers, {
           worked: post.worked === true,
           byBot,
           callerId: post.callerId,
@@ -2819,14 +3029,8 @@ export function install(rt) {
         if (post.worked === true) clearIdleStreak(room)
         else if (!idlePost && !post.late && room.idlePaused === undefined && room.idleRelays !== undefined) delete room.idleRelays
       }
-      let speakers = opened.speakers
       const ordered = opened.ordered
-      // The response-policy preview: a member a Bot's post may not call is left out of
-      // the round, and a responsibility preset's category refusal is said in the group.
-      if (poster !== undefined && speakers.length > 0 && !event(post)) {
-        const input = admissionInput(room, round, post, post.text ?? '', room.members.map(rt.botOf).filter(Boolean))
-        speakers = admitCallees(room, poster, speakers, input, { kind: post.route?.kind === 'request' ? 'post' : 'call' })
-      }
+      if (input !== undefined && input.relay === undefined) speakers = await admitCallees(room, poster, speakers, input, { kind })
       // A batch's last result wakes the Bot that asked, with the results of the whole batch.
       const wake = post.batch === undefined || post.askedBy === undefined ? undefined : wakeOf(post.batch)
       const wakeParentKey = effectiveParentKey ?? (post.batch === undefined ? undefined : batches()[post.batch]?.parentBatchKey)
@@ -2933,6 +3137,7 @@ export function install(rt) {
     rt.roomProgress.set(key, round)
     holder.settle(round)
     try {
+      if (refusedRelays.length > 0) await settleRefusedRelays(room, round, refusedRelays)
       await runRound(room, round, signal, agent)
     } catch (error) {
       rt.warn('ds-bot: group round in %s stopped: %s', room.name, error)
@@ -3242,7 +3447,11 @@ export function install(rt) {
   // once, as the relay it opens would. Returns whether it called anyone. A post that
   // wants the replies (`reportBack`) gets those of the members it called when the
   // round ends.
-  function callPost(room, round, sender, text, extra) {
+  async function callPost(room, round, sender, text, extra) {
+    if (isBatchReturn(extra)) {
+      const batch = batches()[extra.batch]
+      return batch?.by === extra.askedBy && await scheduleBatchReturn(room, round, batch)
+    }
     if (extra.route?.kind === 'note') return false
     if (extra.failed !== undefined && !extra.askedBy) return false
     if (extra.resumed || (extra.stopped && !extra.askedBy)) return false
@@ -3254,13 +3463,16 @@ export function install(rt) {
     const idlePost = extra.route?.kind !== 'result' && !extra.done && extra.progress !== true && extra.late !== true && isIdleRelayText(text, everyone, [])
     if (extra.worked === true) clearIdleStreak(room)
     else if (!idlePost && !extra.late && room.idlePaused === undefined && room.idleRelays !== undefined) delete room.idleRelays
-    const opened = openingCall(room, post)
-    if (idlePost && room.idlePaused !== undefined && holdIdleCalls(room, round, sender, opened.speakers, { named, all: (mentionsOf(post, everyone) ?? mentionsIn(text, everyone)).all === true, direct: extra.route?.expectsResult === true, parentBatchKey: extra.parentBatchKey })) {
+    const { speakers: opened, ordered } = openingCall(room, post)
+    if (opened.length === 0) return false
+    const input = admissionInput(room, round, extra, text, everyone)
+    const kind = extra.route?.kind === 'request' ? 'post' : 'call'
+    const speakers = input.relay === undefined ? opened : await admitCallees(room, sender, opened, input, { kind, post })
+    if (speakers.length === 0) return 'refused'
+    if (idlePost && room.idlePaused !== undefined && holdIdleCalls(room, round, sender, speakers, { named, all: (mentionsOf(post, everyone) ?? mentionsIn(text, everyone)).all === true, direct: extra.route?.expectsResult === true, parentBatchKey: extra.parentBatchKey })) {
       settleQueuedReportInRound(room, post, { paused: true })
       return 'paused'
     }
-    const { speakers, ordered } = opened
-    if (speakers.length === 0) return false
     if (extra.explicitDelegate === true && extra.route?.kind === 'request') {
       const delegateKey = extra.callerExchangeId ?? sender.id
       const delegateTurns = (round.delegateIdleTurns ??= new Map())
@@ -3282,8 +3494,7 @@ export function install(rt) {
         return 'paused'
       }
     }
-    const input = admissionInput(room, round, extra, text, everyone)
-    const admittedSpeakers = admitCallees(room, sender, speakers, input, { kind: extra.route?.kind === 'request' ? 'post' : 'call' })
+    const admittedSpeakers = input.relay === undefined ? await admitCallees(room, sender, speakers, input, { kind }) : speakers
     const by = admittedSpeakers.filter(peer => named.includes(peer))
     const rest = admittedSpeakers.filter(peer => !named.includes(peer))
     const wake = extra.batch === undefined ? undefined : wakeOf(extra.batch)
@@ -3299,11 +3510,11 @@ export function install(rt) {
     } else {
       callIn(round, rest, wake === undefined ? note : finishedNote(wake.names), undefined, { ordered })
     }
-    expandScopedReports(room.id, sender.id, speakers)
+    expandScopedReports(room.id, sender.id, admittedSpeakers)
     if (wake !== undefined) giveResults(round, extra.askedBy, wake, upstreamBatchFor(room.id, extra.askedBy, wakeParentKey)?.key)
-    if (rt.isAdminOf(room, sender.id)) for (const peer of speakers) rt.goalTaskWorking?.(room.id, peer.id)
+    if (rt.isAdminOf(room, sender.id)) for (const peer of admittedSpeakers) rt.goalTaskWorking?.(room.id, peer.id)
     if (extra.reportBack) {
-      trackScopedReport(room, sender, extra, speakers.map(peer => peer.id))
+      trackScopedReport(room, sender, extra, admittedSpeakers.map(peer => peer.id))
     }
     return true
   }
@@ -3351,7 +3562,7 @@ export function install(rt) {
         say(room, { who: sender.name, botId: sender.id, text: line, ...(postExtra.route ? { route: postExtra.route } : {}), ...(files.length > 0 ? { files } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) })
         if (postExtra.batch !== undefined && (line !== '' || presented.length > 0)) recordResult(postExtra.batch, sender.name, room.seq)
       }
-      const callOutcome = callPost(room, running, sender, text, postExtra)
+      const callOutcome = await callPost(room, running, sender, text, postExtra)
       // If callPost held or called nobody during a running round, still track the report so it settles cleanly.
       settleQueuedReportInRound(room, postExtra)
       if (postExtra.batchEnd) closeBatch(postExtra.batch)
@@ -3469,6 +3680,7 @@ export function install(rt) {
         if (!isPass(text) || shown || hasFiles) {
           batch.done.push(member.name)
           ;(batch.doneIds ??= []).push(member.id)
+          rememberResultRoute(room, batch, member, info.routing)
         }
         leaveBatch(room, batch, member.id, { keep: true })
         waitingPeers = batch.pending.length > 0
