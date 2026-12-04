@@ -45,10 +45,9 @@ export function StoppedResultCard({ item }) {
 // Mounted in conversation.input.dock: the open Bot chat's own stopped results. They are
 // read from the Bot's ledger, which no revision bump reaches, so this polls like the
 // exchange dialog does.
-export function StoppedResultDock({ sessionId, useRoster, actions }) {
-  const roster = useRoster(state => state)
+export function StoppedResultDock({ sessionId, useRoster, actions, enabled }) {
+  const isChat = useRoster(roster => enabled ?? (roster.byId?.[sessionId] !== undefined || roster.roomsById?.[sessionId] !== undefined))
   const [loaded, setLoaded] = useState(null)
-  const isChat = roster.byId?.[sessionId] !== undefined || roster.roomsById?.[sessionId] !== undefined
   useEffect(() => {
     if (!isChat || typeof actions.stoppedResults !== 'function') return undefined
     let stop = false

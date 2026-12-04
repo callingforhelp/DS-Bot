@@ -23,6 +23,7 @@ import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/clien
 import { QuestionDock } from '../../../ds-bot/src/client/questions.js'
 import { SecretDock } from '../../../ds-bot/src/client/secret-card.js'
 import { writingBlocks } from '../../../ds-bot/src/client/session-log.js'
+import { StoppedResultDock } from '../../../ds-bot/src/client/stopped-result-dock.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { currentPart } from '../../../ds-bot/src/client/text.js'
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
@@ -1895,6 +1896,7 @@ export function Chat({ sessionId, team, registry, classic = false }) {
         !viewingSubagent ? h('div', { 'data-chat-running': '' }) : null))),
   h('div', { className: 'dsb-composer-root' },
     !viewingSubagent ? h(MemberDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useWork, useComputer, actions }) : null,
+    !viewingSubagent && (bot || isRoom) ? h(StoppedResultDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions, enabled: true }) : null,
     !viewingSubagent ? h(ModelChoiceDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, actions }) : null,
     !viewingSubagent ? h(QuestionDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, actions }) : null,
     !isRoom && !viewingSubagent ? h(WidgetDock, { sessionId: activeSessionId, useRoster: hooks.useRoster, useCards, useHeldCards, actions }) : null,

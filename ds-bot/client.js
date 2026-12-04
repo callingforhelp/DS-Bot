@@ -78611,10 +78611,9 @@ function StoppedResultCard({ item }) {
     )
   );
 }
-function StoppedResultDock({ sessionId, useRoster, actions }) {
-  const roster = useRoster((state) => state);
+function StoppedResultDock({ sessionId, useRoster, actions, enabled }) {
+  const isChat = useRoster((roster) => enabled ?? (roster.byId?.[sessionId] !== void 0 || roster.roomsById?.[sessionId] !== void 0));
   const [loaded, setLoaded] = (0, import_react103.useState)(null);
-  const isChat = roster.byId?.[sessionId] !== void 0 || roster.roomsById?.[sessionId] !== void 0;
   (0, import_react103.useEffect)(() => {
     if (!isChat || typeof actions.stoppedResults !== "function") return void 0;
     let stop = false;

@@ -564,7 +564,7 @@ export function install(rt) {
   // Roles a Bot's own action starts: each one is admission-checked against the
   // recipient's response policy before it may start a turn (bot-response-policy.js).
   const AUTOMATIC_ROLES = new Set(['request', 'reply', 'report', 'stopped', 'room', 'kickoff', 'update', 'resume', 'ask_back', 'answer', 'note', 'cancelled'])
-  const senderOf = source => source.senderSessionId ?? source.askedBy ?? source.resultFrom
+  const senderOf = source => source.routing?.sender ?? source.senderSessionId ?? source.resultFrom ?? source.askedBy
   const isResult = (role, resultFrom) => role === 'reply' || role === 'report' || resultFrom !== undefined
 
   const stoppedBook = botId => `stopped-results-${botId}`
@@ -572,10 +572,9 @@ export function install(rt) {
 
   // This receipt is chat data, not inbox context. Make it durable before removing
   // the parent wait or the queued delivery that would recover it after a restart.
-  async function publishStoppedResult({ fromId, toId, sessionId, exchangeId, fromName, text, workRef, reason, work, replyTo, files, length, failureRequestId }) {
+  async function publishStoppedResult({ fromId, toId, sessionId, exchangeId, fromName, text, workRef, reason, work, replyTo, files, length, failureRequestId, roomId = sessionRoomId(state, toId, sessionId) }) {
     const book = stoppedBook(toId)
     if (stoppedResult(toId, exchangeId) === undefined) {
-      const roomId = sessionRoomId(state, toId, sessionId)
       rt.ledger.append(book, { id: exchangeId, sessionId, fromName, text, reason, time: Date.now(),
         ...(workRef ? { workRef } : {}), ...(roomId ? { roomId } : {}),
         ...(length !== undefined ? { files, length } : {}) })
@@ -619,15 +618,22 @@ export function install(rt) {
   // one the policy rejects is delivered passively — recorded, the work closed, no turn.
   async function authorizeDelivery(args, { reuseRouting = false, queuedReplay } = {}) {
     const { fromId, toId, role, text, roomId, fromRoomId, askedBy, exchangeId, routing, parent, event: suppliedEvent, resumed, retried, deferred } = args
-    const sender = routing?.sender ?? fromId ?? askedBy ?? args.resultFrom
-    if (sender === undefined || rt.botOf(sender) === undefined || args.abandoned === true || args.passive === true) return args
+    const sender = routing?.sender ?? fromId ?? args.resultFrom ?? askedBy
+    const resultSenders = routing?.resultSenders ?? args.resultSenders
+    const batchResult = role === 'room' && Array.isArray(resultSenders)
+    if (args.abandoned === true || args.passive === true) return args
+    const recipient = rt.botOf(toId)
+    // `address` is queue-supplied and must never widen the policy's room.
+    const room = rt.roomOf(routing?.roomId ?? roomId ?? fromRoomId)
+    // A finished author can leave the roster before dispatch. Its saved ID is still
+    // an author, never a human trigger. The room must still own the recipient.
+    if (batchResult && (!room?.members.includes(toId) || !resultSenders.includes(sender))) {
+      throw new BotResponseRefusal('left-group', recipient, rt.botOf(sender), room)
+    }
+    if (sender === undefined || (!batchResult && rt.botOf(sender) === undefined) || recipient === undefined) return args
     // A merged request replaces the unread copy of a delivery already admitted under
     // the same exchange: it is no new admission.
     if (args.merged === true) return args
-    const recipient = rt.botOf(toId)
-    if (recipient === undefined) return args
-    // `address` is queue-supplied and must never widen the policy's room.
-    const room = rt.roomOf(routing?.roomId ?? roomId ?? fromRoomId)
     const result = isResult(role, args.resultFrom) || routing?.result === true
     if (result) {
       const previous = stoppedResult(toId, exchangeId)
@@ -645,12 +651,13 @@ export function install(rt) {
       const queueBinding = role === 'reply' && args.failureNotice === true && args.transferId
         ? JSON.stringify([args.transferId, exchangeId, args.replyTo, args.work, address]) : undefined
       decision = await rt.botResponse.reserve({
-        sender, recipient, room, result, continuation, text, event,
+        sender, recipient, room, result, continuation, text, event, resultSenders,
         queueBinding, recoverQueued: queuedReplay !== undefined,
         parent: routing ?? parent ?? args.taskContext,
         category: routing?.category ?? args.category,
         roomMember: routing?.roomMember ?? role === 'room',
-        reviewFix: (role === 'request' || role === 'room' || result) && reviewFixOf(text),
+        // A batch prompt includes earlier room lines, not just the returned result.
+        reviewFix: !batchResult && (role === 'request' || role === 'room' || result) && reviewFixOf(text),
         kind: role,
       })
     }
@@ -743,7 +750,10 @@ export function install(rt) {
       : undefined
     // A duplicate reservation is not a new policy refusal. The original delivery may
     // already have been consumed or still be waiting to dispatch.
-    if (passive && passiveReason === 'duplicate-event') return exchangeId
+    if (passive && passiveReason === 'duplicate-event') {
+      if (role === 'room') rt.roomWaiters.get(exchangeId)?.resolve({ suppressed: true })
+      return exchangeId
+    }
     try {
       if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
         rt.ledger.append(book, { id: exchangeId, from: fromId ?? 'user', to: toId, role, text, time: Date.now(), ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}), ...(follows ? { follows } : {}), ...(length !== undefined ? { length, files } : {}), ...(replyTo ? { replyTo } : {}), ...(audience === 'user' ? { audience } : {}), ...(roomId ? { roomId } : {}) })
@@ -751,7 +761,7 @@ export function install(rt) {
       }
       if (passive) {
         // Room model prompts contain internal context, not the answer (which is already in the room transcript).
-        const receiptName = role === 'room' ? rt.botOf(routing?.sender ?? askedBy)?.name : fromName
+        const receiptName = role === 'room' ? rt.botOf(routing?.sender ?? resultFrom ?? askedBy)?.name : fromName
         await publishStoppedResult({ fromId: bookPeer, toId, sessionId: targetSessionId, exchangeId, fromName: receiptName,
           text: role === 'room' ? '' : text, workRef: resolvedWorkRef, reason: passiveReason ?? 'not-admitted', work, replyTo,
           ...(role === 'room' ? {} : { files, length }), failureRequestId })
@@ -924,7 +934,7 @@ export function install(rt) {
   Object.assign(rt, {
     resolveAgent, authorizeDelivery, deliver, flushSilentNotes, takeSilentNotes, takeSilentEntries, putBackSilentNotes,
     markSilentDelivered, moveSilentNotes, restoreSilentNotes, injectSilent, dropBotLedgers,
-    migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById, stoppedResultsOf,
+    migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById, stoppedResultsOf, stoppedResult, publishStoppedResult,
     deliveredReplyOf, wasReplyDelivered, deliveredFailuresOf, wasFailureRequestDelivered,
   })
 }

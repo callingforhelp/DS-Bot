@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -9,6 +9,7 @@ import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { LONG_HEAD, MESSAGE_INLINE_MAX, ROOM_STEP_GAP_MS, ROOM_WORK_GRACE_MS } from '../src/host/constants.js'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { promisesWork } from '../src/host/turns.js'
+import { BOT_HOP_LIMIT } from '../src/host/bot-response-policy.js'
 
 let rt
 
@@ -21,6 +22,7 @@ const seed = (room = {}, extraRooms = {}, bots = {}, top = {}) => ({
     b: { id: 'b', name: 'Writer', role: 'Write', sessionId: 'b', createdAt: 2, ...bots.b },
     c: { id: 'c', name: 'Tester', role: 'Test', sessionId: 'c', createdAt: 3, ...bots.c },
     ...(bots.d ? { d: { id: 'd', name: 'Reviewer', role: 'Review', sessionId: 'd', createdAt: 4, ...bots.d } } : {}),
+    ...(bots.e ? { e: { id: 'e', name: 'Verifier', role: 'Check', sessionId: 'e', createdAt: 5, ...bots.e } } : {}),
   },
   rooms: { r1: { id: 'r1', name: 'Ops', members: ['a', 'b', 'c'], mode: 'admin', admin: 'a', named: true, sessions: { a: 'ga', b: 'gb', c: 'gc' }, log: [], seq: 0, seen: {}, ...room }, ...extraRooms },
   agents: {},
@@ -32,9 +34,10 @@ const seed = (room = {}, extraRooms = {}, bots = {}, top = {}) => ({
   ...top,
 })
 
-async function start(t, room, services, extraRooms, bots, llm, top, files = {}) {
+async function start(t, room, services, extraRooms, bots, llm, top, files = {}, restartFrom) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-work-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(seed(room, extraRooms, bots, top)))
+  if (restartFrom === undefined) writeFileSync(join(home, 'state.json'), JSON.stringify(seed(room, extraRooms, bots, top)))
+  else cpSync(restartFrom, home, { recursive: true })
   for (const [name, value] of Object.entries(files)) writeFileSync(join(home, name), JSON.stringify(value))
   const selected = []
   const ctx = fakeContext({ services })
@@ -4433,6 +4436,108 @@ test('deleting a room mid-round with a partially-completed parallel batch closes
   assert.deepEqual(Object.values(rt.state.roomBatches ?? {}), [], 'deleted room must leave zero lingering batches')
   const wakePosts = host.agentOf('r1').calls.filter(msg => msg.source?.batchEnd === true || msg.source?.askedBy !== undefined)
   assert.deepEqual(wakePosts, [], 'deleting a room mid-batch must never wake callers')
+})
+
+test('tracked group return stops after the caller changes policy, and stays group-only when re-settled', async (t) => {
+  const host = await start(t)
+  const first = host.round('tracked-return', host.say('@Chief coordinate the fixture check'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  await host.tool('delegate_work', { to: 'Writer', goal: 'Check the fixture' }, 'ga')
+  host.finish('ga', '[PASS]')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  const { batchKey } = host.begin('gb').source
+  await host.call('update-bot', { id: 'a', botResponse: { mode: 'off' } })
+  host.finish('gb', 'The tracked fixture passes.')
+  const read = async sessionId => (await host.call('stopped-results', { sessionId })).value
+  await settle(() => rt.stoppedResultsOf('r1').length === 1 || host.agentOf('ga').calls.length > 1)
+  assert.equal(host.agentOf('ga').calls.length, 1, 'a stopped batch must not wake its caller')
+  await first.wait()
+  assert.equal(rt.state.roomBatches[batchKey], undefined)
+  const [receipt] = await read('r1')
+  assert.deepEqual([receipt.id, receipt.fromName, receipt.text, receipt.reason], [`group-result:${batchKey}`, 'Writer', '', 'recipient-off'])
+  assert.equal(logLines(host).filter(line => line.text === 'The tracked fixture passes.').length, 1)
+  assert.deepEqual(await read('a'), [])
+  assert.deepEqual(await read('b'), [])
+  await rt.settleRoomBatches()
+  assert.deepEqual(await read('r1'), [receipt])
+})
+
+test('a late mixed-sender batch cannot borrow the allowed last sender and does not repeat on restart', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = await start(t)
+  const first = host.round('mixed-return', host.say('@Chief arrange two independent checks'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  host.finish('ga', '@Writer @Tester check the two measurements')
+  await settle(() => host.agentOf('gb').calls.length === 1 && host.agentOf('gc').calls.length === 1)
+  const { batchKey } = host.begin('gb').source
+  assert.equal(host.begin('gc').source.batchKey, batchKey)
+  for (const sid of ['gb', 'gc']) host.emit(sid, 'tool/call', { callId: sid, name: 'read', arguments: '{}' })
+  t.mock.timers.tick(ROOM_WORK_GRACE_MS)
+  await first.wait()
+  assert.equal((await host.call('update-bot', { id: 'a', botResponse: { mode: 'selected', allow: ['c'] } })).ok, true)
+  const textA = 'Writer measured 0.700 in.'
+  const textB = 'Tester confirmed the tolerance.'
+  for (const [sid, body] of [['gb', textA], ['gc', textB]]) {
+    host.emit(sid, 'tool/result', { callId: sid })
+    host.finish(sid, body)
+    await settle(() => host.agentOf('r1').calls.length === 1)
+    const post = host.takePost()
+    await host.round(`late-${sid}`, post).wait()
+    if (sid === 'gc') {
+      assert.equal(post.source.batchEnd, true)
+      assert.equal(host.agentOf('ga').calls.length, 1)
+      assert.equal(rt.state.roomBatches[batchKey], undefined)
+      const [receipt] = rt.stoppedResultsOf('r1')
+      assert.deepEqual([receipt.id, receipt.fromName, receipt.reason, receipt.text], [`group-result:${batchKey}`, 'Writer', 'recipient-not-selected', ''])
+      await rt.save({ required: true })
+      await host.ctx.dispose()
+      const restarted = await start(t, undefined, undefined, undefined, undefined, undefined, undefined, {}, host.home)
+      assert.deepEqual(rt.stoppedResultsOf('r1'), [receipt])
+      assert.equal((await restarted.call('update-bot', { id: 'a', botResponse: null })).ok, true)
+      await restarted.round('late-replay', post).wait()
+      assert.deepEqual(rt.stoppedResultsOf('r1'), [receipt])
+      assert.deepEqual(rt.stoppedResultsOf('a'), [])
+      assert.equal(restarted.agentOf('ga').calls.length, 0)
+      for (const body of [textA, textB]) assert.equal(logLines(restarted).filter(line => line.text === body).length, 1)
+    }
+  }
+})
+
+test('tracked nested group return spends the original hop budget and unwinds the upstream wait', async (t) => {
+  const host = await start(t, { members: ['a', 'b', 'c', 'd', 'e'], sessions: { a: 'ga', b: 'gb', c: 'gc', d: 'gd', e: 'ge' } }, undefined, undefined, { d: {}, e: {} })
+  const first = host.round('tracked-hop-limit', host.say('@Chief coordinate a multi-stage fixture check'))
+  const chain = [['ga', 'Writer'], ['gb', 'Tester'], ['gc', 'Reviewer'], ['gd', 'Verifier']]
+  let task
+  for (const [i, [sid, name]] of chain.entries()) {
+    await settle(() => host.agentOf(sid).calls.length === 1)
+    const { routing } = host.begin(sid).source
+    if (i > 0) {
+      task ??= routing.task
+      assert.equal(routing.task, task)
+      assert.equal(routing.hops, i)
+    }
+    await host.tool('delegate_work', { to: name, goal: `Check fixture step ${i + 1}` }, sid)
+    host.finish(sid, '[PASS]')
+  }
+  await settle(() => host.agentOf('ge').calls.length === 1)
+  assert.equal(host.begin('ge').source.routing.hops, 4)
+  host.finish('ge', 'The final measurement is valid.')
+  for (const [sid, hops] of [['gd', 5], ['gc', BOT_HOP_LIMIT]]) {
+    await settle(() => host.agentOf(sid).calls.length === 2)
+    const { routing } = host.begin(sid).source
+    assert.deepEqual([routing.task, routing.hops, routing.result, routing.roomId], [task, hops, true, 'r1'])
+    host.finish(sid, `Summary from ${sid}: the measurement is valid.`)
+  }
+  await settle(() => rt.stoppedResultsOf('r1').length === 1 || host.agentOf('gb').calls.length > 1)
+  assert.equal(host.agentOf('gb').calls.length, 1)
+  assert.equal(host.agentOf('ga').calls.length, 1)
+  await first.wait()
+  assert.deepEqual(Object.values(rt.state.roomBatches), [])
+  const [receipt] = rt.stoppedResultsOf('r1')
+  assert.deepEqual([receipt.fromName, receipt.reason, receipt.text], ['Tester', 'chain-hop-limit', ''])
+  assert.equal(logLines(host).filter(line => line.text === 'Summary from gc: the measurement is valid.').length, 1)
 })
 
 test('nested group delegation (Chief -> Writer -> Tester) keeps upstream batch open and returns Writer summary to Chief as result', async (t) => {

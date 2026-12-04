@@ -269,6 +269,15 @@ export function install(rt) {
   const eventKey = (sender, recipient, room, event) => digest(JSON.stringify([sender, recipient.id, room?.id ?? '', event]))
 
   const nameOf = id => rt.botOf?.(id)?.name
+  const decideAuthors = (sender, recipient, room, others) => {
+    const baseline = decideBotResponse({ sender, recipient, room })
+    if (!baseline.allow || !Array.isArray(others)) return baseline
+    for (const author of others) {
+      const decision = decideBotResponse({ sender: author, recipient, room })
+      if (!decision.allow) return decision
+    }
+    return baseline
+  }
 
   const record = (entry, key) => {
     if (key !== undefined) {
@@ -290,8 +299,8 @@ export function install(rt) {
     }
   }
 
-  function check({ sender, recipient, room, result = false, named = true, idle = false, chain = [], event, finding, reviewFix = false, category, text, kind = 'message', parent, continuation = false }) {
-    const decision = decideBotResponse({ sender, recipient, room })
+  function check({ sender, recipient, room, result = false, resultSenders, named = true, idle = false, chain = [], event, finding, reviewFix = false, category, text, kind = 'message', parent, continuation = false }) {
+    const decision = decideAuthors(sender, recipient, room, result ? resultSenders : undefined)
     let { allow, reason } = decision
     // A group @ can reach a Bot who did not list the sender, when both cards say
     // mentions from anyone count. Off still refuses, and so does the stricter card.
@@ -359,6 +368,7 @@ export function install(rt) {
         ...(options.category === undefined ? {} : { category: options.category }), result: options.result === true,
         ...(room ? { roomId: room.id } : {}),
         ...(options.roomMember ? { roomMember: true } : {}),
+        ...(options.result && Array.isArray(options.resultSenders) ? { resultSenders: options.resultSenders } : {}),
         ...(continuation ? { continuation: true } : {}),
       }
       const attempt = findingKey(finding)
@@ -386,7 +396,7 @@ export function install(rt) {
     const room = rt.roomOf?.(routing.roomId)
     if (routing.recipient !== recipient?.id || !safety().events[routing.key]) return { allow: false, reason: 'unrecorded-admission' }
     if (routing.roomId !== undefined && (!room || (routing.roomMember && !room.members.includes(recipient.id)))) return { allow: false, reason: 'left-group' }
-    const decision = decideBotResponse({ sender: routing.sender, recipient, room })
+    const decision = decideAuthors(routing.sender, recipient, room, routing.result ? routing.resultSenders : undefined)
     // A continuation stays inside the task it already belongs to, so the recipient's
     // categories are not a second gate; the reserve that admitted it checked them for
     // new work, and a goal check or a resumed delivery must still reach its Bot.
