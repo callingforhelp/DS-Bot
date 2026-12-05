@@ -101,6 +101,7 @@ export function install(rt) {
     deleteDeliveriesByWork: 'DELETE FROM deliveries WHERE exchange_id = ? OR work_id = ?',
     clearDeliveries: 'DELETE FROM deliveries',
     listDeliveries: 'SELECT exchange_id, session_id, address_json, role, bot_id, room_id, task_id, work_id, args_json, status, reason, created_at, updated_at FROM deliveries ORDER BY created_at ASC',
+    getDelivery: 'SELECT exchange_id, session_id, status, work_id FROM deliveries WHERE exchange_id = ?',
 
     upsertTurn: `
       INSERT INTO active_turns (
@@ -678,6 +679,14 @@ export function install(rt) {
     }) ?? 0
   }
 
+  function hasDelivery(exchangeId) {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return false
+    return withRead((s) => {
+      const row = s.getDelivery.get(exchangeId)
+      return row !== undefined && row.status !== 'cancelled'
+    }, false)
+  }
+
   function removeDelivery(exchangeId) {
     if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
     return withTx((s) => {
@@ -1019,6 +1028,7 @@ export function install(rt) {
     syncLegacyInflight: () => importLegacyInflightIfNeeded({ allowWrite: true }),
     upsertDelivery,
     replaceAllDeliveries,
+    hasDelivery,
     removeDelivery,
     removeWorkDeliveries,
     removeTaskStartDeliveries,

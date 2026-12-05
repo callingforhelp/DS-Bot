@@ -342,8 +342,15 @@ export function install(rt) {
       tasks[task] = turns
       if (attempt !== undefined) {
         const prior = findings[attempt]
+        const nextDigest = digest(text)
+        const history = Array.isArray(prior?.history)
+          ? [...prior.history]
+          : (prior !== undefined && (prior.count ?? 0) > 0
+              ? Array.from({ length: prior.count }, () => ({ digest: prior.digest }))
+              : [])
+        history.push({ key, digest: nextDigest })
         delete findings[attempt]
-        findings[attempt] = { count: (prior?.count ?? 0) + 1, digest: digest(text) }
+        findings[attempt] = { count: (prior?.count ?? 0) + 1, digest: nextDigest, history }
       }
       compactRouting(state)
       await rt.save?.({ required: true })
@@ -395,8 +402,24 @@ export function install(rt) {
       }
       const attempt = findingKey(options.finding)
       if (attempt !== undefined && findings[attempt] !== undefined) {
-        if ((findings[attempt].count ?? 0) <= 1) delete findings[attempt]
-        else findings[attempt] = { ...findings[attempt], count: findings[attempt].count - 1 }
+        const current = findings[attempt]
+        const nextCount = (current.count ?? 0) - 1
+        if (nextCount <= 0) {
+          delete findings[attempt]
+        } else {
+          let nextHistory = Array.isArray(current.history) ? [...current.history] : undefined
+          if (nextHistory !== undefined) {
+            const idx = nextHistory.findLastIndex(item => item?.key === routing.key)
+            if (idx !== -1) nextHistory.splice(idx, 1)
+            else nextHistory.pop()
+          }
+          const last = nextHistory?.at(-1)
+          findings[attempt] = {
+            count: nextCount,
+            digest: last !== undefined ? last.digest : current.digest,
+            ...(nextHistory !== undefined ? { history: nextHistory } : {}),
+          }
+        }
       }
       await rt.save?.().catch(() => {})
       return true

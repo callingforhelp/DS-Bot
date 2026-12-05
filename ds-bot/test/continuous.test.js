@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
+import { questionReply } from '../src/host/parts.js'
 import { BOT_TURN_LIMIT } from '../src/host/bot-response-policy.js'
 import {
   DEFAULT_GATES,
@@ -937,9 +938,18 @@ test('14. W53-03, W53-04, W53-05: explicit gate approval only, claimed live-inbo
   const currentGateId = h.rt.botOf('driver').continuous.pendingGate.id
   const wrongGate = await h.rt.approveContinuousGate('driver', { gateId: 'gate_wrong', approved: true, note: 'wrong' })
   assert.match(wrongGate.error, /stale gate/)
+  // An unbound/unrelated question card reply must NOT authorize the pending gate.
   h.emit('driver', 'user/message', {
-    source: { kind: 'user-question-reply', callId: 'q1', outcome: 'answered' },
-    content: [{ type: 'text', text: JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user', callId: 'q1', questions: [{ id: 'q1', question: 'Merge?' }], answers: [{ id: 'q1', selected: ['Approve'] }] }) }],
+    source: { kind: 'user-question-reply', callId: 'q_unrelated', outcome: 'answered' },
+    content: [{ type: 'text', text: JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user', callId: 'q_unrelated', questions: [{ id: 'q_unrelated', question: 'Unrelated?' }], answers: [{ id: 'q_unrelated', selected: ['Approve'] }] }) }],
+  })
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'unrelated card' }, 'driver'), /Cannot self-approve gate/)
+  // A bound gate question card authorizes the pending gate.
+  await h.tool('ask_user', { gate_id: currentGateId, question: 'Approve merge gate?', options: [{ label: 'Approve' }, { label: 'Reject' }] }, 'driver')
+  const boundReply = questionReply(h.rt.state.questions.driver, { selected: ['Approve'] })
+  h.emit('driver', 'user/message', {
+    source: boundReply.source,
+    content: [{ type: 'text', text: boundReply.text }],
   })
   assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'card approved' }, 'driver'), /Gate \(merge\) approved/)
   assert.equal(h.rt.botOf('driver').continuous.status, 'active')
@@ -1154,4 +1164,284 @@ test('16. W53-11 & W57-02: openWorks:[null] treated as corrupt safely; pause dur
   assert.equal(tick.action, 'noop')
   assert.equal(tick.reason, 'not-active')
   assert.equal(h.agentOf('driver').calls.length, callsBeforeTick, 'must never deliver Continuous check nudge after pause')
+})
+
+test('17. W53-02: restart pendingDispatch uses durable delivery evidence (pre-send vs deliver_to:user wake)', async (t) => {
+  // Case A: snapshot before ordinary send (live work exists, zero wakes/deliveries/ledger records).
+  const homeA = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w5302a-'))
+  writeFileSync(join(homeA, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(homeA, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const hA1 = await startHost(t, { home: homeA })
+  await hA1.tool('continuous_run', {
+    action: 'start',
+    title: 'W53-02 pre-send snapshot',
+    objective: 'Do not charge or wedge unsent dispatch',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'Stage 1', acceptance: 'Done' }],
+    stall_timeout_ms: 1000,
+    max_total_turns: 2,
+  }, 'driver')
+  const unsentExchangeId = 'ex-unsent-before-deliver'
+  const opened = hA1.rt.openWork(unsentExchangeId, { from: 'driver', to: 'planner', goal: 'Never delivered' })
+  await hA1.rt.continuousBindDispatch('driver', {
+    reservationId: 'res-unsent-1',
+    exchangeId: unsentExchangeId,
+    ref: opened.ref,
+    toBotId: 'planner',
+    toUser: false,
+  })
+  hA1.rt.botOf('driver').continuous.lastProgressAt -= 5000
+  await hA1.rt.save()
+  assert.equal(hA1.agentOf('planner').calls.length, 0)
+  await hA1.ctx.dispose()
+
+  const hA2 = await startHost(t, { home: homeA })
+  await hA2.rt.adoptLiveWork?.()
+  const runA2 = hA2.rt.botOf('driver').continuous
+  assert.equal(runA2.totalTurns, 0, 'unsent pendingDispatch must not charge a turn')
+  assert.equal((runA2.openWorks ?? []).some(w => w.exchangeId === unsentExchangeId), false, 'unsent dispatch must not mark child working')
+  assert.equal(hA2.rt.state.works?.[unsentExchangeId], undefined, 'orphaned unsent live work must be dropped')
+  assert.equal(runA2.pendingDispatches, undefined)
+  runA2.lastProgressAt -= 5000
+  const tickA2 = await hA2.rt.continuousReconcileTick('driver')
+  assert.equal(tickA2.action, 'nudged', 'reconciler must not stay wedged in noop/child-working past stall timeout')
+  await hA2.ctx.dispose()
+
+  // Case B: snapshot after deliver_to:"user" wake on maxTotalTurns=1, even without ledger delivered ack.
+  const homeB = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w5302b-'))
+  writeFileSync(join(homeB, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(homeB, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const hB1 = await startHost(t, { home: homeB })
+  await hB1.tool('continuous_run', {
+    action: 'start',
+    title: 'W53-02 toUser snapshot',
+    objective: 'Enforce maxTotalTurns=1 across restart after deliver_to:user wake',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'Stage 1', acceptance: 'Done' }],
+    max_total_turns: 1,
+  }, 'driver')
+  // Simulate crash right after deliver() woke Planner, before continuousNoteDispatch committed totalTurns.
+  hB1.rt.continuousNoteDispatch = () => {}
+  const sentToUser = await hB1.tool('delegate_work', {
+    to: 'Planner',
+    goal: 'Answer user directly',
+    deliver_to: 'user',
+    task_category: 'coordination',
+  }, 'driver')
+  assert.match(sentToUser, /Delegated to Planner/)
+  assert.equal(hB1.agentOf('planner').calls.length, 1, 'recipient woke once')
+  assert.equal(hB1.rt.botOf('driver').continuous.totalTurns, 0, 'pre-crash totalTurns not yet committed')
+  assert.equal(hB1.rt.botOf('driver').continuous.pendingDispatches?.length, 1)
+  // Strip delivered ack line from pair ledger to prove missing ledger ack does not establish non-delivery.
+  const ledgerPath = join(homeB, 'ledger', 'pair-driver-planner.jsonl')
+  const linesWithoutAck = readFileSync(ledgerPath, 'utf8')
+    .split('\n')
+    .filter(line => line.trim() !== '' && JSON.parse(line).event !== 'delivered')
+  assert.equal(linesWithoutAck.length > 0, true, 'pair ledger must still hold the written exchange record')
+  writeFileSync(ledgerPath, `${linesWithoutAck.join('\n')}\n`)
+  await hB1.rt.save()
+  await hB1.ctx.dispose()
+
+  const hB2 = await startHost(t, { home: homeB })
+  await hB2.rt.adoptLiveWork?.()
+  const runB2 = hB2.rt.botOf('driver').continuous
+  assert.equal(runB2.totalTurns, 1, 'durable delivery record must charge 1 turn on restart')
+  assert.equal(runB2.pendingDispatches, undefined)
+  await assert.rejects(
+    () => hB2.tool('delegate_work', {
+      to: 'Planner',
+      goal: 'Second delegation should exceed maxTotalTurns=1',
+      task_category: 'coordination',
+    }, 'driver'),
+    /maxTotalTurns \(1\)/,
+  )
+  assert.equal(hB2.agentOf('planner').calls.length, 0, 'second delegation must not wake recipient')
+  await hB2.ctx.dispose()
+})
+
+test('18. W53-03: gate approval binds to gate card, rejects unrelated/superseded cards, and clears on withdrawal', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'W53-03 gate binding',
+    objective: 'Test strict gate approval',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'Stage 1', acceptance: 'Done' }],
+  }, 'driver')
+  const gatedText = await h.tool('continuous_run', { action: 'gate', kind: 'merge', reason: 'Approve merge?' }, 'driver')
+  const gateId = h.rt.botOf('driver').continuous.pendingGate.id
+  assert.match(gatedText, new RegExp(gateId))
+
+  // 1. Unrelated ask_user card (without gate_id) cannot authorize the gate.
+  await h.tool('ask_user', {
+    question: 'Unrelated question?',
+    options: [{ label: 'Approve' }, { label: 'No' }],
+  }, 'driver')
+  const unrelatedReply = questionReply(h.rt.state.questions.driver, { selected: ['Approve'] })
+  h.emit('driver', 'user/message', { source: unrelatedReply.source, content: [{ type: 'text', text: unrelatedReply.text }] })
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'unrelated' }, 'driver'), /Cannot self-approve gate/)
+
+  // 2. Superseded bound card cannot authorize the gate once a newer bound card is issued.
+  await h.tool('ask_user', {
+    gate_id: gateId,
+    question: 'Old merge gate prompt?',
+    options: [{ label: 'Approve' }, { label: 'Reject' }],
+  }, 'driver', { callId: 'call-gate-old' })
+  const oldBoundQuestion = { ...h.rt.state.questions.driver }
+  await h.tool('ask_user', {
+    gate_id: gateId,
+    question: 'Current merge gate prompt?',
+    options: [{ label: 'Approve (Recommended)' }, { label: 'Reject' }],
+  }, 'driver', { callId: 'call-gate-new' })
+  const currentBoundQuestion = { ...h.rt.state.questions.driver }
+  const staleBoundReply = questionReply(oldBoundQuestion, { selected: ['Approve'] })
+  h.emit('driver', 'user/message', { source: staleBoundReply.source, content: [{ type: 'text', text: staleBoundReply.text }] })
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'stale card' }, 'driver'), /Cannot self-approve gate/)
+
+  // 3. Current bound card approves, then a subsequent plain-text refusal invalidates the unconsumed approval.
+  const approveReply = questionReply(currentBoundQuestion, { selected: ['Approve (Recommended)'] })
+  h.emit('driver', 'user/message', { source: approveReply.source, content: [{ type: 'text', text: approveReply.text }] })
+  assert.equal(h.rt.botOf('driver').continuous.gateApproval?.gateId, gateId)
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Actually no, hold off on merge.' }] })
+  assert.equal(h.rt.botOf('driver').continuous.gateApproval, undefined, 'refusal must clear earlier unconsumed approval')
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'after refusal' }, 'driver'), /Cannot self-approve gate/)
+
+  // 4. Re-approve via bound card, then reject via bound card also clears approval.
+  h.emit('driver', 'user/message', { source: approveReply.source, content: [{ type: 'text', text: approveReply.text }] })
+  assert.equal(h.rt.botOf('driver').continuous.gateApproval?.gateId, gateId)
+  const rejectReply = questionReply(currentBoundQuestion, { selected: ['Reject'] })
+  h.emit('driver', 'user/message', { source: rejectReply.source, content: [{ type: 'text', text: rejectReply.text }] })
+  assert.equal(h.rt.botOf('driver').continuous.gateApproval, undefined)
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'after card reject' }, 'driver'), /Cannot self-approve gate/)
+
+  // 5. Final approval on current bound card succeeds.
+  h.emit('driver', 'user/message', { source: approveReply.source, content: [{ type: 'text', text: approveReply.text }] })
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'approved' }, 'driver'), /Gate \(merge\) approved/)
+})
+
+test('19. W57-02, W53-08, W53-07, W53-11: replacement timer preserved, Codex plan excluded, unique stage IDs, corrupt gates:{}', async (t) => {
+  // W57-02: stale reconcileTick held at save must not clear replacement run timer.
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Run A',
+    objective: 'Old run',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'A1', acceptance: 'Done' }],
+    stall_timeout_ms: 1000,
+    max_recovery_attempts: 2,
+  }, 'driver')
+  const runAId = h.rt.botOf('driver').continuous.id
+  assert.equal(h.rt.continuousActiveTimerCount(), 1)
+  h.rt.botOf('driver').continuous.lastProgressAt -= 5000
+  const origSave = h.rt.save
+  let releaseHold
+  let held = false
+  h.rt.save = async (...args) => {
+    if (!held && h.rt.botOf('driver').continuous?.id === runAId && h.rt.botOf('driver').continuous.recoveryAttempts === 1) {
+      held = true
+      await origSave(...args)
+      await new Promise(resolve => { releaseHold = resolve })
+      return
+    }
+    return origSave(...args)
+  }
+  const staleTickPromise = h.rt.continuousReconcileTick('driver')
+  for (let i = 0; i < 40 && releaseHold === undefined; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(held, true)
+  await h.tool('continuous_run', { action: 'stop', reason: 'replaced' }, 'driver')
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Run B',
+    objective: 'Replacement run',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'B1', acceptance: 'Done' }],
+  }, 'driver')
+  const runBId = h.rt.botOf('driver').continuous.id
+  assert.notEqual(runBId, runAId)
+  assert.equal(h.rt.continuousActiveTimerCount(), 1, 'replacement run has one timer before stale tick releases')
+  releaseHold()
+  const staleTickResult = await staleTickPromise
+  h.rt.save = origSave
+  assert.equal(staleTickResult.action, 'noop')
+  assert.equal(h.rt.botOf('driver').continuous.id, runBId)
+  assert.equal(h.rt.botOf('driver').continuous.status, 'active')
+  assert.equal(h.rt.continuousActiveTimerCount(), 1, 'stale tick must not clear replacement run timer')
+
+  // W53-08: Codex item/completed for type "plan" must not raise progressCount or allow stage_pass.
+  const codex = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  const thread = codex.threadFor('driver')
+  thread.threadId = 'th-w53-08-plan'
+  thread.push = event => h.rt.noteLocalAgentEvent('driver', event)
+  h.emit('driver', 'turn/start', { turn: 1 })
+  codex.onNotice('item/completed', {
+    threadId: 'th-w53-08-plan',
+    turnId: 't1',
+    item: { id: 'plan-1', type: 'plan', text: 'Plan only, no tool ran' },
+  })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 0, 'plan completion must not credit progressCount')
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'plan only' }, 'driver'), /cannot pass before verified work progress/i)
+  await h.tool('continuous_run', { action: 'stop', reason: 'next subtest' }, 'driver')
+
+  // W53-07: explicit duplicate stage IDs rejected; explicit S2 + omitted 2nd stage gets unique IDs and credits stage 2.
+  const dupErr = await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Dup IDs',
+    objective: 'Reject duplicate IDs',
+    acceptance: 'Done',
+    stages: [
+      { id: 'S1', title: 'One', acceptance: 'Done' },
+      { id: 'S1', title: 'Two', acceptance: 'Done' },
+    ],
+  }, 'driver')
+  assert.match(dupErr, /Duplicate stage id/i)
+
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Unique generated IDs',
+    objective: 'Avoid S2 collision',
+    acceptance: 'Done',
+    stages: [
+      { id: 'S2', title: 'First stage', acceptance: 'Done' },
+      { title: 'Second stage', acceptance: 'Done' },
+    ],
+  }, 'driver')
+  const runUnique = h.rt.botOf('driver').continuous
+  assert.deepEqual(runUnique.stages.map(s => s.id), ['S2', 'S3'])
+  h.rt.continuousNoteToolProgress('driver', 'bash')
+  await h.tool('continuous_run', { action: 'stage_pass', evidence: 'Stage 1 done' }, 'driver')
+  assert.equal(runUnique.current, 1)
+  await h.tool('delegate_work', { to: 'Planner', goal: 'Work in stage 2', task_category: 'coordination' }, 'driver')
+  const w2 = runUnique.openWorks.at(-1)
+  assert.equal(w2.stageId, 'S3')
+  delete h.rt.state.works[w2.exchangeId]
+  h.rt.continuousWorkCompleted('driver', { exchangeId: w2.exchangeId, workRef: w2.ref, unread: false })
+  assert.equal(runUnique.stages[0].progressCount, 1)
+  assert.equal(runUnique.stages[1].progressCount, 1)
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'Stage 2 done' }, 'driver'), /Every stage passed/)
+
+  // W53-11: persisted run with gates:{} fails validation safely without throwing in status, prompt, or steward snapshot.
+  const badGatesHome = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-badgates-'))
+  t.after(() => rmSync(badGatesHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const badSeed = seedState()
+  badSeed.bots.driver.continuous = {
+    id: 'run_bad_gates',
+    title: 'Corrupt gates object',
+    objective: 'Test',
+    acceptance: 'Test',
+    status: 'active',
+    gates: {},
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'OK', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+  }
+  writeFileSync(join(badGatesHome, 'state.json'), JSON.stringify(badSeed))
+  const hBad = await startHost(t, { home: badGatesHome })
+  assert.equal(hBad.rt.continuousActiveTimerCount(), 0)
+  assert.equal(hBad.rt.continuousBlock(hBad.rt.botOf('driver')), '')
+  assert.equal(hBad.rt.continuousStewardSnapshot('driver').status, 'corrupt')
+  assert.match(await hBad.tool('continuous_run', { action: 'status' }, 'driver'), /malformed/)
+  assert.match(await hBad.tool('continuous_run', { action: 'stop', reason: 'clean bad gates' }, 'driver'), /was stopped/)
+  await hBad.ctx.dispose()
 })

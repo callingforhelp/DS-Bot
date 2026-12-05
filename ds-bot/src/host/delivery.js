@@ -849,6 +849,32 @@ export function install(rt) {
     }
     return (state.exchanges ?? []).find(item => item?.id === id)
   }
+  const hasExchangeRecord = (id, a, b) => {
+    if (typeof id !== 'string' || id === '') return false
+    if (typeof a === 'string' && a !== '' && typeof b === 'string' && b !== '') {
+      const book = pairBook(a, b)
+      if (pairCache.has(book) || typeof rt.ledger.hasBook !== 'function' || rt.ledger.hasBook(book)) {
+        const rec = pairRecords(a, b)
+        if (rec.written.has(id) || rec.shown.has(id)) return true
+      }
+    }
+    for (const cache of pairCache.values()) {
+      if (!Array.isArray(cache.peers) || cache.peers.length < 2) continue
+      const rec = pairRecords(cache.peers[0], cache.peers[1])
+      if (rec.written.has(id) || rec.shown.has(id)) return true
+    }
+    const botIds = Object.keys(state.bots ?? {})
+    for (let i = 0; i < botIds.length; i += 1) {
+      for (let j = i + 1; j < botIds.length; j += 1) {
+        const book = pairBook(botIds[i], botIds[j])
+        if (pairCache.has(book)) continue
+        if (typeof rt.ledger.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+        const rec = pairRecords(botIds[i], botIds[j])
+        if (rec.written.has(id) || rec.shown.has(id)) return true
+      }
+    }
+    return (state.exchanges ?? []).some(item => item?.id === id)
+  }
 
   const flushingUnread = new Set()
   const isExactReplyIdentity = (source, exchangeId) =>
@@ -976,7 +1002,7 @@ export function install(rt) {
   Object.assign(rt, {
     resolveAgent, authorizeDelivery, deliver, flushSilentNotes, takeSilentNotes, takeSilentEntries, putBackSilentNotes,
     markSilentDelivered, moveSilentNotes, restoreSilentNotes, injectSilent, dropBotLedgers,
-    migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById,
+    migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById, hasExchangeRecord,
     deliveredReplyOf, wasReplyDelivered, deliveredFailuresOf, wasFailureRequestDelivered,
     flushContinuousUnread, flushUnreadWork: flushContinuousUnread, findContinuousQueuedReply: findStrictQueuedReply,
   })

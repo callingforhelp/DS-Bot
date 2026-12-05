@@ -276,3 +276,67 @@ test('a responsibility preset with a valid category still enforces finding, hop,
   }
   assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coordination', parent: stageTask, event: 'turn:8', text: 'turn 8' })).reason, 'task-turn-limit')
 })
+
+test('W57-01: releasing a reserved finding attempt restores the last retained attempt digest', async () => {
+  const state = {}
+  const rt = { state, save: async () => {}, warn() {}, botOf: id => ({ id, name: id }), roomOf: () => undefined }
+  install(rt)
+  const coder = {
+    id: 'coder',
+    name: 'Coder',
+    botResponse: { mode: 'all' },
+    responsibility: { preset: 'coder', categories: ['coding', 'coordination'] },
+  }
+  const finding = findingOf({ pr: 'owner/repo#57', commit: 'deadbeef', id: 'F-W57-01' })
+
+  const first = await rt.botResponse.reserve({
+    sender: 'a',
+    recipient: coder,
+    category: 'coding',
+    finding,
+    text: 'attempt 1',
+    event: 'f-w57-1',
+  })
+  assert.equal(first.allow, true)
+  assert.equal(rt.botResponse.attemptsOf(finding), 1)
+
+  const second = await rt.botResponse.reserve({
+    sender: 'a',
+    recipient: coder,
+    category: 'coding',
+    finding,
+    text: 'attempt 2 revised',
+    event: 'f-w57-2',
+  })
+  assert.equal(second.allow, true)
+  assert.equal(rt.botResponse.attemptsOf(finding), 2)
+
+  // Roll back the unsent 2nd attempt for confirmed non-delivery.
+  const released = await rt.botResponse.release(second.routing, { finding })
+  assert.equal(released, true)
+  assert.equal(rt.botResponse.attemptsOf(finding), 1)
+
+  // Repeating the already-accepted 1st attempt is still blocked as unchanged-finding.
+  const dupFirst = await rt.botResponse.reserve({
+    sender: 'a',
+    recipient: coder,
+    category: 'coding',
+    finding,
+    text: 'attempt 1',
+    event: 'f-w57-dup',
+  })
+  assert.equal(dupFirst.allow, false)
+  assert.equal(dupFirst.reason, 'unchanged-finding')
+
+  // Retrying the revised 2nd attempt text succeeds because its digest was rolled back.
+  const retriedSecond = await rt.botResponse.reserve({
+    sender: 'a',
+    recipient: coder,
+    category: 'coding',
+    finding,
+    text: 'attempt 2 revised',
+    event: 'f-w57-2-retry',
+  })
+  assert.equal(retriedSecond.allow, true)
+  assert.equal(rt.botResponse.attemptsOf(finding), 2)
+})

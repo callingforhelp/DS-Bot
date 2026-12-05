@@ -1605,7 +1605,12 @@ export function install(rt) {
             entry.taskContext = newTaskContext()
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
-            rt.continuousUserMessage?.(own, { text: textOf(event.data.content), sourceKind: source.kind })
+            rt.continuousUserMessage?.(own, {
+              text: textOf(event.data.content),
+              sourceKind: source.kind,
+              ...(source.callId !== undefined ? { callId: source.callId } : {}),
+              ...(source.continuousGateId !== undefined ? { continuousGateId: source.continuousGateId } : {}),
+            })
           }
           // Any user message answers or supersedes the open question card and view card.
           let dropped = false

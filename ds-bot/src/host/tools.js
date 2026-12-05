@@ -1715,6 +1715,7 @@ export function install(rt) {
       detail: { type: 'string', description: 'Optional one-line context shown under the question' },
       multiSelect: { type: 'boolean', description: 'Allow choosing several options' },
       allowCustom: { type: 'boolean', description: 'Also offer a field for an answer in the user\'s own words' },
+      gate_id: { type: 'string', description: 'Optional pending continuous-run gate id (gate_…) when asking the user to approve or reject that gate.' },
     },
     output,
     async execute(args, exec) {
@@ -1734,15 +1735,28 @@ export function install(rt) {
         .filter(option => option.label !== '')
         .slice(0, 6)
       if (options.length === 0) return 'Give at least one option.'
+      const requestedGateId = typeof args.gate_id === 'string' ? args.gate_id.trim() : ''
+      let boundGateId
+      if (requestedGateId !== '') {
+        if (owner !== undefined) return 'gate_id is only supported for continuous-run gates in your own chat.'
+        const ownBotId = rt.chatOwners.get(id)
+        const ownRun = ownBotId !== undefined ? rt.botOf?.(ownBotId)?.continuous : undefined
+        if (ownRun?.status !== 'waiting_gate' || ownRun?.pendingGate?.id !== requestedGateId) {
+          return 'gate_id does not match any pending continuous gate in this chat.'
+        }
+        boundGateId = requestedGateId
+      }
       // A card still open (the user has not written since; a Bot's message started this
       // turn) closes in the chat instead of vanishing from it (#2172).
       const prevQuestion = rt.own(state.questions, id)
       if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || prevQuestion.callId !== exec.callId)) {
         rt.closeCard(id, prevQuestion, 'dismissed')
       }
+      const questionId = randomUUID()
       state.questions[id] = {
-        id: randomUUID(),
+        id: questionId,
         ...(exec.callId ? { callId: exec.callId } : {}),
+        ...(boundGateId !== undefined ? { continuousGateId: boundGateId } : {}),
         question: String(args.question ?? '').trim(),
         ...(args.detail ? { detail: String(args.detail).trim() } : {}),
         options,
@@ -1750,6 +1764,14 @@ export function install(rt) {
         ...(args.allowCustom === true ? { allowCustom: true } : {}),
         ...(owner === undefined ? {} : { imOrigin: rt.captureImOrigin?.(rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId) }),
         askedAt: Date.now(),
+      }
+      if (boundGateId !== undefined) {
+        const ownBotId = rt.chatOwners.get(id)
+        rt.bindContinuousGateQuestion?.(ownBotId, {
+          gateId: boundGateId,
+          callId: exec.callId ?? questionId,
+          questionId,
+        })
       }
       if (owner !== undefined) {
         rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, questionId: state.questions[id].id, text: `Asked: ${state.questions[id].question}\n${options.map((option, index) => `${index + 1}. ${option.label}`).join('\n')}` })
