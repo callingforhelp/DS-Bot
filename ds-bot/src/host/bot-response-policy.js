@@ -292,10 +292,8 @@ export function install(rt) {
       // A responsibility preset names the work its Bot takes. The sender states the
       // category; an omitted one is refused with the accepted list, so it is never
       // silently read as a category the recipient rejects.
-      else if (!result && !continuation && recipient.responsibility) {
-        if (category === undefined) reason = 'task-category-required'
-        else if (!recipient.responsibility.categories.includes(category)) reason = 'task-category-not-permitted'
-      }
+      else if (!result && !continuation && recipient.responsibility && category === undefined) reason = 'task-category-required'
+      else if (!result && !continuation && recipient.responsibility && !recipient.responsibility.categories.includes(category)) reason = 'task-category-not-permitted'
       else if (key !== undefined && (prior?.count ?? 0) >= FINDING_ATTEMPT_LIMIT) reason = 'finding-attempt-limit'
       else if (key !== undefined && prior?.digest === digest(text)) reason = 'unchanged-finding'
       else if ((parent?.hops ?? 0) + (continuation ? 0 : 1) > BOT_HOP_LIMIT) reason = 'chain-hop-limit'

@@ -236,3 +236,43 @@ test('a report of a finished fix is not a review-fix request; an imperative one 
   assert.equal(reviewFixOf('Please fix the review findings.'), true)
   assert.equal(reviewFixOf('address the reviewer comments before merging'), true)
 })
+
+test('a responsibility preset with a valid category still enforces finding, hop, and turn limits', async () => {
+  const state = {}
+  const rt = { state, save: async () => {}, warn() {}, botOf: id => ({ id, name: id }), roomOf: () => undefined }
+  install(rt)
+  const coder = {
+    id: 'coder',
+    name: 'Coder',
+    botResponse: { mode: 'all' },
+    responsibility: { preset: 'coder', categories: ['coding', 'coordination'] },
+  }
+
+  // Missing and disallowed categories are still refused.
+  assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, event: 'cat-missing', text: 'do work' })).reason, 'task-category-required')
+  assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, event: 'cat-bad', category: 'review', text: 'do review' })).reason, 'task-category-not-permitted')
+
+  // 1) unchanged-finding and finding-attempt-limit still fire when category is valid.
+  const finding = findingOf({ pr: 'owner/repo#42', commit: 'deadbeef', id: 'F-1' })
+  assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coding', finding, text: 'attempt 1', event: 'f1' })).allow, true)
+  assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coding', finding, text: 'attempt 1', event: 'f2' })).reason, 'unchanged-finding')
+  assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coding', finding, text: 'attempt 2 with fix', event: 'f3' })).allow, true)
+  assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coding', finding, text: 'attempt 3', event: 'f4' })).reason, 'finding-attempt-limit')
+
+  // 2) chain-hop-limit still fires when category is valid.
+  let chain = newTaskContext()
+  for (let i = 0; i < 6; i += 1) {
+    const step = await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coordination', parent: chain, event: `hop:${i}`, text: `hop ${i}` })
+    assert.equal(step.allow, true)
+    chain = step.routing
+  }
+  assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coordination', parent: chain, event: 'hop:6', text: 'hop 6' })).reason, 'chain-hop-limit')
+
+  // 3) task-turn-limit still fires when category is valid.
+  const stageTask = newTaskContext()
+  for (let i = 0; i < 8; i += 1) {
+    const turn = await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coordination', parent: stageTask, event: `turn:${i}`, text: `turn ${i}` })
+    assert.equal(turn.allow, true)
+  }
+  assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coordination', parent: stageTask, event: 'turn:8', text: 'turn 8' })).reason, 'task-turn-limit')
+})
