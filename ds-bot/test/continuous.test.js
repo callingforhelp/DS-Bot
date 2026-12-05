@@ -215,8 +215,18 @@ test('2. Zero-token healthy tick, direct unread-return flush, and bounded stall 
   assert.equal(healthy.reason, 'child-working')
   assert.equal(h.agentOf('driver').calls.length, beforeDriverCalls)
 
-  // Child closes its work but its return sits wedged as closed_unread.
+  // Child closes its work and its reply sits stranded in unreadOf as closed_unread.
   delete h.rt.state.works[work.exchangeId]
+  h.rt.restoreDelivery('driver', {
+    fromId: 'reviewer',
+    fromName: 'Reviewer',
+    toId: 'driver',
+    role: 'reply',
+    replyTo: work.exchangeId,
+    workRef: work.ref,
+    exchangeId: `reply:${work.exchangeId}`,
+    text: 'PASS on 4464c78',
+  })
   h.rt.continuousWorkCompleted('driver', { exchangeId: work.exchangeId, workRef: work.ref, toBotId: 'reviewer', unread: true, replyText: 'PASS on 4464c78' })
   assert.equal(work.status, 'closed_unread')
 
@@ -381,7 +391,8 @@ test('4. Hard stop gates and pause halt autonomous dispatch and detach timers un
     /waiting on gate \(merge\)/,
   )
 
-  // Approving gate re-activates run, re-attaches timer, and allows dispatch.
+  // Approving gate requires an intervening user message, then re-activates run, re-attaches timer, and allows dispatch.
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Approved, go ahead and merge.' }] })
   const approved = await h.tool('continuous_run', { action: 'approve_gate', note: 'User approved merge' }, 'driver')
   assert.match(approved, /Gate \(merge\) approved/)
   assert.equal(h.rt.continuousActiveTimerCount(), 1)
@@ -436,11 +447,14 @@ test('5. Non-work tool guard, own-chat-only guard, rework-limit gate, stewardSna
   assert.match(rw2, /rework_limit/)
   assert.equal(h.rt.botOf('driver').continuous.status, 'waiting_gate')
   assert.equal(h.rt.continuousActiveTimerCount(), 0)
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Try once more' }] })
   await h.tool('continuous_run', { action: 'approve_gate', note: 'try once more' }, 'driver')
 
-  // Real work tool increments progressCount via turns.js hook.
+  // Real work tool increments progressCount only upon successful completion via turns.js hook.
   h.emit('driver', 'turn/start', { turn: 2 })
   h.emit('driver', 'tool/call', { callId: 'c4', name: 'bash', arguments: '{"command":"npm test"}' })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 0)
+  h.emit('driver', 'tool/result', { callId: 'c4', isError: false, message: { isError: false } })
   assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 1)
 
   // stewardSnapshot captures structured compaction-safe state.
@@ -451,6 +465,16 @@ test('5. Non-work tool guard, own-chat-only guard, rework-limit gate, stewardSna
   assert.deepEqual(snap.gates, DEFAULT_GATES)
 
   // Own-chat turn/end invokes continuousSettled cleanly (and flushes any closed_unread work).
+  h.rt.restoreDelivery('driver', {
+    fromId: 'reviewer',
+    fromName: 'Reviewer',
+    toId: 'driver',
+    role: 'reply',
+    replyTo: 'ex-88',
+    workRef: 'W88',
+    exchangeId: 'reply:ex-88',
+    text: 'W88 done',
+  })
   h.rt.botOf('driver').continuous.openWorks.push({ ref: 'W88', exchangeId: 'ex-88', toBotId: 'reviewer', status: 'closed_unread', updatedAt: Date.now() })
   h.emit('driver', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   const deadline = Date.now() + 2000
@@ -504,7 +528,8 @@ test('7. Pure transition helpers enforce state invariants directly', () => {
   assert.equal(recordContinuousProgress(bot, 'edit', 220).counted, true)
   assert.ok(gateContinuousRun(bot, { kind: 'push', reason: 'needs approval' }, 230).gate)
   assert.equal(bot.continuous.status, 'waiting_gate')
-  assert.ok(approveContinuousGate(bot, { note: 'ok' }, 240).run)
+  assert.ok(approveContinuousGate(bot, { note: 'ok' }, 240).error, 'pure helper blocks self-approval without approved:true or user token')
+  assert.ok(approveContinuousGate(bot, { note: 'ok', approved: true }, 240).run)
   assert.ok(pauseContinuousRun(bot, { reason: 'hold' }, 250).run)
   assert.ok(resumeContinuousRun(bot, 260).run)
   assert.equal(reworkContinuousStage(bot, { reason: 'fix edge case' }, 270).gated, false)
@@ -525,11 +550,15 @@ test('8. Deduplicates tool/call vs ptc-dispatch-start, isolates unread flush by 
     stall_timeout_ms: 60_000,
   }, 'driver')
 
-  // tool/call + tool/ptc-dispatch-start with the same callId/subCallId count once.
+  // tool/result + tool/ptc-dispatch with the same callId/subCallId count once on successful completion.
   h.emit('driver', 'turn/start', { turn: 1 })
   h.emit('driver', 'tool/call', { callId: 'dup-1', name: 'edit', arguments: '{}' })
   h.emit('driver', 'tool/ptc-dispatch-start', { subCallId: 'dup-1', name: 'edit', arguments: {} })
   h.emit('driver', 'tool/ptc-dispatch-start', { subCallId: 'ptc-2', name: 'bash', arguments: '{}' })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 0)
+  h.emit('driver', 'tool/result', { callId: 'dup-1', isError: false })
+  h.emit('driver', 'tool/ptc-dispatch', { subCallId: 'dup-1', name: 'edit', isError: false })
+  h.emit('driver', 'tool/ptc-dispatch', { subCallId: 'ptc-2', name: 'bash', isError: false })
   assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 2)
   h.emit('driver', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
 
@@ -544,9 +573,22 @@ test('8. Deduplicates tool/call vs ptc-dispatch-start, isolates unread flush by 
     exchangeId: 'reply:ex-other',
     text: 'Wrong work reply',
   })
+  const missingTarget = await h.rt.flushContinuousUnread('driver', 'W1', { exchangeId: 'ex-1', toBotId: 'planner' })
+  assert.equal(missingTarget.flushed, false)
+  assert.equal(missingTarget.reason, 'ambiguous-or-missing')
+  h.rt.restoreDelivery('driver', {
+    fromId: 'planner',
+    fromName: 'Planner',
+    toId: 'driver',
+    role: 'reply',
+    replyTo: 'ex-1',
+    workRef: 'W1',
+    exchangeId: 'reply:ex-1',
+    text: 'Exact work reply',
+  })
   const flushTarget = await h.rt.flushContinuousUnread('driver', 'W1', { exchangeId: 'ex-1', toBotId: 'planner' })
   assert.equal(flushTarget.flushed, true)
-  assert.notEqual(flushTarget.source, 'unread-queue')
+  assert.equal(flushTarget.source, 'unread-queue')
   assert.equal(h.agentOf('driver').calls.at(-1).source.replyTo, 'ex-1')
 
   // Cancelling an open work unblocks reconcileTick from remaining stuck in child-working.
@@ -562,3 +604,243 @@ test('8. Deduplicates tool/call vs ptc-dispatch-start, isolates unread flush by 
   assert.equal(tick.action, 'nudged')
 })
 
+test('9. W53-01 & W53-02: deliver_to:user respects gates/pause/budget, concurrent dispatch stays within maxTotalTurns, failed dispatch releases slot', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Budget & deliver_to:user',
+    objective: 'Enforce strict global budget and gates across all delegation modes',
+    acceptance: 'No overspend',
+    stages: [{ id: 'S1', title: 'Dispatch', acceptance: 'OK' }],
+    max_total_turns: 2,
+  }, 'driver')
+
+  // Paused and waiting_gate runs must block deliver_to: user for both when:now and when:queue.
+  await h.tool('continuous_run', { action: 'pause', reason: 'hold' }, 'driver')
+  await assert.rejects(
+    () => h.tool('delegate_work', { to: 'Planner', goal: 'Speak to user', deliver_to: 'user', when: 'now', task_category: 'coordination' }, 'driver'),
+    /paused/,
+  )
+  await assert.rejects(
+    () => h.tool('delegate_work', { to: 'Planner', goal: 'Speak to user queued', deliver_to: 'user', when: 'queue', task_category: 'coordination' }, 'driver'),
+    /paused/,
+  )
+  await h.tool('continuous_run', { action: 'resume' }, 'driver')
+
+  await h.tool('continuous_run', { action: 'gate', kind: 'decision', reason: 'confirm' }, 'driver')
+  await assert.rejects(
+    () => h.tool('delegate_work', { to: 'Planner', goal: 'Bypass gate', deliver_to: 'user', when: 'now', task_category: 'coordination' }, 'driver'),
+    /waiting on gate/,
+  )
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Proceed' }] })
+  await h.tool('continuous_run', { action: 'approve_gate', note: 'approved' }, 'driver')
+
+  // Confirmed non-delivery failure releases reservation without consuming global budget.
+  const plannerAgent = h.agentOf('planner')
+  const origFollowup = plannerAgent.followup
+  const origSteer = plannerAgent.steer
+  plannerAgent.followup = () => { throw new Error('simulated enqueue failure') }
+  plannerAgent.steer = () => { throw new Error('simulated enqueue failure') }
+  await assert.rejects(
+    () => h.tool('delegate_work', { to: 'Planner', goal: 'Fails before delivery', deliver_to: 'user', task_category: 'coordination' }, 'driver'),
+    /simulated enqueue failure/,
+  )
+  plannerAgent.followup = origFollowup
+  plannerAgent.steer = origSteer
+  assert.equal(h.rt.botOf('driver').continuous.totalTurns, 0)
+
+  // Concurrent dispatch (3 parallel calls with max_total_turns=2) allows at most 2 and trips budget_exhausted on the 3rd.
+  const results = await Promise.allSettled([
+    h.tool('delegate_work', { to: 'Planner', goal: 'Parallel 1', deliver_to: 'user', task_category: 'coordination' }, 'driver'),
+    h.tool('delegate_work', { to: 'Reviewer', goal: 'Parallel 2', task_category: 'review' }, 'driver'),
+    h.tool('delegate_work', { to: 'Planner', goal: 'Parallel 3', deliver_to: 'user', task_category: 'coordination' }, 'driver'),
+  ])
+  const fulfilled = results.filter(r => r.status === 'fulfilled')
+  const rejected = results.filter(r => r.status === 'rejected')
+  assert.equal(fulfilled.length, 2)
+  assert.equal(rejected.length, 1)
+  assert.match(rejected[0].reason.message, /budget_exhausted/)
+  assert.equal(h.rt.botOf('driver').continuous.totalTurns, 2)
+  assert.equal(h.rt.botOf('driver').continuous.status, 'waiting_gate')
+  assert.equal(h.rt.botOf('driver').continuous.pendingGate.kind, 'budget_exhausted')
+})
+
+test('10. W53-03, W53-09, W53-10, W53-11: gate approval requires user decision, draft cannot complete, pastOwners rejected, malformed state safe', async (t) => {
+  const h = await startHost(t)
+
+  // W53-10: retired pastOwners session and taskOwners session cannot mutate own-chat run.
+  h.rt.pastOwners.set('driver-old-part', { botId: 'driver', seq: 1 })
+  h.rt.chatOwners.set('driver-task-1', 'driver')
+  h.rt.taskOwners.set('driver-task-1', { botId: 'driver', taskId: 't1' })
+  assert.match(await h.tool('continuous_run', { action: 'draft', brief: 'Hijack' }, 'driver-old-part'), /own chat/)
+  assert.match(await h.tool('continuous_run', { action: 'draft', brief: 'Hijack' }, 'driver-task-1'), /own chat/)
+
+  // W53-09: draft -> gate -> approve_gate restores drafting (not active), and draft cannot complete.
+  await h.tool('continuous_run', { action: 'draft', brief: 'Plan stages with user' }, 'driver')
+  await h.tool('continuous_run', { action: 'gate', kind: 'decision', reason: 'Approve scope' }, 'driver')
+  assert.equal(h.rt.botOf('driver').continuous.status, 'waiting_gate')
+
+  // W53-03: bot cannot self-approve without an intervening human user message.
+  const selfApproved = await h.tool('continuous_run', { action: 'approve_gate', note: 'self' }, 'driver')
+  assert.match(selfApproved, /Cannot self-approve gate/)
+  assert.equal(h.rt.botOf('driver').continuous.status, 'waiting_gate')
+
+  // Real user message unlocks only this gate and restores previousStatus ('drafting').
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Scope approved' }] })
+  const approvedDraft = await h.tool('continuous_run', { action: 'approve_gate', note: 'user approved' }, 'driver')
+  assert.match(approvedDraft, /Returned to drafting/)
+  assert.equal(h.rt.botOf('driver').continuous.status, 'drafting')
+  assert.equal(h.rt.continuousActiveTimerCount(), 0)
+
+  // Completing a draft (0 stages) is refused.
+  const completeDraft = await h.tool('continuous_run', { action: 'complete', evidence: 'none', summary: 'done' }, 'driver')
+  assert.match(completeDraft, /active/)
+
+  // Approval token is single-use: opening a second gate cannot reuse the prior user message.
+  await h.tool('continuous_run', { action: 'gate', kind: 'decision', reason: 'Second gate' }, 'driver')
+  const reuseToken = await h.tool('continuous_run', { action: 'approve_gate', note: 'reused' }, 'driver')
+  assert.match(reuseToken, /Cannot self-approve gate/)
+
+  // W53-11: malformed persisted state does not throw on startup/prompt/snapshot/status and recovers cleanly.
+  const corruptHome = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-corrupt-'))
+  const corruptSeed = seedState()
+  corruptSeed.bots.driver.continuous = { status: 'active' }
+  writeFileSync(join(corruptHome, 'state.json'), JSON.stringify(corruptSeed))
+  t.after(() => rmSync(corruptHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const hCorrupt = await startHost(t, { home: corruptHome })
+  assert.equal(hCorrupt.rt.continuousActiveTimerCount(), 0)
+  assert.equal(hCorrupt.rt.continuousBlock(hCorrupt.rt.botOf('driver')), '')
+  assert.equal(hCorrupt.rt.continuousStewardSnapshot('driver').status, 'corrupt')
+  const statusText = await hCorrupt.tool('continuous_run', { action: 'status' }, 'driver')
+  assert.match(statusText, /malformed/)
+  const stopped = await hCorrupt.tool('continuous_run', { action: 'stop', reason: 'reset corrupt state' }, 'driver')
+  assert.match(stopped, /was stopped/)
+})
+
+test('11. W53-04, W53-05, W53-06, W53-07, W53-08: unread dedup, strict identity, dropWork recovery, stage-attributed late reply, non-error tool completion', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Precision invariants',
+    objective: 'Verify W53-04..08',
+    acceptance: 'All pass',
+    stages: [
+      { id: 'S1', title: 'Stage 1', acceptance: 'S1 done' },
+      { id: 'S2', title: 'Stage 2', acceptance: 'S2 done' },
+    ],
+    stall_timeout_ms: 60_000,
+  }, 'driver')
+
+  // W53-08: start events and failed tool calls award 0 progressCount.
+  h.emit('driver', 'turn/start', { turn: 1 })
+  h.emit('driver', 'tool/call', { callId: 'fail-1', name: 'bash', arguments: '{}' })
+  h.emit('driver', 'tool/result', { callId: 'fail-1', isError: true, message: { isError: true } })
+  h.emit('driver', 'tool/ptc-dispatch-start', { subCallId: 'fail-2', name: 'edit', arguments: {} })
+  h.emit('driver', 'tool/ptc-dispatch', { subCallId: 'fail-2', name: 'edit', isError: true })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 0)
+  h.emit('driver', 'tool/call', { callId: 'ok-1', name: 'edit', arguments: '{}' })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 0)
+  h.emit('driver', 'tool/result', { callId: 'ok-1', isError: false })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 1)
+  h.emit('driver', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // W53-07: work dispatched in S1 completing late after stage_pass to S2 must NOT credit S2.
+  await h.tool('delegate_work', { to: 'Planner', goal: 'Late S1 work', task_category: 'coordination' }, 'driver')
+  const s1Work = h.rt.botOf('driver').continuous.openWorks.at(-1)
+  assert.equal(s1Work.stageId, 'S1')
+  await h.tool('continuous_run', { action: 'stage_pass', evidence: 'S1 verified' }, 'driver')
+  assert.equal(h.rt.botOf('driver').continuous.current, 1)
+  delete h.rt.state.works[s1Work.exchangeId]
+  h.rt.continuousWorkCompleted('driver', { exchangeId: s1Work.exchangeId, workRef: s1Work.ref, toBotId: 'planner', unread: false })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 2)
+  assert.equal(h.rt.botOf('driver').continuous.stages[1].progressCount, 0)
+
+  // W53-04: ordinary reply already in parent live inbox while parent is busy is NOT redelivered a second time.
+  await h.tool('delegate_work', { to: 'Planner', goal: 'Busy parent reply', task_category: 'coordination' }, 'driver')
+  const busyWork = h.rt.botOf('driver').continuous.openWorks.at(-1)
+  h.emit('driver', 'turn/start', { turn: 2 })
+  h.emit('planner', 'turn/start', { turn: 1 })
+  h.emit('planner', 'user/message', {
+    source: {
+      kind: 'bot',
+      role: 'request',
+      exchangeId: busyWork.exchangeId,
+      workRef: busyWork.ref,
+      senderSessionId: 'driver',
+      senderName: 'Driver',
+    },
+    content: [{ type: 'text', text: '[Work]\nBusy parent reply' }],
+  })
+  h.emit('planner', 'assistant/message', { message: { content: [{ type: 'text', text: 'Completed busy work' }] } })
+  const callsBeforeReply = h.agentOf('driver').calls.length
+  h.emit('planner', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  for (let i = 0; i < 40 && (h.agentOf('driver').calls.length === callsBeforeReply || busyWork.status !== 'closed_unread'); i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(h.agentOf('driver').calls.length, callsBeforeReply + 1)
+  assert.equal(busyWork.status, 'closed_unread')
+  const busyTick = await h.rt.continuousReconcileTick('driver')
+  assert.equal(busyTick.action, 'noop')
+  assert.equal(busyTick.reason, 'reply-queued-busy')
+  assert.equal(h.agentOf('driver').calls.length, callsBeforeReply + 1, 'must never enqueue a duplicate reply')
+  h.emit('driver', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  h.emit('driver', 'user/message', {
+    source: { kind: 'bot', role: 'reply', replyTo: busyWork.exchangeId, workRef: busyWork.ref, exchangeId: `reply:${busyWork.exchangeId}` },
+    content: [{ type: 'text', text: 'Completed busy work' }],
+  })
+  assert.equal(busyWork.status, 'delivered')
+
+  // W53-05: untagged reply from the same peer must NOT match a known exchangeId/workRef.
+  h.rt.restoreDelivery('driver', {
+    fromId: 'planner',
+    fromName: 'Planner',
+    toId: 'driver',
+    role: 'reply',
+    exchangeId: 'reply:untagged',
+    text: 'Untagged reply from planner',
+  })
+  const untaggedRes = await h.rt.flushContinuousUnread('driver', 'W999', { exchangeId: 'ex-missing', toBotId: 'planner' })
+  assert.equal(untaggedRes.flushed, false)
+  assert.equal(untaggedRes.reason, 'ambiguous-or-missing')
+
+  // W53-06: dropWork transitions working entry to interrupted so stall recovery is not blocked forever.
+  await h.tool('delegate_work', { to: 'Planner', goal: 'Dropped task', task_category: 'coordination' }, 'driver')
+  const droppedWork = h.rt.botOf('driver').continuous.openWorks.at(-1)
+  assert.equal(droppedWork.status, 'working')
+  h.rt.dropWork(droppedWork.exchangeId)
+  assert.equal(droppedWork.status, 'interrupted')
+  h.rt.botOf('driver').continuous.lastProgressAt -= 61_000
+  const afterDrop = await h.rt.continuousReconcileTick('driver')
+  assert.equal(afterDrop.action, 'nudged')
+})
+
+test('12. W53-12: default-installed host emits real user-visible inbox and mobile notification on timer-triggered gate', async (t) => {
+  const h = await startHost(t)
+  const inboxAdded = []
+  h.rt.onInboxAdded(item => inboxAdded.push(item))
+
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Default notify gate',
+    objective: 'Emit real notification when stalled',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'Run', acceptance: 'OK' }],
+    stall_timeout_ms: 1000,
+    max_recovery_attempts: 0,
+  }, 'driver')
+
+  const beforeDriverCalls = h.agentOf('driver').calls.length
+  h.rt.botOf('driver').continuous.lastProgressAt -= 5000
+  const gated = await h.rt.continuousReconcileTick('driver')
+  assert.equal(gated.action, 'gated_stalled')
+
+  // Real user-visible notification surfaces: inboxView + onInboxAdded + mobile notices feed, without waking the bot.
+  assert.equal(h.agentOf('driver').calls.length, beforeDriverCalls, 'must not trigger unintended bot self-loop')
+  const gateItem = h.rt.inboxView().items.find(item => item.kind === 'continuous-gate' && item.botId === 'driver')
+  assert.ok(gateItem, 'waiting_gate appears in inboxView')
+  assert.equal(gateItem.group, 'decide')
+  assert.ok(inboxAdded.some(item => item.id === gateItem.id), 'onInboxAdded fired for waiting_gate')
+  const mobileNotices = (await h.rt.mobileEndpoint('notices', { since: 0 })).notices
+  assert.ok(mobileNotices.some(notice => notice.botId === 'driver' && notice.kind === 'paused'), 'mobile notice emitted')
+})

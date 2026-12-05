@@ -704,13 +704,14 @@ export function install(rt) {
   const dropWork = (id) => {
     const work = own(works(), id)
     if (work === undefined) return
-    const { parent } = work
+    const { parent, from, ref } = work
     delete works()[id]
     for (const child of Object.values(works())) if (child.parent === id) delete child.parent
     const above = own(works(), parent)
     if (above !== undefined) above.open = above.open.filter(other => other !== id)
     for (const result of work.results ?? []) whole.delete(result.id)
     rt.clearWorkNotes?.(id)
+    if (from !== undefined) rt.continuousWorkDropped?.(from, { exchangeId: id, ref })
     const savedBefore = savedWrites
     void rt.save().then(() => {
       dropResults(work.results, savedBefore)

@@ -850,55 +850,91 @@ export function install(rt) {
     return (state.exchanges ?? []).find(item => item?.id === id)
   }
 
+  const flushingUnread = new Set()
+  const matchesReplyIdentity = (source, workRef, exchangeId) => {
+    if (source?.role !== 'reply') return false
+    if (exchangeId !== undefined) {
+      return source.replyTo === exchangeId
+        || source.work === exchangeId
+        || source.exchangeId === `reply:${exchangeId}`
+        || source.exchangeId === `late-reply:${exchangeId}`
+    }
+    return workRef !== undefined && source.workRef === workRef
+  }
+  const isReplyInLiveInbox = (agent, liveEntry, workRef, exchangeId) => {
+    const inbox = [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
+    if (inbox.some(message => message?.source?.kind === SOURCE_KIND && matchesReplyIdentity(message.source, workRef, exchangeId))) {
+      return true
+    }
+    const liveSources = [
+      liveEntry?.info,
+      liveEntry?.pending,
+      liveEntry?.carry?.info,
+      ...(liveEntry?.later ?? []).map(item => item?.info),
+      ...(liveEntry?.carry?.later ?? []).map(item => item?.info),
+    ]
+    return liveSources.some(source => source?.kind === SOURCE_KIND && matchesReplyIdentity(source, workRef, exchangeId))
+  }
+
   // Direct host-level flush for a wedged `closed_unread` child work return on a Bot's
   // own chat, waking the parent Bot directly with the reply without any LLM cron wake.
   async function flushContinuousUnread(botId, workRef, { exchangeId, toBotId } = {}) {
     const bot = rt.botOf?.(botId)
     const chatSid = rt.chatOf?.(botId)
     if (bot === undefined || chatSid === undefined) return { flushed: false, reason: 'unknown-bot' }
-    const queued = rt.unreadOf?.(chatSid) ?? []
-    const match = queued.find((args) => {
-      if (args?.role !== 'reply') return false
-      if (exchangeId !== undefined && (
-        args.replyTo === exchangeId
-        || args.work === exchangeId
-        || args.exchangeId === `reply:${exchangeId}`
-        || args.exchangeId === `late-reply:${exchangeId}`
-      )) return true
-      if (exchangeId !== undefined && args.replyTo !== undefined) return false
-      if (workRef !== undefined && args.workRef === workRef) return true
-      const hasWorkIdentity = args.replyTo !== undefined || args.workRef !== undefined || args.work !== undefined
-      return !hasWorkIdentity && toBotId !== undefined && args.fromId === toBotId
-    })
-    if (match !== undefined) {
-      await rt.deliver({
-        ...match,
+    if (exchangeId === undefined && workRef === undefined) return { flushed: false, reason: 'ambiguous-or-missing' }
+    const lockKey = `${botId}\u0000${exchangeId ?? workRef}`
+    if (flushingUnread.has(lockKey)) return { flushed: false, pendingInInbox: true, reason: 'in-flight' }
+    flushingUnread.add(lockKey)
+    try {
+      const agent = await rt.resolveAgent?.(chatSid).catch(() => undefined)
+      const liveEntry = rt.live?.get(chatSid)
+      if (isReplyInLiveInbox(agent, liveEntry, workRef, exchangeId)) {
+        return { flushed: false, pendingInInbox: true, reason: 'already-in-inbox' }
+      }
+      const queued = rt.unreadOf?.(chatSid) ?? []
+      const match = queued.find(args => matchesReplyIdentity(args, workRef, exchangeId))
+      if (match !== undefined) {
+        rt.forgetDelivery?.(match.exchangeId, match.routing?.key)
+        try {
+          await rt.deliver({
+            ...match,
+            toId: botId,
+            sessionId: chatSid,
+            resent: true,
+            deferred: false,
+            recordExchange: false,
+          })
+        } catch (error) {
+          if (error?.delivered === false) rt.restoreDelivery?.(chatSid, match)
+          throw error
+        }
+        return { flushed: true, source: 'unread-queue', exchangeId: match.exchangeId }
+      }
+      const ledgerReply = exchangeId !== undefined && toBotId !== undefined
+        ? deliveredReplyOf(toBotId, botId, exchangeId)
+        : undefined
+      if (ledgerReply === undefined) {
+        return { flushed: false, reason: 'ambiguous-or-missing' }
+      }
+      const peer = rt.botOf?.(toBotId)
+      const deliveredId = await rt.deliver({
+        fromId: toBotId,
+        ...(peer?.name ? { fromName: peer.name } : { fromName: 'DS Bot' }),
         toId: botId,
         sessionId: chatSid,
+        role: 'reply',
+        replyTo: exchangeId,
+        exchangeId: `reply:${exchangeId}`,
+        ...(workRef !== undefined ? { workRef } : {}),
         resent: true,
-        deferred: false,
         recordExchange: false,
+        text: ledgerReply.text ?? '',
       })
-      return { flushed: true, source: 'unread-queue', exchangeId: match.exchangeId }
+      return { flushed: true, source: 'pair-ledger', exchangeId: deliveredId }
+    } finally {
+      flushingUnread.delete(lockKey)
     }
-    const ledgerReply = exchangeId !== undefined && toBotId !== undefined
-      ? deliveredReplyOf(toBotId, botId, exchangeId)
-      : undefined
-    const peer = toBotId !== undefined ? rt.botOf?.(toBotId) : undefined
-    const text = ledgerReply?.text
-      || `Completed work${workRef ? ` #${workRef}` : ''}${peer ? ` from ${peer.name}` : ''} is ready; continue your continuous run.`
-    const deliveredId = await rt.deliver({
-      ...(peer !== undefined ? { fromId: peer.id, fromName: peer.name } : { fromName: 'DS Bot' }),
-      toId: botId,
-      sessionId: chatSid,
-      role: 'reply',
-      ...(exchangeId !== undefined ? { replyTo: exchangeId } : {}),
-      ...(workRef !== undefined ? { workRef } : {}),
-      resent: true,
-      recordExchange: false,
-      text,
-    })
-    return { flushed: true, source: ledgerReply !== undefined ? 'pair-ledger' : 'fallback', exchangeId: deliveredId }
   }
 
   Object.assign(rt, {

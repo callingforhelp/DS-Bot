@@ -714,6 +714,10 @@ export function install(rt) {
       entry.continuousWorkCount = (entry.continuousWorkCount ?? 0) + 1
     }
   }
+  const touchContinuousTool = (id, name) => {
+    if (rt.groupOwners.has(id) || rt.taskOwners?.has(id) || name === 'continuous_run') return
+    rt.continuousTouchProgress?.(rt.selfOf(id), name)
+  }
 
   // A local agent CLI streams its thoughts and tool runs inside one LLM call, without
   // DSH tool/call events: mirror them onto the live turn so the group clock, work
@@ -741,7 +745,7 @@ export function install(rt) {
     if (doing === undefined) return
     entry.localDoing = doing
     showCall(id, entry)
-    if (event.type === 'activity' && event.failed !== true) {
+    if (event.type === 'activity' && event.failed !== true && event.isError !== true && event.error === undefined) {
       entry.toolCount = (entry.toolCount ?? 0) + 1
       entry.workToolCount = (entry.workToolCount ?? 0) + 1
       const activeWork = rt.workOf?.(entry.info)
@@ -1230,7 +1234,7 @@ export function install(rt) {
             }
             const taskOwner = rt.taskOwners?.get(id)
             if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
-            noteContinuousTool(id, entry, name, event.data?.callId)
+            touchContinuousTool(id, name)
           }
         }
         break
@@ -1252,16 +1256,32 @@ export function install(rt) {
           }
           const taskOwner = rt.taskOwners?.get(id)
           if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
-          noteContinuousTool(id, entry, name, event.data?.subCallId)
+          touchContinuousTool(id, name)
         }
         break
       }
-      case 'tool/ptc-dispatch':
-        endCall(id, entry, event.data?.subCallId)
+      case 'tool/ptc-dispatch': {
+        const callId = event.data?.subCallId
+        const pendingCall = typeof callId === 'string' ? entry.calls?.get(callId) : undefined
+        const name = String(pendingCall?.name ?? event.data?.name ?? '')
+        const failed = event.data?.isError === true || event.data?.message?.isError === true || event.data?.message?.ok === false || event.data?.error !== undefined
+        endCall(id, entry, callId)
+        if (!failed && name !== '' && isWorkTool(name)) {
+          noteContinuousTool(id, entry, name, callId)
+        }
         break
-      case 'tool/result':
-        endCall(id, entry, event.data?.callId)
+      }
+      case 'tool/result': {
+        const callId = event.data?.callId ?? event.data?.message?.toolCallId
+        const pendingCall = typeof callId === 'string' ? entry.calls?.get(callId) : undefined
+        const name = String(pendingCall?.name ?? event.data?.name ?? '')
+        const failed = event.data?.isError === true || event.data?.message?.isError === true || event.data?.message?.ok === false || event.data?.error !== undefined
+        endCall(id, entry, callId)
+        if (!failed && name !== '' && name !== PROGRAM_TOOL && isWorkTool(name)) {
+          noteContinuousTool(id, entry, name, callId)
+        }
         break
+      }
       case 'turn/start':
         // A model that could not be applied before is tried again now that a turn has
         // proved its Session can be reached; the first try may have come too early (#1937).
@@ -1575,6 +1595,7 @@ export function install(rt) {
             entry.taskContext = newTaskContext()
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
+            rt.continuousUserMessage?.(own)
           }
           // Any user message answers or supersedes the open question card and view card.
           let dropped = false
