@@ -196,9 +196,9 @@ test('a repeat after the recipient read the message does not send it again', asy
   assert.equal(agents.get('b').calls.length, 1)
 })
 
-test('a request whose delivery failed is not sent again', async (t) => {
+test('a request whose enqueue failed with delivered:false clears its id for retry; uncertain post-enqueue failures do not resend', async (t) => {
   const home = tempHome()
-  const { agentOf, tool, stop } = await boot(home, team())
+  const { ctx, agentOf, tool, stop } = await boot(home, team())
   t.after(async () => { await stop(); cleanup(home) })
 
   const writer = agentOf('b')
@@ -206,9 +206,19 @@ test('a request whose delivery failed is not sent again', async (t) => {
   writer.steer = () => { throw new Error('dsh is down') }
   await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'do the thing', request_id: 'r-1' }, 'a'), /dsh is down/)
   writer.steer = steer
-  // The outcome of that admission is not known, so it is not sent again.
-  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'do the thing', request_id: 'r-1' }, 'a'), /outcome of request_id "r-1" is not known/)
   assert.equal(writer.calls.length, 0)
+  // Confirmed non-delivery (delivered: false) clears the receipt so the same request_id can be retried cleanly.
+  const retried = await tool('delegate_work', { to: 'Writer', goal: 'do the thing', request_id: 'r-1' }, 'a')
+  assert.match(retried, /^Delegated work #W\d+ to Writer\./)
+  assert.equal(writer.calls.length, 1)
+
+  // Failure after enqueue (delivered: true during flush) retains uncertain so the request is not sent again.
+  const origFlush = ctx.sessions.flush
+  ctx.sessions.flush = async () => { throw new Error('flush failed after enqueue') }
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'do the second thing', request_id: 'r-2' }, 'a'), /flush failed after enqueue/)
+  ctx.sessions.flush = origFlush
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'do the second thing', request_id: 'r-2' }, 'a'), /outcome of request_id "r-2" is not known/)
+  assert.equal(writer.calls.length, 2)
 })
 
 test('separate request IDs get separate assignments; retrying one does not enqueue it again', async (t) => {

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { BOT_TURN_LIMIT } from '../src/host/bot-response-policy.js'
 import {
   DEFAULT_GATES,
@@ -447,7 +448,7 @@ test('5. Non-work tool guard, own-chat-only guard, rework-limit gate, stewardSna
   assert.match(rw2, /rework_limit/)
   assert.equal(h.rt.botOf('driver').continuous.status, 'waiting_gate')
   assert.equal(h.rt.continuousActiveTimerCount(), 0)
-  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Try once more' }] })
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Approved, go ahead and retry' }] })
   await h.tool('continuous_run', { action: 'approve_gate', note: 'try once more' }, 'driver')
 
   // Real work tool increments progressCount only upon successful completion via turns.js hook.
@@ -843,4 +844,314 @@ test('12. W53-12: default-installed host emits real user-visible inbox and mobil
   assert.ok(inboxAdded.some(item => item.id === gateItem.id), 'onInboxAdded fired for waiting_gate')
   const mobileNotices = (await h.rt.mobileEndpoint('notices', { since: 0 })).notices
   assert.ok(mobileNotices.some(notice => notice.botId === 'driver' && notice.kind === 'paused'), 'mobile notice emitted')
+})
+
+test('13. W53-02 & W57-01: pre-wake persisted reservation prevents post-wake restart budget bypass; delivered:false clears request_id', async (t) => {
+  const crashHome = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-wake-crash-'))
+  writeFileSync(join(crashHome, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(crashHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home: crashHome })
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: 'Crash right after wake',
+    objective: 'Enforce maxTotalTurns=1 across crash between wake and continuousNoteDispatch',
+    acceptance: 'No 2nd turn after restart',
+    stages: [{ id: 'S1', title: 'Run', acceptance: 'OK' }],
+    max_total_turns: 1,
+  }, 'driver')
+
+  // Capture persisted state.json right at the instant planner is woken (before continuousNoteDispatch runs).
+  const plannerAgent = h1.agentOf('planner')
+  const origSteer = plannerAgent.steer
+  let diskAtWake
+  plannerAgent.steer = (msg) => {
+    origSteer(msg)
+    diskAtWake = readFileSync(join(crashHome, 'state.json'), 'utf8')
+    // Simulate failed enqueue with delivered:false on a separate test below, or abort process right here.
+  }
+  await h1.tool('delegate_work', { to: 'Planner', goal: 'First work', task_category: 'coordination' }, 'driver')
+  assert.ok(diskAtWake, 'captured snapshot at recipient wake')
+  const parsedAtWake = JSON.parse(diskAtWake)
+  assert.equal(parsedAtWake.bots.driver.continuous.totalTurns, 0)
+  assert.equal(parsedAtWake.bots.driver.continuous.openWorks.length, 0)
+  assert.equal(parsedAtWake.bots.driver.continuous.pendingDispatches.length, 1)
+  assert.equal(Object.keys(parsedAtWake.works).length, 1)
+  await h1.ctx.dispose()
+
+  // Restore the mid-wake snapshot into a fresh host: startup adoption reconciles pendingDispatches -> totalTurns=1 + openWorks=1.
+  writeFileSync(join(crashHome, 'state.json'), diskAtWake)
+  const h2 = await startHost(t, { home: crashHome })
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 1)
+  assert.equal(h2.rt.botOf('driver').continuous.openWorks.length, 1)
+  assert.equal(h2.rt.botOf('driver').continuous.pendingDispatches, undefined)
+  await assert.rejects(
+    () => h2.tool('delegate_work', { to: 'Reviewer', goal: 'Second work must be blocked', task_category: 'review' }, 'driver'),
+    /budget_exhausted/,
+  )
+  await h2.ctx.dispose()
+
+  // W57-01: confirmed non-delivery (delivered:false) clears request_id receipt + pendingDispatches so retrying same request_id succeeds.
+  const h3 = await startHost(t)
+  await h3.tool('continuous_run', {
+    action: 'start',
+    title: 'Retry after non-delivery',
+    objective: 'Allow retry after confirmed delivered:false',
+    acceptance: 'OK',
+    stages: [{ id: 'S1', title: 'Run', acceptance: 'OK' }],
+    max_total_turns: 1,
+  }, 'driver')
+  const p3 = h3.agentOf('planner')
+  const p3Steer = p3.steer
+  p3.steer = () => { throw new Error('enqueue failed before wake') }
+  await assert.rejects(
+    () => h3.tool('delegate_work', { to: 'Planner', goal: 'Retryable task', task_category: 'coordination', request_id: 'req-w57-01' }, 'driver'),
+    /enqueue failed before wake/,
+  )
+  p3.steer = p3Steer
+  assert.equal(h3.rt.botOf('driver').continuous.totalTurns, 0)
+  assert.equal(h3.rt.botOf('driver').continuous.pendingDispatches, undefined)
+  const retried = await h3.tool('delegate_work', { to: 'Planner', goal: 'Retryable task', task_category: 'coordination', request_id: 'req-w57-01' }, 'driver')
+  assert.match(retried, /Delegated work #W/)
+  assert.equal(h3.rt.botOf('driver').continuous.totalTurns, 1)
+})
+
+test('14. W53-03, W53-04, W53-05: explicit gate approval only, claimed live-inbox check, strict queue-wide reply matching', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Approval & reply identity',
+    objective: 'Verify W53-03, W53-04, W53-05',
+    acceptance: 'All pass',
+    stages: [{ id: 'S1', title: 'Verify', acceptance: 'OK' }],
+  }, 'driver')
+
+  // W53-03: questions, refusals, and non-approval chat never mint gateApproval.
+  await h.tool('continuous_run', { action: 'gate', kind: 'merge', reason: 'Ready to merge' }, 'driver')
+  for (const nonApproval of ['Why did it pause?', 'No, do not merge', 'Let me check the diff first', 'Hold on']) {
+    h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: nonApproval }] })
+    assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'attempt' }, 'driver'), /Cannot self-approve gate/)
+    assert.equal(h.rt.botOf('driver').continuous.status, 'waiting_gate')
+  }
+  // Explicit host API rejects stale gateId and accepts current gateId; question-reply card also requires explicit approval.
+  const currentGateId = h.rt.botOf('driver').continuous.pendingGate.id
+  const wrongGate = await h.rt.approveContinuousGate('driver', { gateId: 'gate_wrong', approved: true, note: 'wrong' })
+  assert.match(wrongGate.error, /stale gate/)
+  h.emit('driver', 'user/message', {
+    source: { kind: 'user-question-reply', callId: 'q1', outcome: 'answered' },
+    content: [{ type: 'text', text: JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user', callId: 'q1', questions: [{ id: 'q1', question: 'Merge?' }], answers: [{ id: 'q1', selected: ['Approve'] }] }) }],
+  })
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'card approved' }, 'driver'), /Gate \(merge\) approved/)
+  assert.equal(h.rt.botOf('driver').continuous.status, 'active')
+  assert.notEqual(currentGateId, undefined)
+
+  // W53-04: reply in agent/inbox/claimed -> user/message transition window is NOT redelivered twice.
+  await h.tool('delegate_work', { to: 'Planner', goal: 'Claimed window work', task_category: 'coordination' }, 'driver')
+  const claimedWork = h.rt.botOf('driver').continuous.openWorks.at(-1)
+  h.emit('driver', 'turn/start', { turn: 1 })
+  h.emit('planner', 'turn/start', { turn: 1 })
+  h.emit('planner', 'user/message', {
+    source: { kind: 'bot', role: 'request', exchangeId: claimedWork.exchangeId, workRef: claimedWork.ref, senderSessionId: 'driver', senderName: 'Driver' },
+    content: [{ type: 'text', text: '[Work]\nClaimed window work' }],
+  })
+  h.emit('planner', 'assistant/message', { message: { content: [{ type: 'text', text: 'Done claimed' }] } })
+  const callsBeforeClaim = h.agentOf('driver').calls.length
+  h.emit('planner', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  for (let i = 0; i < 40 && (h.agentOf('driver').calls.length === callsBeforeClaim || claimedWork.status !== 'closed_unread'); i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(h.agentOf('driver').calls.length, callsBeforeClaim + 1)
+  const replyMsg = h.agentOf('driver').calls.at(-1)
+  // Simulate DSH claiming the reply out of agent.inbox before user/message runs.
+  for (const listener of h.ctx.listeners.get('agent/inbox/claimed') ?? []) {
+    listener({ agent: h.agentOf('driver'), message: replyMsg })
+  }
+  h.agentOf('driver').inbox.nextStep.length = 0
+  h.agentOf('driver').inbox.nextTurn.length = 0
+  assert.equal(h.rt.claimedOf('driver').length, 1)
+  const claimedTick = await h.rt.continuousReconcileTick('driver')
+  assert.equal(claimedTick.action, 'noop')
+  assert.equal(claimedTick.reason, 'reply-queued-busy')
+  assert.equal(h.agentOf('driver').calls.length, callsBeforeClaim + 1, 'claimed reply must never be redelivered')
+  h.emit('driver', 'user/message', { source: replyMsg.source, content: replyMsg.content })
+  h.emit('driver', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // W53-05 Repro A: child reply with work=parentId ahead of replyTo=parentId must NOT hijack parent flush.
+  h.rt.restoreDelivery('driver', {
+    fromId: 'planner',
+    fromName: 'Planner',
+    toId: 'driver',
+    role: 'reply',
+    replyTo: 'ex-child-first',
+    work: 'ex-parent-second',
+    workRef: 'W_CHILD',
+    exchangeId: 'reply:ex-child-first',
+    text: 'Child reply ahead of parent',
+  })
+  h.rt.restoreDelivery('driver', {
+    fromId: 'planner',
+    fromName: 'Planner',
+    toId: 'driver',
+    role: 'reply',
+    replyTo: 'ex-parent-second',
+    workRef: 'W_PARENT',
+    exchangeId: 'reply:ex-parent-second',
+    text: 'True parent reply',
+  })
+  const parentFlush = await h.rt.flushContinuousUnread('driver', 'W_PARENT', { exchangeId: 'ex-parent-second', toBotId: 'planner' })
+  assert.equal(parentFlush.flushed, true)
+  assert.equal(parentFlush.exchangeId, 'reply:ex-parent-second')
+  assert.equal(h.agentOf('driver').calls.at(-1).source.replyTo, 'ex-parent-second')
+  // Child reply remains untouched in unreadOf.
+  assert.equal(h.rt.unreadOf('driver').some(item => item.replyTo === 'ex-child-first'), true)
+
+  // W53-05 Repro B: unique legacy workRef reply (no replyTo) succeeds even when exchangeId is supplied.
+  h.rt.restoreDelivery('driver', {
+    fromId: 'planner',
+    fromName: 'Planner',
+    toId: 'driver',
+    role: 'reply',
+    exchangeId: 'legacy-opaque-uuid-1',
+    workRef: 'W_LEGACY',
+    text: 'Legacy reply by workRef only',
+  })
+  const legacyFlush = await h.rt.flushContinuousUnread('driver', 'W_LEGACY', { exchangeId: 'ex-legacy-id', toBotId: 'planner' })
+  assert.equal(legacyFlush.flushed, true)
+  assert.equal(h.agentOf('driver').calls.at(-1).source.workRef, 'W_LEGACY')
+})
+
+test('15. W53-07, W53-08, W57-03: reservation-time stageId + legacy workRefs fallback, Codex start vs completion, centralized once-only credit', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Stage attribution & local CLI progress',
+    objective: 'Verify W53-07, W53-08, W57-03',
+    acceptance: 'All pass',
+    stages: [
+      { id: 'S1', title: 'Stage 1', acceptance: 'S1 ok' },
+      { id: 'S2', title: 'Stage 2', acceptance: 'S2 ok' },
+    ],
+  }, 'driver')
+
+  // W53-08: Codex item/started emits activity (must NOT credit progressCount); failed item/completed credits 0; successful item/completed credits 1.
+  const codex = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  const thread = codex.threadFor('driver')
+  thread.threadId = 'th-w53-08'
+  thread.push = event => h.rt.noteLocalAgentEvent('driver', event)
+  h.emit('driver', 'turn/start', { turn: 1 })
+  codex.onNotice('item/started', { threadId: 'th-w53-08', turnId: 't1', item: { id: 'cmd-fail', type: 'commandExecution', command: 'npm test' } })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 0, 'item/started must not credit progressCount')
+  codex.onNotice('item/completed', { threadId: 'th-w53-08', turnId: 't1', item: { id: 'cmd-fail', type: 'commandExecution', command: 'npm test', exitCode: 1 } })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 0, 'failed command must not credit progressCount')
+  codex.onNotice('item/completed', { threadId: 'th-w53-08', turnId: 't1', item: { id: 'cmd-ok', type: 'commandExecution', command: 'npm test', exitCode: 0 } })
+  codex.onNotice('item/completed', { threadId: 'th-w53-08', turnId: 't1', item: { id: 'cmd-ok', type: 'commandExecution', command: 'npm test', exitCode: 0 } })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 1, 'successful completion credits once')
+  h.emit('driver', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // W53-07 Repro A: stage advances after reservation while attachLong is in flight; work still binds to S1.
+  const origAttachLong = h.rt.attachLong
+  let resumeAttach
+  h.rt.attachLong = async (text) => {
+    await new Promise(resolve => { resumeAttach = resolve })
+    return { text, files: [] }
+  }
+  const pendingDelegate = h.tool('delegate_work', { to: 'Planner', goal: 'Started in S1', task_category: 'coordination' }, 'driver')
+  for (let i = 0; i < 20 && resumeAttach === undefined; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+  await h.tool('continuous_run', { action: 'stage_pass', evidence: 'S1 local tool done' }, 'driver')
+  assert.equal(h.rt.botOf('driver').continuous.current, 1)
+  resumeAttach()
+  await pendingDelegate
+  h.rt.attachLong = origAttachLong
+  const delayedWork = h.rt.botOf('driver').continuous.openWorks.at(-1)
+  assert.equal(delayedWork.stageId, 'S1', 'captured reservation stageId survives stage advance')
+  delete h.rt.state.works[delayedWork.exchangeId]
+  h.rt.continuousWorkCompleted('driver', { exchangeId: delayedWork.exchangeId, workRef: delayedWork.ref, unread: false })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 2)
+  assert.equal(h.rt.botOf('driver').continuous.stages[1].progressCount, 0)
+
+  // W53-07 Repro B: legacy openWorks entry without stageId uses stages[].workRefs (never run.current).
+  h.rt.botOf('driver').continuous.stages[0].workRefs.push('W_LEGACY_STAGE')
+  h.rt.botOf('driver').continuous.openWorks.push({ ref: 'W_LEGACY_STAGE', exchangeId: 'ex-legacy-stage', toBotId: 'planner', status: 'working', updatedAt: Date.now() })
+  h.rt.continuousWorkCompleted('driver', { exchangeId: 'ex-legacy-stage', workRef: 'W_LEGACY_STAGE', unread: false })
+  assert.equal(h.rt.botOf('driver').continuous.stages[0].progressCount, 3)
+  assert.equal(h.rt.botOf('driver').continuous.stages[1].progressCount, 0)
+
+  // W57-03: recovery flush of closed_unread credits originating stage once; later completion callback does not double-credit.
+  await h.tool('delegate_work', { to: 'Planner', goal: 'Recovered S2 work', task_category: 'coordination' }, 'driver')
+  const s2Work = h.rt.botOf('driver').continuous.openWorks.at(-1)
+  assert.equal(s2Work.stageId, 'S2')
+  delete h.rt.state.works[s2Work.exchangeId]
+  s2Work.status = 'closed_unread'
+  h.rt.restoreDelivery('driver', {
+    fromId: 'planner',
+    fromName: 'Planner',
+    toId: 'driver',
+    role: 'reply',
+    replyTo: s2Work.exchangeId,
+    workRef: s2Work.ref,
+    exchangeId: `reply:${s2Work.exchangeId}`,
+    text: 'Recovered S2 reply',
+  })
+  const flushed = await h.rt.continuousReconcileTick('driver')
+  assert.equal(flushed.action, 'flushed_unread')
+  assert.equal(h.rt.botOf('driver').continuous.stages[1].progressCount, 1)
+  h.rt.continuousWorkCompleted('driver', { exchangeId: s2Work.exchangeId, workRef: s2Work.ref, unread: false })
+  assert.equal(h.rt.botOf('driver').continuous.stages[1].progressCount, 1, 'idempotent once-only credit')
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'S2 recovered' }, 'driver'), /Every stage passed/)
+})
+
+test('16. W53-11 & W57-02: openWorks:[null] treated as corrupt safely; pause during reconcileTick save blocks nudge', async (t) => {
+  // W53-11: openWorks: [null] fails validateContinuousRun without throwing on startup/status/prompt/snapshot.
+  const corruptHome = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-nullwork-'))
+  t.after(() => rmSync(corruptHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const seed = seedState()
+  seed.bots.driver.continuous = {
+    id: 'run_bad',
+    title: 'Corrupt openWorks',
+    objective: 'Test',
+    acceptance: 'Test',
+    status: 'active',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'OK', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+    openWorks: [null],
+  }
+  writeFileSync(join(corruptHome, 'state.json'), JSON.stringify(seed))
+  const hCorrupt = await startHost(t, { home: corruptHome })
+  assert.equal(hCorrupt.rt.continuousActiveTimerCount(), 0)
+  assert.equal(hCorrupt.rt.continuousBlock(hCorrupt.rt.botOf('driver')), '')
+  assert.equal(hCorrupt.rt.continuousStewardSnapshot('driver').status, 'corrupt')
+  assert.match(await hCorrupt.tool('continuous_run', { action: 'status' }, 'driver'), /malformed/)
+  assert.match(await hCorrupt.tool('continuous_run', { action: 'stop', reason: 'clean null openWork' }, 'driver'), /was stopped/)
+  await hCorrupt.ctx.dispose()
+
+  // W57-02: pausing while reconcileTick awaits rt.save() before deliverNudge prevents wake.
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Pause race test',
+    objective: 'No nudge after pause',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'Wait', acceptance: 'Done' }],
+    stall_timeout_ms: 1000,
+    max_recovery_attempts: 2,
+  }, 'driver')
+  h.rt.botOf('driver').continuous.lastProgressAt -= 5000
+  const callsBeforeTick = h.agentOf('driver').calls.length
+  const origSave = h.rt.save
+  let injectedPause = false
+  h.rt.save = async (...args) => {
+    if (!injectedPause && h.rt.botOf('driver').continuous.recoveryAttempts === 1) {
+      injectedPause = true
+      await origSave(...args)
+      await h.tool('continuous_run', { action: 'pause', reason: 'paused mid-save' }, 'driver')
+      return
+    }
+    return origSave(...args)
+  }
+  const tick = await h.rt.continuousReconcileTick('driver')
+  h.rt.save = origSave
+  assert.equal(injectedPause, true)
+  assert.equal(tick.action, 'noop')
+  assert.equal(tick.reason, 'not-active')
+  assert.equal(h.agentOf('driver').calls.length, callsBeforeTick, 'must never deliver Continuous check nudge after pause')
 })

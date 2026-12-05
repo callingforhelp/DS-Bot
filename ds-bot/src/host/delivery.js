@@ -851,29 +851,64 @@ export function install(rt) {
   }
 
   const flushingUnread = new Set()
-  const matchesReplyIdentity = (source, workRef, exchangeId) => {
-    if (source?.role !== 'reply') return false
-    if (exchangeId !== undefined) {
-      return source.replyTo === exchangeId
-        || source.work === exchangeId
-        || source.exchangeId === `reply:${exchangeId}`
-        || source.exchangeId === `late-reply:${exchangeId}`
-    }
-    return workRef !== undefined && source.workRef === workRef
-  }
-  const isReplyInLiveInbox = (agent, liveEntry, workRef, exchangeId) => {
-    const inbox = [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
-    if (inbox.some(message => message?.source?.kind === SOURCE_KIND && matchesReplyIdentity(message.source, workRef, exchangeId))) {
+  const isExactReplyIdentity = (source, exchangeId) =>
+    source?.role === 'reply'
+    && exchangeId !== undefined
+    && (source.replyTo === exchangeId
+      || source.exchangeId === `reply:${exchangeId}`
+      || source.exchangeId === `late-reply:${exchangeId}`)
+  const hasConflictingReplyIdentity = (source, exchangeId) => {
+    if (exchangeId === undefined) return false
+    if (source?.replyTo !== undefined && source.replyTo !== exchangeId) return true
+    if (typeof source?.exchangeId === 'string'
+      && (source.exchangeId.startsWith('reply:') || source.exchangeId.startsWith('late-reply:'))
+      && source.exchangeId !== `reply:${exchangeId}`
+      && source.exchangeId !== `late-reply:${exchangeId}`) {
       return true
     }
+    return false
+  }
+  const findStrictQueuedReply = (list, workRef, exchangeId) => {
+    if (!Array.isArray(list) || list.length === 0) return undefined
+    if (exchangeId !== undefined) {
+      const exact = list.find(item => isExactReplyIdentity(item, exchangeId))
+      if (exact !== undefined) return exact
+    }
+    if (workRef !== undefined) {
+      const refMatches = list.filter(item =>
+        item?.role === 'reply'
+        && item.workRef === workRef
+        && !hasConflictingReplyIdentity(item, exchangeId),
+      )
+      if (refMatches.length === 1) return refMatches[0]
+    }
+    return undefined
+  }
+  const isReplyInLiveInbox = (agent, liveEntry, claimedSources, workRef, exchangeId) => {
+    const inboxSources = [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
+      .map(message => message?.source)
+      .filter(source => source?.kind === SOURCE_KIND)
     const liveSources = [
       liveEntry?.info,
       liveEntry?.pending,
       liveEntry?.carry?.info,
+      ...(liveEntry?.claimed ?? []),
+      ...(claimedSources ?? []),
       ...(liveEntry?.later ?? []).map(item => item?.info),
       ...(liveEntry?.carry?.later ?? []).map(item => item?.info),
-    ]
-    return liveSources.some(source => source?.kind === SOURCE_KIND && matchesReplyIdentity(source, workRef, exchangeId))
+    ].filter(source => source?.kind === SOURCE_KIND)
+    const allSources = [...inboxSources, ...liveSources]
+    if (exchangeId !== undefined && allSources.some(source => isExactReplyIdentity(source, exchangeId))) {
+      return true
+    }
+    if (workRef !== undefined) {
+      return allSources.some(source =>
+        source?.role === 'reply'
+        && source.workRef === workRef
+        && !hasConflictingReplyIdentity(source, exchangeId),
+      )
+    }
+    return false
   }
 
   // Direct host-level flush for a wedged `closed_unread` child work return on a Bot's
@@ -889,11 +924,12 @@ export function install(rt) {
     try {
       const agent = await rt.resolveAgent?.(chatSid).catch(() => undefined)
       const liveEntry = rt.live?.get(chatSid)
-      if (isReplyInLiveInbox(agent, liveEntry, workRef, exchangeId)) {
+      const claimedSources = rt.claimedOf?.(chatSid)
+      if (isReplyInLiveInbox(agent, liveEntry, claimedSources, workRef, exchangeId)) {
         return { flushed: false, pendingInInbox: true, reason: 'already-in-inbox' }
       }
       const queued = rt.unreadOf?.(chatSid) ?? []
-      const match = queued.find(args => matchesReplyIdentity(args, workRef, exchangeId))
+      const match = findStrictQueuedReply(queued, workRef, exchangeId)
       if (match !== undefined) {
         rt.forgetDelivery?.(match.exchangeId, match.routing?.key)
         try {
@@ -942,6 +978,6 @@ export function install(rt) {
     markSilentDelivered, moveSilentNotes, restoreSilentNotes, injectSilent, dropBotLedgers,
     migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById,
     deliveredReplyOf, wasReplyDelivered, deliveredFailuresOf, wasFailureRequestDelivered,
-    flushContinuousUnread, flushUnreadWork: flushContinuousUnread,
+    flushContinuousUnread, flushUnreadWork: flushContinuousUnread, findContinuousQueuedReply: findStrictQueuedReply,
   })
 }

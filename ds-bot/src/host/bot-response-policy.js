@@ -381,8 +381,32 @@ export function install(rt) {
     return run
   }
 
+  function release(routing, options = {}) {
+    if (routing?.key === undefined) return Promise.resolve(false)
+    const run = writing.then(async () => {
+      const { events, findings, tasks } = safety()
+      const entry = events[routing.key]
+      const status = entry?.status ?? entry
+      if (status !== true && status !== 'dispatched') return false
+      delete events[routing.key]
+      if (routing.task !== undefined && tasks[routing.task] !== undefined) {
+        if (tasks[routing.task] <= 1) delete tasks[routing.task]
+        else tasks[routing.task] -= 1
+      }
+      const attempt = findingKey(options.finding)
+      if (attempt !== undefined && findings[attempt] !== undefined) {
+        if ((findings[attempt].count ?? 0) <= 1) delete findings[attempt]
+        else findings[attempt] = { ...findings[attempt], count: findings[attempt].count - 1 }
+      }
+      await rt.save?.().catch(() => {})
+      return true
+    })
+    writing = run.catch(() => {})
+    return run
+  }
+
   rt.botResponse = {
-    check, reserve, permitted, decide: decideBotResponse, log: () => [...log],
+    check, reserve, release, permitted, decide: decideBotResponse, log: () => [...log],
     claim: routing => advance(routing, true, 'dispatched'),
     waiting: routing => {
       const entry = safety().events[routing.key]

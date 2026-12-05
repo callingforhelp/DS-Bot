@@ -81,6 +81,7 @@ class ClaudeSession {
     this.dead = false
     this.idWaiters = []
     this.turnCalls = new Set()
+    this.toolUses = new Map()
   }
 
   emit(event) {
@@ -256,8 +257,28 @@ class ClaudeSession {
           else if (block.type === 'tool_use') {
             // Shells, subagents and custom tools may change cwd without reporting it.
             if (!READ_TOOLS.has(block.name)) this.cwd = undefined
-            this.emit({ type: 'activity', text: `▸ ${claudeActivity(block)}`, ...(String(block.name ?? '').startsWith('mcp__dsbot__') ? { team: true } : {}) })
+            const team = String(block.name ?? '').startsWith('mcp__dsbot__')
+            if (typeof block.id === 'string' && block.id !== '') {
+              this.toolUses.set(block.id, { name: claudeActivity(block), team })
+            }
+            this.emit({ type: 'activity', text: `▸ ${claudeActivity(block)}`, ...(team ? { team: true } : {}) })
           }
+        }
+        break
+      }
+      case 'user': {
+        for (const block of event.message?.content ?? []) {
+          if (block.type !== 'tool_result') continue
+          const id = typeof block.tool_use_id === 'string' && block.tool_use_id !== '' ? block.tool_use_id : undefined
+          const meta = id !== undefined ? this.toolUses.get(id) : undefined
+          if (id !== undefined) this.toolUses.delete(id)
+          this.emit({
+            type: 'tool-complete',
+            ...(id !== undefined ? { callId: id } : {}),
+            tool: meta?.name ?? 'cli',
+            failed: block.is_error === true,
+            ...(meta?.team ? { team: true } : {}),
+          })
         }
         break
       }

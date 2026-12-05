@@ -47,7 +47,47 @@ const invalidRunError = (run, action) => {
 }
 const stageOfWork = (run, work) => {
   if (work.stageId !== undefined) return work.stageId === null ? undefined : run.stages.find(item => item.id === work.stageId)
-  return run.stages[run.current]
+  if (typeof work.ref === 'string' && work.ref !== '') {
+    return run.stages.find(item => Array.isArray(item.workRefs) && item.workRefs.includes(work.ref))
+  }
+  return undefined
+}
+function creditWorkProgress(run, work) {
+  if (!isPlainObject(work) || work.progressCredited === true) return false
+  const stage = stageOfWork(run, work)
+  work.progressCredited = true
+  if (stage === undefined) return false
+  stage.progressCount = (stage.progressCount ?? 0) + 1
+  return true
+}
+function isExplicitGateApprovalText(rawText, sourceKind) {
+  let candidate = typeof rawText === 'string' ? rawText : ''
+  if (sourceKind === 'user-question-reply') {
+    try {
+      const parsed = JSON.parse(candidate)
+      if (parsed?.kind === 'answer_to_pending_handoff') return false
+      if (parsed?.kind === 'answer_to_pending_question' && Array.isArray(parsed.answers)) {
+        candidate = parsed.answers
+          .flatMap(ans => [...(Array.isArray(ans?.selected) ? ans.selected : []), ...(typeof ans?.custom === 'string' ? [ans.custom] : [])])
+          .join(' ')
+      }
+    } catch {
+      // Fall through to plain-text evaluation.
+    }
+  }
+  const text = String(candidate ?? '').replace(/\s+/g, ' ').trim()
+  if (text === '') return false
+  if (/[?？]/.test(text)) return false
+  if (/\b(?:no|nope|nah|don't|do\s+not|not|never|stop|cancel|reject|deny|denied|hold|wait|abort|decline|refuse|pause)\b/i.test(text)) return false
+  if (/(?:不要|不用|不行|不可|不能|别|勿|拒绝|不同意|不批准|不通过|取消|暂停|停止|等等|先别|先不)/.test(text)) return false
+  if (/\b(?:why|what|when|where|who|how|maybe|perhaps|later|let\s+me|checking|hold\s+on|not\s+yet)\b/i.test(text)) return false
+  const enAction = '(?:merge|push|release|retry|continue|proceed|do\\s+it|deploy|run|ship(?:\\s+it)?)'
+  const enLead = `(?:yes(?:[\\s,!.:-]+(?:approve|approved|proceed|continue|go\\s+ahead|${enAction}|lgtm))?|approve(?:\\s+(?:the\\s+)?(?:gate|it|this|now|${enAction}))?|(?:(?:the\\s+)?(?:scope|gate|plan|merge|push|release|change|changes)\\s+)?approved|proceed(?:\\s+(?:now|please|with\\s+.*))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enAction}.*))?|continue(?:\\s+(?:now|please))?|lgtm|ship\\s+it|confirmed?)`
+  const enTail = `(?:[\\s,!.:;]+(?:please|thanks|thank\\s+you|now|approved?|proceed(?:\\s+(?:now|please|and\\s+${enAction}.*))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enAction}.*))?|continue|and\\s+${enAction}.*))`
+  if (new RegExp(`^${enLead}${enTail}?[.!]*$`, 'i').test(text)) {
+    return true
+  }
+  return /^(?:好的?[\s，,！!。.]*)?(?:确认|批准|同意|通过|放行|可以继续|允许继续|批准通过|确认通过)(?:[\s，,！!。.]*(?:吧|了|执行|合并|发布|继续|推进|重试))?[。！!]*$/.test(text)
 }
 
 export function validateContinuousRun(run) {
@@ -56,8 +96,32 @@ export function validateContinuousRun(run) {
   if (!VALID_STATUSES.has(run.status)) return { ok: false, reason: `invalid status ${String(run.status)}` }
   if (!Array.isArray(run.stages)) return { ok: false, reason: 'missing stages array' }
   for (const [index, stage] of run.stages.entries()) {
-    if (!isPlainObject(stage) || typeof stage.id !== 'string' || typeof stage.title !== 'string') {
+    if (!isPlainObject(stage) || typeof stage.id !== 'string' || stage.id.trim() === '' || typeof stage.title !== 'string') {
       return { ok: false, reason: `invalid stage at index ${index}` }
+    }
+    if (stage.workRefs !== undefined && (!Array.isArray(stage.workRefs) || stage.workRefs.some(ref => typeof ref !== 'string'))) {
+      return { ok: false, reason: `invalid stage.workRefs at index ${index}` }
+    }
+  }
+  if (run.openWorks !== undefined) {
+    if (!Array.isArray(run.openWorks)) return { ok: false, reason: 'invalid openWorks array' }
+    for (const [index, work] of run.openWorks.entries()) {
+      if (!isPlainObject(work) || typeof work.status !== 'string' || work.status.trim() === '') {
+        return { ok: false, reason: `invalid openWork at index ${index}` }
+      }
+    }
+  }
+  if (run.pendingDispatches !== undefined) {
+    if (!Array.isArray(run.pendingDispatches)) return { ok: false, reason: 'invalid pendingDispatches array' }
+    for (const [index, pending] of run.pendingDispatches.entries()) {
+      if (!isPlainObject(pending) || typeof pending.reservationId !== 'string' || pending.reservationId === '' || typeof pending.exchangeId !== 'string' || pending.exchangeId === '') {
+        return { ok: false, reason: `invalid pendingDispatch at index ${index}` }
+      }
+    }
+  }
+  if (run.pendingGate !== undefined && run.pendingGate !== null) {
+    if (!isPlainObject(run.pendingGate) || typeof run.pendingGate.kind !== 'string' || run.pendingGate.kind.trim() === '') {
+      return { ok: false, reason: 'invalid pendingGate' }
     }
   }
   const waitingFromDraft = run.status === 'waiting_gate' && run.pendingGate?.previousStatus === 'drafting'
@@ -309,12 +373,11 @@ export function recordContinuousWorkCompleted(bot, refOrExchangeId, { exchangeId
     || (refOrExchangeId !== undefined && (item.ref === refOrExchangeId || item.exchangeId === refOrExchangeId)),
   )
   if (work === undefined) return { ok: false, reason: 'unknown-work' }
-  const wasWorking = work.status === 'working'
   work.status = unread ? 'closed_unread' : 'delivered'
   work.updatedAt = now
   if (toBotId !== undefined && work.toBotId === undefined) work.toBotId = toBotId
   const stage = stageOfWork(run, work)
-  if (wasWorking && stage !== undefined) stage.progressCount += 1
+  creditWorkProgress(run, work)
   run.recoveryAttempts = 0
   run.lastProgressAt = now
   touchContinuous(run, {
@@ -335,12 +398,14 @@ export function markContinuousWorkDelivered(bot, { exchangeId, workRef } = {}, n
     (exchangeId !== undefined && item.exchangeId === exchangeId)
     || (workRef !== undefined && item.ref === workRef),
   )
-  if (work === undefined || work.status === 'delivered') return false
-  const wasWorking = work.status === 'working'
+  if (work === undefined || work.status === 'delivered') {
+    if (work !== undefined) creditWorkProgress(run, work)
+    return false
+  }
   work.status = 'delivered'
   work.updatedAt = now
   const stage = stageOfWork(run, work)
-  if (wasWorking && stage !== undefined) stage.progressCount += 1
+  creditWorkProgress(run, work)
   run.recoveryAttempts = 0
   run.lastProgressAt = now
   touchContinuous(run, { kind: 'work_delivered', stageId: stage?.id ?? null, ref: work.ref }, now)
@@ -411,6 +476,9 @@ export function approveContinuousGate(bot, input = {}, now = Date.now()) {
   const gate = run.pendingGate
   const note = String(input.note ?? '').trim()
   if (note.length > REASON_MAX) return { error: tooLong('note', REASON_MAX) }
+  if (input.approved === true && input.gateId !== undefined && input.gateId !== gate?.id) {
+    return { error: 'Cannot approve stale gate: pending gate changed.' }
+  }
   const authorized = input.approved === true || (gate?.id !== undefined && run.gateApproval?.gateId === gate.id)
   if (!authorized) {
     return {
@@ -705,18 +773,95 @@ export function install(rt, options = {}) {
     return true
   }
 
+  const reconcilePendingDispatches = (bot) => {
+    const run = bot?.continuous
+    if (run === undefined || !validateContinuousRun(run).ok || !Array.isArray(run.pendingDispatches) || run.pendingDispatches.length === 0) {
+      return false
+    }
+    const botMap = inFlightReservations.get(bot.id)
+    const remaining = []
+    let changed = false
+    const ts = now()
+    run.openWorks ??= []
+    for (const pending of run.pendingDispatches) {
+      if (botMap?.has(pending.reservationId) === true) {
+        remaining.push(pending)
+        continue
+      }
+      changed = true
+      const alreadyOpen = run.openWorks.find(item => item.exchangeId === pending.exchangeId)
+      if (alreadyOpen !== undefined) continue
+      if (pending.toUser === true) {
+        if (rt.exchangeById?.(pending.exchangeId) !== undefined) {
+          run.totalTurns = (run.totalTurns ?? 0) + 1
+          run.lastProgressAt = ts
+          run.recoveryAttempts = 0
+          touchContinuous(run, {
+            kind: 'dispatch',
+            stageId: pending.stageId ?? null,
+            toBotId: pending.toBotId,
+            toUser: true,
+            totalTurns: run.totalTurns,
+          }, ts)
+        }
+        continue
+      }
+      const liveWork = rt.state?.works?.[pending.exchangeId]
+      const closedWork = rt.closedWorkOf?.(pending.exchangeId)
+      if (liveWork === undefined && closedWork === undefined) continue
+      const workRef = pending.ref ?? liveWork?.ref ?? closedWork?.ref ?? pending.exchangeId
+      const status = liveWork !== undefined ? 'working' : (closedWork.status === 'cancelled' ? 'cancelled' : 'delivered')
+      const stageId = pending.stageId ?? null
+      const stage = stageId === null ? undefined : run.stages.find(item => item.id === stageId)
+      run.openWorks.push({
+        ref: workRef,
+        exchangeId: pending.exchangeId,
+        ...(pending.toBotId !== undefined || liveWork?.to !== undefined || closedWork?.to !== undefined
+          ? { toBotId: pending.toBotId ?? liveWork?.to ?? closedWork?.to }
+          : {}),
+        stageId,
+        ...(pending.requestId !== undefined ? { requestId: pending.requestId } : {}),
+        status,
+        updatedAt: ts,
+      })
+      if (stage !== undefined && workRef !== undefined) {
+        stage.workRefs ??= []
+        if (!stage.workRefs.includes(workRef)) stage.workRefs.push(workRef)
+      }
+      run.totalTurns = (run.totalTurns ?? 0) + 1
+      run.lastProgressAt = ts
+      run.recoveryAttempts = 0
+      touchContinuous(run, {
+        kind: 'dispatch',
+        stageId,
+        toBotId: pending.toBotId ?? liveWork?.to ?? closedWork?.to,
+        ref: workRef,
+        totalTurns: run.totalTurns,
+      }, ts)
+    }
+    if (changed) {
+      if (remaining.length > 0) run.pendingDispatches = remaining
+      else delete run.pendingDispatches
+    }
+    return changed
+  }
+
   const syncTimers = () => {
     if (disposed || rt.readOnly?.() !== undefined) {
       for (const botId of timers.keys()) stopTimer(botId)
       return
     }
     const activeIds = new Set()
+    let reconciledAny = false
     for (const bot of Object.values(rt.state?.bots ?? {})) {
-      if (bot?.id !== undefined && bot.continuous?.status === 'active' && validateContinuousRun(bot.continuous).ok) {
+      if (bot?.id === undefined) continue
+      if (reconcilePendingDispatches(bot)) reconciledAny = true
+      if (bot.continuous?.status === 'active' && validateContinuousRun(bot.continuous).ok) {
         activeIds.add(bot.id)
         if (!timers.has(bot.id)) startTimer(bot.id)
       }
     }
+    if (reconciledAny) void rt.save?.().catch(() => {})
     for (const botId of timers.keys()) {
       if (!activeIds.has(botId)) stopTimer(botId)
     }
@@ -775,10 +920,51 @@ export function install(rt, options = {}) {
   function continuousReleaseDispatch(botId, reservationId) {
     if (typeof botId !== 'string' || typeof reservationId !== 'string') return false
     const botMap = inFlightReservations.get(botId)
-    if (botMap === undefined) return false
-    const removed = botMap.delete(reservationId)
-    if (botMap.size === 0) inFlightReservations.delete(botId)
-    return removed
+    const removedInFlight = botMap !== undefined && botMap.delete(reservationId)
+    if (botMap !== undefined && botMap.size === 0) inFlightReservations.delete(botId)
+    const run = rt.botOf?.(botId)?.continuous
+    let removedPersisted = false
+    if (Array.isArray(run?.pendingDispatches)) {
+      const next = run.pendingDispatches.filter(item => item?.reservationId !== reservationId)
+      if (next.length !== run.pendingDispatches.length) {
+        removedPersisted = true
+        if (next.length > 0) run.pendingDispatches = next
+        else delete run.pendingDispatches
+        void rt.save?.().catch(() => {})
+      }
+    }
+    return removedInFlight || removedPersisted
+  }
+
+  async function continuousBindDispatch(botId, { reservationId, exchangeId, ref, toBotId, requestId, toUser = false } = {}) {
+    if (typeof botId !== 'string' || typeof reservationId !== 'string' || reservationId === '' || typeof exchangeId !== 'string' || exchangeId === '') {
+      return false
+    }
+    const bot = rt.botOf?.(botId)
+    const run = bot?.continuous
+    if (run === undefined || !validateContinuousRun(run).ok || !isActiveLike(run.status)) return false
+    const botMap = inFlightReservations.get(botId)
+    const inflight = botMap?.get(reservationId)
+    if (inflight !== undefined) {
+      inflight.exchangeId = exchangeId
+      if (ref !== undefined) inflight.ref = ref
+    }
+    const stageId = inflight?.stageId !== undefined ? inflight.stageId : (run.stages[run.current]?.id ?? null)
+    run.pendingDispatches ??= []
+    if (!run.pendingDispatches.some(item => item.reservationId === reservationId || item.exchangeId === exchangeId)) {
+      run.pendingDispatches.push({
+        reservationId,
+        exchangeId,
+        ...(ref !== undefined ? { ref } : {}),
+        stageId,
+        ...(toBotId !== undefined ? { toBotId } : {}),
+        ...(requestId !== undefined ? { requestId } : {}),
+        ...(toUser ? { toUser: true } : {}),
+        at: now(),
+      })
+    }
+    await rt.save?.({ required: true }).catch(() => rt.save?.().catch(() => {}))
+    return true
   }
 
   async function continuousBeforeDispatch(botId, { toBotId, workRef, requestId, reservationId, toUser = false } = {}) {
@@ -786,6 +972,9 @@ export function install(rt, options = {}) {
     const run = bot?.continuous
     if (run === undefined || !validateContinuousRun(run).ok || run.status === 'complete' || run.status === 'stopped' || run.status === 'drafting') {
       return { ok: true }
+    }
+    if (reconcilePendingDispatches(bot)) {
+      void rt.save?.().catch(() => {})
     }
     if (run.status === 'waiting_gate') {
       const gateKind = run.pendingGate?.kind ?? 'gate'
@@ -803,10 +992,12 @@ export function install(rt, options = {}) {
       }
     }
     const open = run.openWorks ?? []
+    const pending = run.pendingDispatches ?? []
     const botMap = inFlightReservations.get(botId)
     if ((!toUser && workRef !== undefined && open.some(item => item.ref === workRef && item.status === 'working'))
       || (requestId !== undefined && ((!toUser && open.some(item => item.requestId === requestId && item.status === 'working'))
-        || [...(botMap?.values() ?? [])].some(item => item.requestId === requestId)))) {
+        || [...(botMap?.values() ?? [])].some(item => item.requestId === requestId)
+        || pending.some(item => item.requestId === requestId)))) {
       return {
         ok: false,
         reason: 'duplicate-open-work',
@@ -814,9 +1005,15 @@ export function install(rt, options = {}) {
       }
     }
     const token = reservationId ?? randomUUID()
-    const alreadyReserved = botMap?.has(token) === true
-    const reservedCount = botMap?.size ?? 0
-    if (!alreadyReserved && (run.totalTurns ?? 0) + reservedCount >= (run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
+    const alreadyReserved = botMap?.has(token) === true || pending.some(item => item.reservationId === token)
+    const reservedKeys = new Set()
+    for (const [resId, info] of botMap?.entries() ?? []) {
+      reservedKeys.add(info.exchangeId ?? resId)
+    }
+    for (const item of pending) {
+      if (!open.some(w => w.exchangeId === item.exchangeId)) reservedKeys.add(item.exchangeId)
+    }
+    if (!alreadyReserved && (run.totalTurns ?? 0) + reservedKeys.size >= (run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
       const gated = gateContinuousRun(bot, {
         kind: 'budget_exhausted',
         reason: `Reached maxTotalTurns (${run.maxTotalTurns})`,
@@ -832,21 +1029,36 @@ export function install(rt, options = {}) {
         message: `Not sent: continuous run "${run.title}" reached maxTotalTurns (${run.maxTotalTurns}) and entered waiting_gate (budget_exhausted).`,
       }
     }
+    const stageId = run.stages[run.current]?.id ?? null
     if (!alreadyReserved) {
       const map = botMap ?? new Map()
       if (botMap === undefined) inFlightReservations.set(botId, map)
-      map.set(token, { at: now(), ...(requestId !== undefined ? { requestId } : {}), ...(toBotId !== undefined ? { toBotId } : {}) })
+      map.set(token, { at: now(), stageId, ...(requestId !== undefined ? { requestId } : {}), ...(toBotId !== undefined ? { toBotId } : {}) })
     }
-    return { ok: true, reservationId: token, taskContext: run.taskContext, toBotId }
+    return { ok: true, reservationId: token, stageId, taskContext: run.taskContext, toBotId }
   }
 
-  function continuousNoteDispatch(botId, { reservationId, exchangeId, ref, toBotId, requestId, routing, toUser = false } = {}) {
-    const hadReservation = typeof reservationId === 'string' && continuousReleaseDispatch(botId, reservationId)
-    if (typeof reservationId === 'string' && committedReservations.has(reservationId)) return false
+  function continuousNoteDispatch(botId, { reservationId, exchangeId, ref, toBotId, requestId, routing, toUser = false, stageId: explicitStageId } = {}) {
+    const inflightEntry = typeof reservationId === 'string' ? inFlightReservations.get(botId)?.get(reservationId) : undefined
     const bot = rt.botOf?.(botId)
     const run = bot?.continuous
+    const pendingEntry = Array.isArray(run?.pendingDispatches)
+      ? run.pendingDispatches.find(item => (typeof reservationId === 'string' && item.reservationId === reservationId) || (exchangeId !== undefined && item.exchangeId === exchangeId))
+      : undefined
+    const capturedStageId = explicitStageId !== undefined
+      ? explicitStageId
+      : (inflightEntry?.stageId !== undefined ? inflightEntry.stageId : pendingEntry?.stageId)
+    const hadReservation = typeof reservationId === 'string' && continuousReleaseDispatch(botId, reservationId)
+    if (Array.isArray(run?.pendingDispatches) && exchangeId !== undefined) {
+      const next = run.pendingDispatches.filter(item => item.exchangeId !== exchangeId)
+      if (next.length !== run.pendingDispatches.length) {
+        if (next.length > 0) run.pendingDispatches = next
+        else delete run.pendingDispatches
+      }
+    }
+    if (typeof reservationId === 'string' && committedReservations.has(reservationId)) return false
     if (run === undefined || !validateContinuousRun(run).ok) return false
-    if (run.status !== 'active' && !(hadReservation && isActiveLike(run.status))) return false
+    if (run.status !== 'active' && !((hadReservation || pendingEntry !== undefined) && isActiveLike(run.status))) return false
     run.openWorks ??= []
     const workRef = ref ?? exchangeId
     if (!toUser && ((exchangeId !== undefined && run.openWorks.some(item => item.exchangeId === exchangeId))
@@ -864,24 +1076,28 @@ export function install(rt, options = {}) {
     run.totalTurns = (run.totalTurns ?? 0) + 1
     run.lastProgressAt = ts
     run.recoveryAttempts = 0
-    const stage = run.stages[run.current]
+    const stage = capturedStageId !== undefined
+      ? (capturedStageId === null ? undefined : run.stages.find(item => item.id === capturedStageId))
+      : run.stages[run.current]
+    const stageId = stage?.id ?? (capturedStageId !== undefined ? capturedStageId : null)
     if (!toUser) {
       run.openWorks.push({
         ref: workRef,
         ...(exchangeId !== undefined ? { exchangeId } : {}),
         toBotId,
-        stageId: stage?.id ?? null,
+        stageId,
         ...(requestId !== undefined ? { requestId } : {}),
         status: 'working',
         updatedAt: ts,
       })
-      if (stage !== undefined && workRef !== undefined && !stage.workRefs.includes(workRef)) {
-        stage.workRefs.push(workRef)
+      if (stage !== undefined && workRef !== undefined) {
+        stage.workRefs ??= []
+        if (!stage.workRefs.includes(workRef)) stage.workRefs.push(workRef)
       }
     }
     touchContinuous(run, {
       kind: 'dispatch',
-      stageId: stage?.id ?? null,
+      stageId,
       toBotId,
       ...(toUser ? { toUser: true } : { ref: workRef }),
       totalTurns: run.totalTurns,
@@ -908,20 +1124,22 @@ export function install(rt, options = {}) {
     return true
   }
 
-  function continuousUserMessage(botId) {
+  function continuousUserMessage(botId, input) {
     const bot = rt.botOf?.(botId)
     const run = bot?.continuous
     if (run === undefined || !validateContinuousRun(run).ok || run.status !== 'waiting_gate') return false
     if (run.pendingGate?.id === undefined) return false
+    const { text = '', sourceKind = 'user' } = typeof input === 'string' ? { text: input } : (input ?? {})
+    if (!isExplicitGateApprovalText(text, sourceKind)) return false
     run.gateApproval = { gateId: run.pendingGate.id, at: now(), source: 'user' }
     void rt.save?.().catch(() => {})
     return true
   }
 
-  async function approveContinuousGateByUser(botId, { note = '' } = {}) {
+  async function approveContinuousGateByUser(botId, { gateId: targetGateId, approved = true, note = '' } = {}) {
     const bot = rt.botOf?.(botId)
     if (bot === undefined) return { error: 'Unknown Bot.' }
-    const res = approveContinuousGate(bot, { note, approved: true }, now())
+    const res = approveContinuousGate(bot, { note, gateId: targetGateId, approved: approved === true }, now())
     if (res.error !== undefined) return res
     if (res.run.status === 'active') startTimer(botId)
     await rt.save?.().catch(() => {})
@@ -975,15 +1193,32 @@ export function install(rt, options = {}) {
     }
   }
 
-  const matchesQueuedReply = (args, work) => {
-    if (args?.role !== 'reply') return false
+  const findQueuedReplyForWork = (unreadQueue, work) => {
+    if (typeof rt.findContinuousQueuedReply === 'function') {
+      return rt.findContinuousQueuedReply(unreadQueue, work.ref, work.exchangeId)
+    }
+    if (!Array.isArray(unreadQueue) || unreadQueue.length === 0) return undefined
     if (work.exchangeId !== undefined) {
-      return args.replyTo === work.exchangeId
-        || args.work === work.exchangeId
+      const exact = unreadQueue.find(args => args?.role === 'reply' && (
+        args.replyTo === work.exchangeId
         || args.exchangeId === `reply:${work.exchangeId}`
         || args.exchangeId === `late-reply:${work.exchangeId}`
+      ))
+      if (exact !== undefined) return exact
     }
-    return work.ref !== undefined && args.workRef === work.ref
+    if (work.ref !== undefined) {
+      const byRef = unreadQueue.filter(args => args?.role === 'reply' && args.workRef === work.ref && (
+        work.exchangeId === undefined || (
+          (args.replyTo === undefined || args.replyTo === work.exchangeId)
+          && (args.exchangeId === undefined
+            || (!(args.exchangeId.startsWith('reply:') || args.exchangeId.startsWith('late-reply:')))
+            || args.exchangeId === `reply:${work.exchangeId}`
+            || args.exchangeId === `late-reply:${work.exchangeId}`)
+        )
+      ))
+      if (byRef.length === 1) return byRef[0]
+    }
+    return undefined
   }
 
   async function flushClosedUnread(botId, run) {
@@ -998,7 +1233,7 @@ export function install(rt, options = {}) {
     for (const work of run.openWorks ?? []) {
       if (work.status !== 'working' || work.exchangeId === undefined) continue
       if (Object.hasOwn(liveWorks, work.exchangeId)) continue
-      if (unreadQueue.some(args => matchesQueuedReply(args, work))) {
+      if (findQueuedReplyForWork(unreadQueue, work) !== undefined) {
         work.status = 'closed_unread'
         work.updatedAt = now()
         stateChanged = true
@@ -1015,6 +1250,7 @@ export function install(rt, options = {}) {
       } else if (closed?.status === 'closed') {
         work.status = 'delivered'
         work.updatedAt = now()
+        creditWorkProgress(run, work)
         stateChanged = true
       } else {
         work.status = 'interrupted'
@@ -1033,6 +1269,7 @@ export function install(rt, options = {}) {
       let anyPendingInInbox = false
       try {
         for (const work of wedged) {
+          if (run.status !== 'active') break
           const lockKey = work.exchangeId ?? work.ref ?? `${botId}:${work.toBotId ?? ''}`
           if (flushingReplies.has(lockKey)) {
             anyPendingInInbox = true
@@ -1048,6 +1285,7 @@ export function install(rt, options = {}) {
           if (res?.flushed === true) {
             work.status = 'delivered'
             work.updatedAt = ts
+            creditWorkProgress(run, work)
             refs.push(work.ref)
           } else if (res?.pendingInInbox === true || res?.reason === 'in-flight') {
             anyPendingInInbox = true
@@ -1079,10 +1317,19 @@ export function install(rt, options = {}) {
       stopTimer(botId)
       return { action: 'noop', reason: 'not-active' }
     }
+    const expectedRunId = run.id
+    if (reconcilePendingDispatches(bot)) {
+      await rt.save?.().catch(() => {})
+    }
 
     // 1. Correlate closed child works and flush wedged closed_unread returns directly.
     const flushed = await flushClosedUnread(botId, run)
     if (flushed !== undefined) return flushed
+    const afterFlush = rt.botOf?.(botId)?.continuous
+    if (!validateContinuousRun(afterFlush).ok || afterFlush.id !== expectedRunId || afterFlush.status !== 'active') {
+      stopTimer(botId)
+      return { action: 'noop', reason: 'not-active' }
+    }
 
     // 2. While any child work is actively running, spend zero LLM tokens.
     const liveWorks = rt.state?.works ?? {}
@@ -1118,14 +1365,22 @@ export function install(rt, options = {}) {
     const stage = run.stages[run.current]
     touchContinuous(run, { kind: 'reconcile_nudge', attempt: run.recoveryAttempts, stageId: stage?.id ?? null }, ts)
     await rt.save?.().catch(() => {})
-    await deliverNudge(botId, run, run.recoveryAttempts, stage)
-    return { action: 'nudged', attempt: run.recoveryAttempts }
+    const latest = rt.botOf?.(botId)?.continuous
+    if (!validateContinuousRun(latest).ok || latest.id !== expectedRunId || latest.status !== 'active') {
+      stopTimer(botId)
+      return { action: 'noop', reason: 'not-active' }
+    }
+    await deliverNudge(botId, latest, latest.recoveryAttempts, stage)
+    return { action: 'nudged', attempt: latest.recoveryAttempts }
   }
 
   async function continuousSettled(botId, { worked = false } = {}) {
     const bot = rt.botOf?.(botId)
     const run = bot?.continuous
     if (!validateContinuousRun(run).ok || run.status !== 'active') return { action: 'noop', reason: 'not-active' }
+    if (reconcilePendingDispatches(bot)) {
+      await rt.save?.().catch(() => {})
+    }
     if (worked === true) {
       run.lastProgressAt = now()
       run.recoveryAttempts = 0
@@ -1290,6 +1545,7 @@ export function install(rt, options = {}) {
   Object.assign(rt, {
     continuousBlock,
     continuousBeforeDispatch,
+    continuousBindDispatch,
     continuousReleaseDispatch,
     continuousNoteDispatch,
     continuousTouchProgress,

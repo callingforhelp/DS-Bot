@@ -336,6 +336,9 @@ export class AcpEngine {
         } else if (update.status !== 'completed' && known !== undefined && described !== describeCall(known)) {
           session.push({ type: 'status', text: described, ...(team ? { team: true } : {}) })
         }
+        if (update.status === 'completed') {
+          session.push({ type: 'tool-complete', ...(id !== undefined ? { callId: id } : {}), tool: described, failed: false, ...(team ? { team: true } : {}) })
+        }
         break
       }
       case 'plan':

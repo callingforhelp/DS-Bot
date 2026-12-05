@@ -367,6 +367,7 @@ export function install(rt) {
           void rt.save().catch(() => {})
         }
         try {
+          await rt.continuousBindDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, toBotId: target.id, ...(requestId ? { requestId } : {}) })
           await rt.spawnBotHandoffTask(target, chat, {
             fromBot: sender,
             follows,
@@ -390,7 +391,7 @@ export function install(rt) {
             const deliveredRef = rt.workRefOf?.(exchangeId)
             rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, ref: deliveredRef, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
           } else {
-            rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
           }
           throw error
         }
@@ -415,6 +416,7 @@ export function install(rt) {
         workRef = opened?.ref
       }
       try {
+        await rt.continuousBindDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, ...(workRef ? { ref: workRef } : {}), toBotId: target.id, ...(requestId ? { requestId } : {}), toUser })
         await rt.deliver({
           fromId: sender.id,
           toId: target.id,
@@ -444,7 +446,7 @@ export function install(rt) {
         if (error?.delivered === true) {
           rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, ...(workRef ? { ref: workRef } : {}), toBotId: target.id, ...(requestId ? { requestId } : {}), routing, toUser })
         } else {
-          rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+          await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
         }
         throw error
       }
@@ -737,18 +739,23 @@ export function install(rt) {
         const send = async () => {
           const options = responseRequest(exec, sender, target, room, args, text.trim())
           const routing = await reserveResponse(options)
-          const receipt = await callInGroup(room, sender, target, text.trim(), followUp, {
-            worked: callerWorked,
-            callerExchangeId: trigger?.exchangeId,
-            callerId: trigger?.askedBy,
-            ...(parentBatchKey ? { parentBatchKey } : {}),
-            routing,
-            ...(options.category !== undefined ? { category: options.category } : {}),
-            ...(options.finding !== undefined ? { finding: options.finding } : {}),
-            ...(options.reviewFix === true ? { reviewFix: true } : {}),
-          })
-          rt.markExplicitRoomCall?.(trigger?.exchangeId, target.id)
-          return receipt
+          try {
+            const receipt = await callInGroup(room, sender, target, text.trim(), followUp, {
+              worked: callerWorked,
+              callerExchangeId: trigger?.exchangeId,
+              callerId: trigger?.askedBy,
+              ...(parentBatchKey ? { parentBatchKey } : {}),
+              routing,
+              ...(options.category !== undefined ? { category: options.category } : {}),
+              ...(options.finding !== undefined ? { finding: options.finding } : {}),
+              ...(options.reviewFix === true ? { reviewFix: true } : {}),
+            })
+            rt.markExplicitRoomCall?.(trigger?.exchangeId, target.id)
+            return receipt
+          } catch (error) {
+            if (error?.delivered === false) await rt.botResponse.release?.(routing, { finding: options.finding })
+            throw error
+          }
         }
         return request === undefined ? await send() : answer(await rt.admitRequest(request, send))
       }
@@ -773,8 +780,10 @@ export function install(rt) {
           refuse(continuousGuard.message ?? `Not sent: continuous run blocked delegation (${continuousGuard.reason}).`)
         }
         const continuousReservationId = continuousGuard?.reservationId
+        let options
+        let routing
         try {
-          const options = responseRequest(exec, sender, target, undefined, args, text.trim())
+          options = responseRequest(exec, sender, target, undefined, args, text.trim())
           if (continuousGuard?.taskContext !== undefined) {
             const turnTask = rt.live.get(exec.agent?.id)?.taskContext
             const stageTaskId = continuousGuard.taskContext.task
@@ -782,17 +791,22 @@ export function install(rt) {
               ? turnTask
               : { task: stageTaskId, hops: 0, trail: [] }
           }
-          const routing = await reserveResponse(options)
+          routing = await reserveResponse(options)
           const loop = rt.checkPairLoop?.(sender.id, target.id, { callerWorked, text, followUp: !!followUp }) ?? { ok: true }
           if (loop.blocked === 'already_paused') {
-            rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+            await rt.botResponse.release?.(routing, { finding: options.finding })
             if (request !== undefined) request.unsent = true
             return `Not sent: work ${loop.work?.ref ? `#${loop.work.ref}` : loop.id} between you and ${target.name} is already paused waiting for the user. Wait for the user to continue or cancel it.`
           }
           if (loop.pause !== undefined) {
-            rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
             const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
-            if (long === undefined) { if (request !== undefined) request.unsent = true; return tooLong(text) }
+            if (long === undefined) {
+              await rt.botResponse.release?.(routing, { finding: options.finding })
+              if (request !== undefined) request.unsent = true
+              return tooLong(text)
+            }
             const exchangeId = randomUUID()
             const created = rt.openWork(exchangeId, {
               from: sender.id,
@@ -824,7 +838,10 @@ export function install(rt) {
           }
           return await dispatchDelegation({ sender, target, text, fromPart, parentWork: work, imOrigin, follows: followUp || undefined, toUser, when, request, ...(name ? { requestId: name } : {}), callerWorked, routing, ...(continuousReservationId ? { continuousReservationId } : {}) })
         } catch (error) {
-          if (error?.delivered !== true) rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+          if (error?.delivered !== true) await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+          if (error?.delivered === false && routing !== undefined) {
+            await rt.botResponse.release?.(routing, { finding: options?.finding })
+          }
           throw error
         }
       }

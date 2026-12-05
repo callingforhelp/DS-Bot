@@ -1420,6 +1420,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         case 'status':
           report(event)
           break
+        case 'tool-complete':
+          this.deps.rt?.noteLocalAgentToolComplete?.(live.sessionId, event)
+          break
         case 'usage': yield addUsage(event.usage); break
         case 'call': {
           const batch = [{ name: event.name, args: event.args, dshCallId: event.dshCallId }]

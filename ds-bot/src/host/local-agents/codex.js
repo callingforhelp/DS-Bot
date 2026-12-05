@@ -127,6 +127,16 @@ export class CodexEngine {
         } else if (method === 'item/started' && item.type !== undefined && !NON_ACTIVITY_ITEMS.has(item.type)) {
           const team = item.type === 'mcpToolCall' && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
           thread.push({ type: 'activity', text: `▸ ${activityOf(item)}`, turnId, ...(team ? { team: true } : {}) })
+        } else if (method === 'item/completed' && item.type !== undefined && !NON_ACTIVITY_ITEMS.has(item.type)) {
+          const team = item.type === 'mcpToolCall' && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
+          thread.push({
+            type: 'tool-complete',
+            ...(typeof item.id === 'string' && item.id !== '' ? { callId: item.id } : {}),
+            tool: activityOf(item),
+            failed: itemFailed(item),
+            turnId,
+            ...(team ? { team: true } : {}),
+          })
         }
         break
       }
@@ -494,6 +504,10 @@ const activityOf = item => {
         : (item.title ?? item.type)
   return String(kind).split('\n')[0].slice(0, 120)
 }
+const itemFailed = item => item.status === 'failed'
+  || item.status === 'declined'
+  || item.error != null
+  || (typeof item.exitCode === 'number' && item.exitCode !== 0)
 const detailText = params => JSON.stringify(params ?? {})
 
 function codexTotals(total) {

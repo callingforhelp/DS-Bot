@@ -122,6 +122,18 @@ export function install(rt) {
         await rt.save().catch(() => {})
         return receipt
       } catch (error) {
+        if (error?.delivered === false) {
+          delete receipts()[request.key]
+          try {
+            await rt.save({ required: true })
+          } catch (saveError) {
+            fresh.outcome = 'uncertain'
+            fresh.at = Date.now()
+            receipts()[request.key] = fresh
+            rt.warn('ds-bot: the removal of the request receipt was not saved: %s', saveError)
+          }
+          throw error
+        }
         // The message may have gone out; it is not sent again.
         fresh.outcome = 'uncertain'
         fresh.at = Date.now()

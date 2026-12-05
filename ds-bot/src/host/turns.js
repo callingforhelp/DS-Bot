@@ -733,6 +733,16 @@ export function install(rt) {
       return
     }
     if (rt.groupOwners.has(id)) rt.touchRoomTurn?.(id)
+    if (event.type === 'tool-complete') {
+      const rawTool = String(event.tool ?? event.text ?? '').replace(/^\s*▸\s*/, '').trim()
+      if (event.team === true) return
+      if (event.team !== false && localTeamCall(rawTool)) return
+      if (event.failed !== true && event.isError !== true && event.error === undefined) {
+        const tool = localActivityOf(rawTool)?.tool ?? 'cli'
+        noteContinuousTool(id, entry, tool, event.callId)
+      }
+      return
+    }
     if (event.type !== 'activity' && event.type !== 'status') return
     const text = String(event.text ?? '').replace(/^\s*▸\s*/, '').trim()
     // A call to DS Bot's own MCP server is dispatched by DSH and counted there. An
@@ -758,7 +768,7 @@ export function install(rt) {
       }
       const taskOwner = rt.taskOwners?.get(id)
       if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
-      noteContinuousTool(id, entry, doing.tool)
+      touchContinuousTool(id, doing.tool)
     }
   }
 
@@ -1595,7 +1605,7 @@ export function install(rt) {
             entry.taskContext = newTaskContext()
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
-            rt.continuousUserMessage?.(own)
+            rt.continuousUserMessage?.(own, { text: textOf(event.data.content), sourceKind: source.kind })
           }
           // Any user message answers or supersedes the open question card and view card.
           let dropped = false
@@ -2215,6 +2225,9 @@ export function install(rt) {
   })
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
+  const claimedOf = sessionId => [...(live.get(sessionId)?.claimed ?? [])]
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, stopSubagents, adoptLiveWork, isHiddenBotWorkTurn })
+  const noteLocalAgentToolComplete = (id, event) => noteLocalAgentEvent(id, event)
+
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), claimedOf, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, noteLocalAgentToolComplete, stopRoomTurn, stopChat, stopAgent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, stopSubagents, adoptLiveWork, isHiddenBotWorkTurn })
 }
