@@ -326,13 +326,13 @@ export class AcpEngine {
         if (!reported) {
           if (update.status === 'failed' && !alreadyFailed) {
             markReported()
-            session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
+            session.push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
           } else if (id === undefined || !isAnonymousMcpPlaceholder(call)) {
             markReported()
-            session.push({ type: 'activity', text: `▸ ${described}`, ...(team ? { team: true } : {}) })
+            session.push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described}`, ...(team ? { team: true } : {}) })
           }
         } else if (update.status === 'failed' && !alreadyFailed) {
-          session.push({ type: 'activity', text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
+          session.push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
         } else if (update.status !== 'completed' && known !== undefined && described !== describeCall(known)) {
           session.push({ type: 'status', text: described, ...(team ? { team: true } : {}) })
         }

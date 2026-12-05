@@ -67,22 +67,41 @@ function extractQuestionReplyAnswerText(parsed) {
     .join(' ')
 }
 
-function isExplicitGateApprovalText(rawText) {
+function normalizeWorkRef(ref) {
+  if (typeof ref !== 'string') return undefined
+  const trimmed = ref.trim()
+  if (trimmed === '') return undefined
+  const match = /^#?(w\d+)$/i.exec(trimmed)
+  return match !== null ? match[1].toUpperCase() : trimmed.replace(/^#/, '')
+}
+
+function isExplicitGateApprovalText(rawText, gateId) {
   const raw = String(rawText ?? '').replace(/\s+/g, ' ').trim()
   if (raw === '') return false
   if (/[?？]/.test(raw)) return false
   if (/\b(?:no|nope|nah|don't|do\s+not|not|never|stop|cancel|reject|deny|denied|hold|wait|abort|decline|refuse|pause|withdraw|retract|revoke)\b/i.test(raw)) return false
   if (/(?:不要|不用|不行|不可|不能|别|勿|拒绝|不同意|不批准|不通过|取消|暂停|停止|等等|先别|先不|撤回|收回)/.test(raw)) return false
   if (/\b(?:why|what|when|where|who|how|maybe|perhaps|later|let\s+me|checking|hold\s+on|not\s+yet)\b/i.test(raw)) return false
+  if (/\b(?:if|unless|but|however|except|only|after|once|before|provided|assuming|until|pending|conditional(?:ly)?|depending|whenever|first|then)\b|\b(?:as|so)\s+long\s+as\b/i.test(raw)) return false
+  if (/(?:如果|要是|假如|除非|但是|但|不过|只是|只要|前提|先|等|之后|以后|再|条件|仅当|待)/.test(raw)) return false
   const text = raw.replace(/(?:\s*\(recommended\)|\s*[（(]推荐[）)])+$/i, '').trim()
   if (text === '') return false
+  const escapedGateId = typeof gateId === 'string' && gateId.trim() !== ''
+    ? gateId.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    : ''
+  const enTarget = escapedGateId !== ''
+    ? `(?:it|this|that|${escapedGateId}|(?:the\\s+)?(?:(?:scope|plan|merge|push|release|change|changes|deploy|deployment|run|retry)(?:\\s+gate)?|gate))`
+    : '(?:it|this|that|(?:the\\s+)?(?:(?:scope|plan|merge|push|release|change|changes|deploy|deployment|run|retry)(?:\\s+gate)?|gate))'
   const enAction = '(?:merge|push|release|retry|continue|proceed|do\\s+it|deploy|run|ship(?:\\s+it)?)'
-  const enLead = `(?:yes(?:[\\s,!.:-]+(?:approve|approved|proceed|continue|go\\s+ahead|${enAction}|lgtm))?|approve(?:\\s+(?:the\\s+)?(?:gate|it|this|now|${enAction}))?|(?:(?:the\\s+)?(?:scope|gate|plan|merge|push|release|change|changes)\\s+)?approved|proceed(?:\\s+(?:now|please|with\\s+.*))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enAction}.*))?|continue(?:\\s+(?:now|please))?|lgtm|ship\\s+it|confirmed?)`
-  const enTail = `(?:[\\s,!.:;]+(?:please|thanks|thank\\s+you|now|approved?|proceed(?:\\s+(?:now|please|and\\s+${enAction}.*))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enAction}.*))?|continue|and\\s+${enAction}.*))`
+  const enActionObj = `${enAction}(?:\\s+${enTarget})?`
+  const enApprove = `approve(?:\\s+(?:${enTarget}|${enActionObj}|now))?`
+  const enLead = `(?:yes(?:[\\s,!.:-]+(?:${enApprove}|approved|proceed(?:\\s+(?:now|please|with\\s+${enTarget}|and\\s+${enActionObj}))?|continue(?:\\s+(?:now|please))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enActionObj}|with\\s+${enTarget}))?|${enActionObj}|lgtm))?|${enApprove}|(?:${enTarget}\\s+)?approved|proceed(?:\\s+(?:now|please|with\\s+${enTarget}|and\\s+${enActionObj}))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enActionObj}|with\\s+${enTarget}))?|continue(?:\\s+(?:now|please))?|lgtm|ship\\s+it|confirmed?)`
+  const enTail = `(?:[\\s,!.:;]+(?:please|thanks|thank\\s+you|now|approved?|proceed(?:\\s+(?:now|please|with\\s+${enTarget}|and\\s+${enActionObj}))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enActionObj}|with\\s+${enTarget}))?|continue|and\\s+${enActionObj}))`
   if (new RegExp(`^${enLead}${enTail}?[.!]*$`, 'i').test(text)) {
     return true
   }
-  return /^(?:好的?[\s，,！!。.]*)?(?:确认|批准|同意|通过|放行|可以继续|允许继续|批准通过|确认通过)(?:[\s，,！!。.]*(?:吧|了|执行|合并|发布|继续|推进|重试))?[。！!]*$/.test(text)
+  const zhGateSuffix = escapedGateId !== '' ? `(?:\\s*${escapedGateId})?` : ''
+  return new RegExp(`^(?:好的?[\\s，,！!。.]*)?(?:确认|批准|同意|通过|放行|可以继续|允许继续|批准通过|确认通过)${zhGateSuffix}(?:[\\s，,！!。.]*(?:吧|了|执行|合并|发布|继续|推进|重试|并(?:执行|合并|发布|继续|推进|重试)))?[。！!]*$`).test(text)
 }
 
 export function validateContinuousRun(run) {
@@ -371,25 +390,48 @@ export function startContinuousRun(bot, input = {}, now = Date.now()) {
   return { run }
 }
 
+export function captureContinuousToolContext(bot) {
+  const run = bot?.continuous
+  if (!validateContinuousRun(run).ok || run.status !== 'active') return { runId: null, stageId: null }
+  return { runId: run.id, stageId: run.stages[run.current]?.id ?? null }
+}
+
 export function touchContinuousProgress(bot, toolName, now = Date.now()) {
   const run = bot?.continuous
   if (!validateContinuousRun(run).ok || run.status !== 'active') return false
   if (toolName === 'continuous_run' || !isWorkTool(toolName)) return false
-  run.recoveryAttempts = 0
   run.lastProgressAt = now
   return true
 }
 
-export function recordContinuousProgress(bot, toolName, now = Date.now()) {
+export function recordContinuousProgress(bot, toolName, now = Date.now(), context = undefined) {
   const run = bot?.continuous
   if (!validateContinuousRun(run).ok || run.status !== 'active') return { counted: false }
   if (toolName === 'continuous_run' || !isWorkTool(toolName)) return { counted: false }
-  const stage = run.stages[run.current]
-  if (stage !== undefined) stage.progressCount += 1
-  run.recoveryAttempts = 0
-  run.lastProgressAt = now
-  touchContinuous(run, { kind: 'work_progress', stageId: stage?.id ?? null, tool: toolName }, now)
-  return { counted: true, run }
+  if (context !== undefined && context.runId !== undefined && context.runId !== run.id) {
+    return { counted: false, reason: 'stale-run' }
+  }
+  const activeStage = run.stages[run.current]
+  const targetStage = context?.stageId !== undefined
+    ? (context.stageId === null ? undefined : run.stages.find(item => item.id === context.stageId))
+    : activeStage
+  if (targetStage === undefined) {
+    if (activeStage === undefined && (context?.stageId === undefined || context.stageId === null)) {
+      run.recoveryAttempts = 0
+      run.lastProgressAt = now
+      touchContinuous(run, { kind: 'work_progress', stageId: null, tool: toolName }, now)
+      return { counted: true, creditedCurrentStage: true, stageId: null, run }
+    }
+    return { counted: false }
+  }
+  targetStage.progressCount = (targetStage.progressCount ?? 0) + 1
+  const creditedCurrentStage = activeStage !== undefined && targetStage.id === activeStage.id
+  if (creditedCurrentStage) {
+    run.recoveryAttempts = 0
+    run.lastProgressAt = now
+  }
+  touchContinuous(run, { kind: 'work_progress', stageId: targetStage.id, tool: toolName }, now)
+  return { counted: true, creditedCurrentStage, stageId: targetStage.id, run }
 }
 
 export function recordContinuousWorkCompleted(bot, refOrExchangeId, { exchangeId, workRef, toBotId, unread = false, summary = '', replyText = '' } = {}, now = Date.now()) {
@@ -844,7 +886,12 @@ export function install(rt, options = {}) {
     const ts = now()
     run.openWorks ??= []
     for (const pending of run.pendingDispatches) {
-      if (botMap?.has(pending.reservationId) === true) {
+      if (pending.runId !== undefined && pending.runId !== run.id) {
+        changed = true
+        continue
+      }
+      const inflight = botMap?.get(pending.reservationId)
+      if (inflight !== undefined && inflight.runId === run.id) {
         remaining.push(pending)
         continue
       }
@@ -926,6 +973,9 @@ export function install(rt, options = {}) {
     for (const bot of Object.values(rt.state?.bots ?? {})) {
       if (bot?.id === undefined) continue
       if (reconcilePendingDispatches(bot)) reconciledAny = true
+      if (bot.continuous !== undefined && validateContinuousRun(bot.continuous).ok) {
+        if (reconcileTrackedWorks(bot.id, bot.continuous)) reconciledAny = true
+      }
       if (bot.continuous?.status === 'active' && validateContinuousRun(bot.continuous).ok) {
         activeIds.add(bot.id)
         const currentTimer = timers.get(bot.id)
@@ -976,26 +1026,32 @@ export function install(rt, options = {}) {
     return [`<continuous_run status="${run.status}">`, ledger, duty, '</continuous_run>'].join('\n')
   }
 
+  function continuousCaptureToolContext(botId) {
+    const bot = rt.botOf?.(botId)
+    return captureContinuousToolContext(bot)
+  }
+
   function continuousTouchProgress(botId, toolName) {
     const bot = rt.botOf?.(botId)
     return touchContinuousProgress(bot, toolName, now())
   }
 
-  function continuousNoteToolProgress(botId, toolName) {
+  function continuousNoteToolProgress(botId, toolName, context) {
     const bot = rt.botOf?.(botId)
-    const res = recordContinuousProgress(bot, toolName, now())
+    const res = recordContinuousProgress(bot, toolName, now(), context)
     if (res.counted) void rt.save?.().catch(() => {})
     return res
   }
 
-  function continuousReleaseDispatch(botId, reservationId) {
+  function continuousReleaseDispatch(botId, reservationId, runId) {
     if (typeof botId !== 'string' || typeof reservationId !== 'string') return false
     const botMap = inFlightReservations.get(botId)
-    const removedInFlight = botMap !== undefined && botMap.delete(reservationId)
+    const inflight = botMap?.get(reservationId)
+    const removedInFlight = inflight !== undefined && (runId === undefined || inflight.runId === runId) && botMap.delete(reservationId)
     if (botMap !== undefined && botMap.size === 0) inFlightReservations.delete(botId)
     const run = rt.botOf?.(botId)?.continuous
     let removedPersisted = false
-    if (Array.isArray(run?.pendingDispatches)) {
+    if (Array.isArray(run?.pendingDispatches) && (runId === undefined || run.id === runId)) {
       const next = run.pendingDispatches.filter(item => item?.reservationId !== reservationId)
       if (next.length !== run.pendingDispatches.length) {
         removedPersisted = true
@@ -1007,13 +1063,87 @@ export function install(rt, options = {}) {
     return removedInFlight || removedPersisted
   }
 
-  async function continuousBindDispatch(botId, { reservationId, exchangeId, ref, toBotId, requestId, toUser = false } = {}) {
-    if (typeof botId !== 'string' || typeof reservationId !== 'string' || reservationId === '' || typeof exchangeId !== 'string' || exchangeId === '') {
-      return false
-    }
+  function continuousVerifyDispatch(botId, { reservationId, runId, allowUnreserved = false } = {}) {
     const bot = rt.botOf?.(botId)
     const run = bot?.continuous
-    if (run === undefined || !validateContinuousRun(run).ok || !isActiveLike(run.status)) return false
+    if (typeof reservationId !== 'string' || reservationId === '') {
+      if (runId !== undefined) {
+        return {
+          ok: false,
+          reason: 'stale-run-reservation',
+          message: `Not sent: originating continuous run (${runId}) reservation is missing.`,
+        }
+      }
+      if (!allowUnreserved && run !== undefined && validateContinuousRun(run).ok && isActiveLike(run.status)) {
+        return {
+          ok: false,
+          reason: 'run-started',
+          message: `Not sent: continuous run "${run.title}" (${run.id}) became ${run.status} before this delegation could be delivered.`,
+        }
+      }
+      return { ok: true }
+    }
+    if (committedReservations.has(reservationId)) {
+      return {
+        ok: false,
+        reason: 'duplicate-reservation',
+        message: `Not sent: continuous dispatch reservation (${reservationId}) was already committed.`,
+      }
+    }
+    const botMap = inFlightReservations.get(botId)
+    const inflight = botMap?.get(reservationId)
+    const expectedRunId = runId ?? inflight?.runId
+    const statusAllowsReserved = run?.status === 'active'
+      || (run?.status === 'waiting_gate' && run.pendingGate?.kind === 'budget_exhausted')
+    if (run === undefined || !validateContinuousRun(run).ok || !statusAllowsReserved) {
+      return {
+        ok: false,
+        reason: 'stale-run-reservation',
+        message: `Not sent: originating continuous run (${expectedRunId ?? 'unknown'}) is no longer active.`,
+      }
+    }
+    if (expectedRunId === undefined || run.id !== expectedRunId || inflight === undefined || inflight.runId !== expectedRunId) {
+      return {
+        ok: false,
+        reason: 'stale-run-reservation',
+        message: `Not sent: reservation belongs to superseded continuous run (${expectedRunId ?? 'unknown'}), not active run (${run.id}).`,
+      }
+    }
+    const open = run.openWorks ?? []
+    const pending = run.pendingDispatches ?? []
+    const otherReserved = new Set()
+    for (const [resId, info] of botMap?.entries() ?? []) {
+      if (resId === reservationId || info.runId !== run.id) continue
+      otherReserved.add(info.exchangeId ?? resId)
+    }
+    for (const item of pending) {
+      if (item.reservationId === reservationId) continue
+      if ((item.runId === undefined || item.runId === run.id) && !open.some(w => w.exchangeId === item.exchangeId)) {
+        otherReserved.add(item.exchangeId ?? item.reservationId)
+      }
+    }
+    if ((run.totalTurns ?? 0) + otherReserved.size >= (run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
+      return {
+        ok: false,
+        reason: 'continuous-total-turn-limit',
+        message: `Not sent: continuous run "${run.title}" reached maxTotalTurns (${run.maxTotalTurns}).`,
+      }
+    }
+    return { ok: true, runId: run.id }
+  }
+
+  async function continuousBindDispatch(botId, { reservationId, runId, exchangeId, ref, toBotId, requestId, toUser = false, allowUnreserved = false } = {}) {
+    const preCheck = continuousVerifyDispatch(botId, { reservationId, runId, allowUnreserved })
+    if (!preCheck.ok) return preCheck
+    if (typeof reservationId !== 'string' || reservationId === '') {
+      return { ok: true, skipped: true }
+    }
+    if (typeof botId !== 'string' || typeof exchangeId !== 'string' || exchangeId === '') {
+      return { ok: false, reason: 'invalid-dispatch-binding', message: 'Not sent: invalid continuous dispatch binding.' }
+    }
+    const bot = rt.botOf?.(botId)
+    const run = bot.continuous
+    const expectedRunId = preCheck.runId
     const botMap = inFlightReservations.get(botId)
     const inflight = botMap?.get(reservationId)
     if (inflight !== undefined) {
@@ -1025,6 +1155,7 @@ export function install(rt, options = {}) {
     if (!run.pendingDispatches.some(item => item.reservationId === reservationId || item.exchangeId === exchangeId)) {
       run.pendingDispatches.push({
         reservationId,
+        runId: expectedRunId,
         exchangeId,
         ...(ref !== undefined ? { ref } : {}),
         stageId,
@@ -1035,7 +1166,17 @@ export function install(rt, options = {}) {
       })
     }
     await rt.save?.({ required: true }).catch(() => rt.save?.().catch(() => {}))
-    return true
+    const postCheck = continuousVerifyDispatch(botId, { reservationId, runId: expectedRunId })
+    if (!postCheck.ok) {
+      if (Array.isArray(run.pendingDispatches)) {
+        const cleaned = run.pendingDispatches.filter(item => item?.reservationId !== reservationId)
+        if (cleaned.length > 0) run.pendingDispatches = cleaned
+        else delete run.pendingDispatches
+        void rt.save?.().catch(() => {})
+      }
+      return postCheck
+    }
+    return { ok: true, runId: expectedRunId }
   }
 
   async function continuousBeforeDispatch(botId, { toBotId, workRef, requestId, reservationId, toUser = false } = {}) {
@@ -1065,9 +1206,10 @@ export function install(rt, options = {}) {
     const open = run.openWorks ?? []
     const pending = run.pendingDispatches ?? []
     const botMap = inFlightReservations.get(botId)
+    const activeInflight = [...(botMap?.entries() ?? [])].filter(([, info]) => info.runId === run.id)
     if ((!toUser && workRef !== undefined && open.some(item => item.ref === workRef && item.status === 'working'))
       || (requestId !== undefined && ((!toUser && open.some(item => item.requestId === requestId && item.status === 'working'))
-        || [...(botMap?.values() ?? [])].some(item => item.requestId === requestId)
+        || activeInflight.some(([, item]) => item.requestId === requestId)
         || pending.some(item => item.requestId === requestId)))) {
       return {
         ok: false,
@@ -1076,13 +1218,13 @@ export function install(rt, options = {}) {
       }
     }
     const token = reservationId ?? randomUUID()
-    const alreadyReserved = botMap?.has(token) === true || pending.some(item => item.reservationId === token)
+    const alreadyReserved = (botMap?.get(token)?.runId === run.id) || pending.some(item => item.reservationId === token && (item.runId === undefined || item.runId === run.id))
     const reservedKeys = new Set()
-    for (const [resId, info] of botMap?.entries() ?? []) {
+    for (const [resId, info] of activeInflight) {
       reservedKeys.add(info.exchangeId ?? resId)
     }
     for (const item of pending) {
-      if (!open.some(w => w.exchangeId === item.exchangeId)) reservedKeys.add(item.exchangeId)
+      if ((item.runId === undefined || item.runId === run.id) && !open.some(w => w.exchangeId === item.exchangeId)) reservedKeys.add(item.exchangeId)
     }
     if (!alreadyReserved && (run.totalTurns ?? 0) + reservedKeys.size >= (run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
       const gated = gateContinuousRun(bot, {
@@ -1104,23 +1246,24 @@ export function install(rt, options = {}) {
     if (!alreadyReserved) {
       const map = botMap ?? new Map()
       if (botMap === undefined) inFlightReservations.set(botId, map)
-      map.set(token, { at: now(), stageId, ...(requestId !== undefined ? { requestId } : {}), ...(toBotId !== undefined ? { toBotId } : {}) })
+      map.set(token, { at: now(), runId: run.id, stageId, ...(requestId !== undefined ? { requestId } : {}), ...(toBotId !== undefined ? { toBotId } : {}) })
     }
-    return { ok: true, reservationId: token, stageId, taskContext: run.taskContext, toBotId }
+    return { ok: true, reservationId: token, runId: run.id, stageId, taskContext: run.taskContext, toBotId }
   }
 
-  function continuousNoteDispatch(botId, { reservationId, exchangeId, ref, toBotId, requestId, routing, toUser = false, stageId: explicitStageId } = {}) {
+  function continuousNoteDispatch(botId, { reservationId, runId, exchangeId, ref, toBotId, requestId, routing, toUser = false, stageId: explicitStageId } = {}) {
     const inflightEntry = typeof reservationId === 'string' ? inFlightReservations.get(botId)?.get(reservationId) : undefined
     const bot = rt.botOf?.(botId)
     const run = bot?.continuous
     const pendingEntry = Array.isArray(run?.pendingDispatches)
       ? run.pendingDispatches.find(item => (typeof reservationId === 'string' && item.reservationId === reservationId) || (exchangeId !== undefined && item.exchangeId === exchangeId))
       : undefined
+    const expectedRunId = runId ?? inflightEntry?.runId ?? pendingEntry?.runId
     const capturedStageId = explicitStageId !== undefined
       ? explicitStageId
       : (inflightEntry?.stageId !== undefined ? inflightEntry.stageId : pendingEntry?.stageId)
-    const hadReservation = typeof reservationId === 'string' && continuousReleaseDispatch(botId, reservationId)
-    if (Array.isArray(run?.pendingDispatches) && exchangeId !== undefined) {
+    const hadReservation = typeof reservationId === 'string' && continuousReleaseDispatch(botId, reservationId, expectedRunId)
+    if (Array.isArray(run?.pendingDispatches) && exchangeId !== undefined && (expectedRunId === undefined || run.id === expectedRunId)) {
       const next = run.pendingDispatches.filter(item => item.exchangeId !== exchangeId)
       if (next.length !== run.pendingDispatches.length) {
         if (next.length > 0) run.pendingDispatches = next
@@ -1129,6 +1272,8 @@ export function install(rt, options = {}) {
     }
     if (typeof reservationId === 'string' && committedReservations.has(reservationId)) return false
     if (run === undefined || !validateContinuousRun(run).ok) return false
+    if (expectedRunId !== undefined && run.id !== expectedRunId) return false
+    if (typeof reservationId === 'string' && !hadReservation && pendingEntry === undefined) return false
     if (run.status !== 'active' && !((hadReservation || pendingEntry !== undefined) && isActiveLike(run.status))) return false
     run.openWorks ??= []
     const workRef = ref ?? exchangeId
@@ -1233,7 +1378,7 @@ export function install(rt, options = {}) {
         || (typeof gate.questionCallId === 'string' && gate.questionCallId !== '' && typeof replyCallId === 'string' && replyCallId !== '' && replyCallId !== gate.questionCallId && replyCallId !== gate.questionId)
       if ((!boundByGateId && !boundByCallId) || supersededCard) return false
       const answerText = extractQuestionReplyAnswerText(parsed)
-      if (!isExplicitGateApprovalText(answerText)) {
+      if (!isExplicitGateApprovalText(answerText, gate.id)) {
         clearApproval()
         return false
       }
@@ -1260,7 +1405,7 @@ export function install(rt, options = {}) {
         return false
       }
     }
-    if (!isExplicitGateApprovalText(text)) {
+    if (!isExplicitGateApprovalText(text, gate.id)) {
       clearApproval()
       return false
     }
@@ -1345,7 +1490,8 @@ export function install(rt, options = {}) {
       if (exact !== undefined) return exact
     }
     if (work.ref !== undefined) {
-      const byRef = unreadQueue.filter(args => args?.role === 'reply' && args.workRef === work.ref && (
+      const targetRef = normalizeWorkRef(work.ref)
+      const byRef = unreadQueue.filter(args => args?.role === 'reply' && (args.workRef === work.ref || (targetRef !== undefined && normalizeWorkRef(args.workRef) === targetRef)) && (
         work.exchangeId === undefined || (
           (args.replyTo === undefined || args.replyTo === work.exchangeId)
           && (args.exchangeId === undefined
@@ -1359,26 +1505,64 @@ export function install(rt, options = {}) {
     return undefined
   }
 
-  async function flushClosedUnread(botId, run) {
+  const findLiveWorkForTracked = (botId, liveWorks, work) => {
+    if (work.exchangeId !== undefined && Object.hasOwn(liveWorks, work.exchangeId)) {
+      return { id: work.exchangeId, work: liveWorks[work.exchangeId] }
+    }
+    if (work.exchangeId === undefined && work.ref !== undefined) {
+      const resolved = rt.resolveWork?.(work.ref)
+      if (resolved?.id !== undefined && resolved.work !== undefined
+        && (resolved.work.from === undefined || resolved.work.from === botId)
+        && (work.toBotId === undefined || resolved.work.to === undefined || resolved.work.to === work.toBotId)) {
+        return resolved
+      }
+      const targetRef = normalizeWorkRef(work.ref)
+      if (targetRef !== undefined) {
+        for (const [id, liveWork] of Object.entries(liveWorks)) {
+          if (liveWork?.from !== undefined && liveWork.from !== botId) continue
+          if (work.toBotId !== undefined && liveWork?.to !== undefined && liveWork.to !== work.toBotId) continue
+          if (id === work.ref || normalizeWorkRef(liveWork?.ref) === targetRef) {
+            return { id, work: liveWork }
+          }
+        }
+      }
+    }
+    return undefined
+  }
+
+  const reconcileTrackedWorks = (botId, run) => {
     const chatSid = rt.chatOf?.(botId)
     const liveWorks = rt.state?.works ?? {}
     const unreadQueue = chatSid !== undefined ? (rt.unreadOf?.(chatSid) ?? []) : []
     let stateChanged = false
 
-    // Correlate any tracked 'working' work whose live work node already closed:
-    // promote queued replies to 'closed_unread', and resolve cancelled, closed,
-    // or dropped works so stale entries never freeze stall recovery forever.
+    // Correlate every tracked 'working' work (with or without exchangeId) against live
+    // works, unread replies, and closed works so stale or ref-only entries never freeze
+    // stall recovery forever.
     for (const work of run.openWorks ?? []) {
-      if (work.status !== 'working' || work.exchangeId === undefined) continue
-      if (Object.hasOwn(liveWorks, work.exchangeId)) continue
+      if (work.status !== 'working') continue
+      const liveMatch = findLiveWorkForTracked(botId, liveWorks, work)
+      if (liveMatch !== undefined) {
+        if (work.exchangeId === undefined && typeof liveMatch.id === 'string' && liveMatch.id !== '') {
+          work.exchangeId = liveMatch.id
+          stateChanged = true
+        }
+        continue
+      }
       if (findQueuedReplyForWork(unreadQueue, work) !== undefined) {
         work.status = 'closed_unread'
         work.updatedAt = now()
         stateChanged = true
         continue
       }
-      if (rt.isDispatchingWork?.(work.exchangeId) === true) continue
-      const closed = rt.closedWorkOf?.(work.exchangeId)
+      if (work.exchangeId !== undefined && rt.isDispatchingWork?.(work.exchangeId) === true) continue
+      const lookupKey = work.exchangeId ?? work.ref
+      const rawClosed = lookupKey !== undefined ? rt.closedWorkOf?.(lookupKey) : undefined
+      const closed = rawClosed !== undefined
+        && (rawClosed.from === undefined || rawClosed.from === botId)
+        && (work.toBotId === undefined || rawClosed.to === undefined || rawClosed.to === work.toBotId)
+        ? rawClosed
+        : undefined
       if (closed?.status === 'cancelled') {
         work.status = 'cancelled'
         work.updatedAt = now()
@@ -1398,6 +1582,11 @@ export function install(rt, options = {}) {
         stateChanged = true
       }
     }
+    return stateChanged
+  }
+
+  async function flushClosedUnread(botId, run) {
+    const stateChanged = reconcileTrackedWorks(botId, run)
 
     // Direct host-level recovery for wedged closed_unread child returns (0 LLM nudges).
     const wedged = (run.openWorks ?? []).filter(work => work.status === 'closed_unread')
@@ -1696,9 +1885,11 @@ export function install(rt, options = {}) {
   Object.assign(rt, {
     continuousBlock,
     continuousBeforeDispatch,
+    continuousVerifyDispatch,
     continuousBindDispatch,
     continuousReleaseDispatch,
     continuousNoteDispatch,
+    continuousCaptureToolContext,
     continuousTouchProgress,
     continuousNoteToolProgress,
     continuousWorkCompleted,

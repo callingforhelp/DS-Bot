@@ -690,6 +690,19 @@ export function install(rt) {
     if (name !== undefined) setActivity(id, name === 'ask_user' || name === 'show_view' ? undefined : activityOf(name))
     else if (entry.turn !== undefined) setActivity(id, 'thinking')
   }
+  const captureContinuousCallContext = (id, entry, callId) => {
+    if (rt.groupOwners.has(id) || rt.taskOwners?.has(id)) return
+    if (typeof callId !== 'string' || callId === '') return
+    if (entry.continuousCallContexts?.has(callId)) return
+    const ctx = rt.continuousCaptureToolContext?.(rt.selfOf(id))
+    if (ctx !== undefined) (entry.continuousCallContexts ??= new Map()).set(callId, ctx)
+  }
+  const takeContinuousCallContext = (entry, callId) => {
+    if (typeof callId !== 'string' || callId === '') return undefined
+    const ctx = entry.continuousCallContexts?.get(callId)
+    entry.continuousCallContexts?.delete(callId)
+    return ctx
+  }
   const startCall = (id, entry, callId, name, args, seq) => {
     if (typeof callId === 'string') {
       (entry.calls ??= new Map()).set(callId, {
@@ -697,6 +710,9 @@ export function install(rt) {
         args,
         ...(typeof seq === 'number' && Number.isInteger(seq) ? { seq } : {}),
       })
+      if (name !== 'continuous_run' && name !== PROGRAM_TOOL && isWorkTool(name)) {
+        captureContinuousCallContext(id, entry, callId)
+      }
     }
     showCall(id, entry)
   }
@@ -704,13 +720,15 @@ export function install(rt) {
     entry.calls?.delete(callId)
     showCall(id, entry)
   }
-  const noteContinuousTool = (id, entry, name, callId) => {
+  const noteContinuousTool = (id, entry, name, callId, capturedContext) => {
     if (rt.groupOwners.has(id) || rt.taskOwners?.has(id) || name === 'continuous_run') return
+    const context = capturedContext !== undefined ? capturedContext : takeContinuousCallContext(entry, callId)
     if (typeof callId === 'string' && callId !== '') {
       if (entry.continuousCallIds?.has(callId)) return
       ;(entry.continuousCallIds ??= new Set()).add(callId)
     }
-    if (rt.continuousNoteToolProgress?.(rt.selfOf(id), name)?.counted) {
+    const res = rt.continuousNoteToolProgress?.(rt.selfOf(id), name, context)
+    if (res?.counted && res.creditedCurrentStage !== false) {
       entry.continuousWorkCount = (entry.continuousWorkCount ?? 0) + 1
     }
   }
@@ -735,11 +753,12 @@ export function install(rt) {
     if (rt.groupOwners.has(id)) rt.touchRoomTurn?.(id)
     if (event.type === 'tool-complete') {
       const rawTool = String(event.tool ?? event.text ?? '').replace(/^\s*▸\s*/, '').trim()
+      const capturedContext = takeContinuousCallContext(entry, event.callId)
       if (event.team === true) return
       if (event.team !== false && localTeamCall(rawTool)) return
       if (event.failed !== true && event.isError !== true && event.error === undefined) {
         const tool = localActivityOf(rawTool)?.tool ?? 'cli'
-        noteContinuousTool(id, entry, tool, event.callId)
+        noteContinuousTool(id, entry, tool, event.callId, capturedContext)
       }
       return
     }
@@ -768,6 +787,7 @@ export function install(rt) {
       }
       const taskOwner = rt.taskOwners?.get(id)
       if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
+      captureContinuousCallContext(id, entry, event.callId)
       touchContinuousTool(id, doing.tool)
     }
   }
@@ -1160,7 +1180,8 @@ export function install(rt) {
     const owner = rt.groupOwners.get(parentId)
     if (owner === undefined) {
       if (parentId !== undefined && !rt.taskOwners?.has(parentId) && rt.selfOf(parentId) !== undefined) {
-        void rt.continuousSettled?.(rt.selfOf(parentId), { sessionId: parentId, worked: true, subagent: true })
+        const subagentWorked = !(typeof info?.stopReason === 'string' && info.stopReason !== 'completed')
+        void rt.continuousSettled?.(rt.selfOf(parentId), { sessionId: parentId, worked: subagentWorked, subagent: true })
           ?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
       }
       return
@@ -1275,9 +1296,10 @@ export function install(rt) {
         const pendingCall = typeof callId === 'string' ? entry.calls?.get(callId) : undefined
         const name = String(pendingCall?.name ?? event.data?.name ?? '')
         const failed = event.data?.isError === true || event.data?.message?.isError === true || event.data?.message?.ok === false || event.data?.error !== undefined
+        const capturedContext = takeContinuousCallContext(entry, callId)
         endCall(id, entry, callId)
         if (!failed && name !== '' && isWorkTool(name)) {
-          noteContinuousTool(id, entry, name, callId)
+          noteContinuousTool(id, entry, name, callId, capturedContext)
         }
         break
       }
@@ -1286,9 +1308,10 @@ export function install(rt) {
         const pendingCall = typeof callId === 'string' ? entry.calls?.get(callId) : undefined
         const name = String(pendingCall?.name ?? event.data?.name ?? '')
         const failed = event.data?.isError === true || event.data?.message?.isError === true || event.data?.message?.ok === false || event.data?.error !== undefined
+        const capturedContext = takeContinuousCallContext(entry, callId)
         endCall(id, entry, callId)
         if (!failed && name !== '' && name !== PROGRAM_TOOL && isWorkTool(name)) {
-          noteContinuousTool(id, entry, name, callId)
+          noteContinuousTool(id, entry, name, callId, capturedContext)
         }
         break
       }
@@ -1309,6 +1332,7 @@ export function install(rt) {
         entry.workToolCount = 0
         entry.continuousWorkCount = 0
         entry.continuousCallIds = undefined
+        entry.continuousCallContexts = undefined
         entry.uiToolCount = 0
         entry.localDoing = undefined
         entry.usage = undefined
@@ -1355,6 +1379,7 @@ export function install(rt) {
           entry.workToolCount = carry.workToolCount ?? 0
           entry.continuousWorkCount = carry.continuousWorkCount ?? 0
           entry.continuousCallIds = carry.continuousCallIds
+          entry.continuousCallContexts = carry.continuousCallContexts
           entry.uiToolCount = carry.uiToolCount ?? 0
           entry.opened = true
           entry.carried = true
@@ -1670,7 +1695,7 @@ export function install(rt) {
         const steerCut = cut !== undefined && event.data?.reason?.kind === 'aborted'
           && event.data.reason.reason?.kind === 'hook' && event.data.reason.reason.reason === STEER_CUT
         if (steerCut) {
-          entry.carry = { info: entry.info, taskContext: entry.taskContext, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, workToolCount: entry.workToolCount ?? 0, continuousWorkCount: entry.continuousWorkCount ?? 0, continuousCallIds: entry.continuousCallIds, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
+          entry.carry = { info: entry.info, taskContext: entry.taskContext, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, workToolCount: entry.workToolCount ?? 0, continuousWorkCount: entry.continuousWorkCount ?? 0, continuousCallIds: entry.continuousCallIds, continuousCallContexts: entry.continuousCallContexts, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
         }
         const info = entry.info
         const joined = entry.joined ?? []
@@ -1705,6 +1730,7 @@ export function install(rt) {
         entry.workToolCount = 0
         entry.continuousWorkCount = 0
         entry.continuousCallIds = undefined
+        entry.continuousCallContexts = undefined
         entry.uiToolCount = 0
         entry.suppressedSubagent = false
         entry.switched = false

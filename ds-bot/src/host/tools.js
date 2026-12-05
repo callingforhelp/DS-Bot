@@ -342,15 +342,27 @@ export function install(rt) {
 
   // Each admission is a distinct assignment even when the target already has unread work;
   // only an explicit request_id retry or resumption reuses an existing assignment.
-  async function dispatchDelegation({ sender, target, text, files = [], length, fromPart, parentWork, imOrigin, follows, toUser = false, when = 'now', request, requestId, existingWork, callerWorked = false, routing, continuousReservationId }) {
+  async function dispatchDelegation({ sender, target, text, files = [], length, fromPart, parentWork, imOrigin, follows, toUser = false, when = 'now', request, requestId, existingWork, callerWorked = false, routing, continuousReservationId, continuousRunId }) {
     routing ??= existingWork?.work?.routing
+    const allowUnreserved = existingWork !== undefined
+    const verifyContinuous = () => {
+      const check = rt.continuousVerifyDispatch?.(sender.id, {
+        ...(continuousReservationId ? { reservationId: continuousReservationId } : {}),
+        ...(continuousRunId ? { runId: continuousRunId } : {}),
+        allowUnreserved,
+      })
+      if (check?.ok === false) {
+        if (request !== undefined) request.unsent = true
+        throw Object.assign(new Error(check.message ?? `Not sent: continuous run blocked delegation (${check.reason}).`), { delivered: false, code: check.reason })
+      }
+    }
     const chat = rt.chatOf(target.id)
     const agent = await rt.resolveAgent(chat)
     const status = rt.statusOf(target.id)
     const long = length !== undefined
       ? { text, files, length }
       : await rt.attachLong(text, `Work from ${sender.name}.txt`)
-    if (long === undefined) { if (request !== undefined) request.unsent = true; rt.continuousReleaseDispatch?.(sender.id, continuousReservationId); return tooLong(text) }
+    if (long === undefined) { if (request !== undefined) request.unsent = true; rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId); return tooLong(text) }
     const working = rt.live.get(chat)?.turn !== undefined || agent.status === 'running'
     const exchangeId = existingWork?.id ?? randomUUID()
     beginDispatchWork(exchangeId)
@@ -359,6 +371,7 @@ export function install(rt) {
         && rt.shouldMoveForeground?.(target, chat, { forPeer: true }) === true
         && typeof rt.spawnBotHandoffTask === 'function'
       if (spawnInBackground) {
+        verifyContinuous()
         const prevState = existingWork?.work?.state
         const prevPaused = existingWork?.work?.paused
         if (existingWork !== undefined) {
@@ -367,7 +380,12 @@ export function install(rt) {
           void rt.save().catch(() => {})
         }
         try {
-          await rt.continuousBindDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, toBotId: target.id, ...(requestId ? { requestId } : {}) })
+          const bound = await rt.continuousBindDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), exchangeId, toBotId: target.id, ...(requestId ? { requestId } : {}), allowUnreserved })
+          if (bound?.ok === false) {
+            if (request !== undefined) request.unsent = true
+            throw Object.assign(new Error(bound.message ?? `Not sent: continuous run blocked delegation (${bound.reason}).`), { delivered: false, code: bound.reason })
+          }
+          verifyContinuous()
           await rt.spawnBotHandoffTask(target, chat, {
             fromBot: sender,
             follows,
@@ -389,14 +407,14 @@ export function install(rt) {
           }
           if (error?.delivered === true) {
             const deliveredRef = rt.workRefOf?.(exchangeId)
-            rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, ref: deliveredRef, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
+            rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), exchangeId, ref: deliveredRef, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
           } else {
-            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId)
           }
           throw error
         }
         const ref = rt.workRefOf?.(exchangeId)
-        rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, ref, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
+        rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), exchangeId, ref, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
         const asker = rt.ownsWork(sender.id, parentWork) ? rt.botOf(state.works[parentWork].from)?.name : undefined
         const notes = [
           `Delegated${ref ? ` work #${ref}` : ''} to ${target.name} in a background task while its foreground chat is busy. Its result will return automatically when done; do not poll or message back to acknowledge.`,
@@ -404,6 +422,7 @@ export function install(rt) {
         ].filter(Boolean)
         return notes.join(' ')
       }
+      verifyContinuous()
       let workRef = existingWork?.work?.ref
       const prevState = existingWork?.work?.state
       const prevPaused = existingWork?.work?.paused
@@ -416,7 +435,12 @@ export function install(rt) {
         workRef = opened?.ref
       }
       try {
-        await rt.continuousBindDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, ...(workRef ? { ref: workRef } : {}), toBotId: target.id, ...(requestId ? { requestId } : {}), toUser })
+        const bound = await rt.continuousBindDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), exchangeId, ...(workRef ? { ref: workRef } : {}), toBotId: target.id, ...(requestId ? { requestId } : {}), toUser, allowUnreserved })
+        if (bound?.ok === false) {
+          if (request !== undefined) request.unsent = true
+          throw Object.assign(new Error(bound.message ?? `Not sent: continuous run blocked delegation (${bound.reason}).`), { delivered: false, code: bound.reason })
+        }
+        verifyContinuous()
         await rt.deliver({
           fromId: sender.id,
           toId: target.id,
@@ -444,18 +468,18 @@ export function install(rt) {
           rt.dropWork(exchangeId)
         }
         if (error?.delivered === true) {
-          rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, ...(workRef ? { ref: workRef } : {}), toBotId: target.id, ...(requestId ? { requestId } : {}), routing, toUser })
+          rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), exchangeId, ...(workRef ? { ref: workRef } : {}), toBotId: target.id, ...(requestId ? { requestId } : {}), routing, toUser })
         } else {
-          await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+          await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId)
         }
         throw error
       }
       if (toUser) {
         if (existingWork !== undefined) rt.dropWork?.(exchangeId)
         rt.noteWorkCompleted?.(sender.id, target.id, { worked: callerWorked, id: exchangeId, text })
-        rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, toBotId: target.id, ...(requestId ? { requestId } : {}), routing, toUser: true })
+        rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), exchangeId, toBotId: target.id, ...(requestId ? { requestId } : {}), routing, toUser: true })
       } else {
-        rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), exchangeId, ref: workRef, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
+        rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), exchangeId, ref: workRef, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
       }
       const label = workRef ? ` work #${workRef}` : ''
       const sent = toUser
@@ -780,6 +804,7 @@ export function install(rt) {
           refuse(continuousGuard.message ?? `Not sent: continuous run blocked delegation (${continuousGuard.reason}).`)
         }
         const continuousReservationId = continuousGuard?.reservationId
+        const continuousRunId = continuousGuard?.runId
         let options
         let routing
         try {
@@ -794,13 +819,13 @@ export function install(rt) {
           routing = await reserveResponse(options)
           const loop = rt.checkPairLoop?.(sender.id, target.id, { callerWorked, text, followUp: !!followUp }) ?? { ok: true }
           if (loop.blocked === 'already_paused') {
-            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId)
             await rt.botResponse.release?.(routing, { finding: options.finding })
             if (request !== undefined) request.unsent = true
             return `Not sent: work ${loop.work?.ref ? `#${loop.work.ref}` : loop.id} between you and ${target.name} is already paused waiting for the user. Wait for the user to continue or cancel it.`
           }
           if (loop.pause !== undefined) {
-            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId)
             const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
             if (long === undefined) {
               await rt.botResponse.release?.(routing, { finding: options.finding })
@@ -836,9 +861,9 @@ export function install(rt) {
             }
             return `Paused work${ref} before waking ${target.name}: the same assignment returned the same result ${loop.bounces} times. The user can click Continue on the pause card if that repetition is intentional.`
           }
-          return await dispatchDelegation({ sender, target, text, fromPart, parentWork: work, imOrigin, follows: followUp || undefined, toUser, when, request, ...(name ? { requestId: name } : {}), callerWorked, routing, ...(continuousReservationId ? { continuousReservationId } : {}) })
+          return await dispatchDelegation({ sender, target, text, fromPart, parentWork: work, imOrigin, follows: followUp || undefined, toUser, when, request, ...(name ? { requestId: name } : {}), callerWorked, routing, ...(continuousReservationId ? { continuousReservationId } : {}), ...(continuousRunId ? { continuousRunId } : {}) })
         } catch (error) {
-          if (error?.delivered !== true) await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId)
+          if (error?.delivered !== true) await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId)
           if (error?.delivered === false && routing !== undefined) {
             await rt.botResponse.release?.(routing, { finding: options?.finding })
           }

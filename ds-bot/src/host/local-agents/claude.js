@@ -258,10 +258,11 @@ class ClaudeSession {
             // Shells, subagents and custom tools may change cwd without reporting it.
             if (!READ_TOOLS.has(block.name)) this.cwd = undefined
             const team = String(block.name ?? '').startsWith('mcp__dsbot__')
-            if (typeof block.id === 'string' && block.id !== '') {
-              this.toolUses.set(block.id, { name: claudeActivity(block), team })
+            const callId = typeof block.id === 'string' && block.id !== '' ? block.id : undefined
+            if (callId !== undefined) {
+              this.toolUses.set(callId, { name: claudeActivity(block), team })
             }
-            this.emit({ type: 'activity', text: `▸ ${claudeActivity(block)}`, ...(team ? { team: true } : {}) })
+            this.emit({ type: 'activity', ...(callId !== undefined ? { callId } : {}), text: `▸ ${claudeActivity(block)}`, ...(team ? { team: true } : {}) })
           }
         }
         break

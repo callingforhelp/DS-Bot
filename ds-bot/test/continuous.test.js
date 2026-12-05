@@ -1183,14 +1183,22 @@ test('17. W53-02: restart pendingDispatch uses durable delivery evidence (pre-se
     max_total_turns: 2,
   }, 'driver')
   const unsentExchangeId = 'ex-unsent-before-deliver'
-  const opened = hA1.rt.openWork(unsentExchangeId, { from: 'driver', to: 'planner', goal: 'Never delivered' })
-  await hA1.rt.continuousBindDispatch('driver', {
+  const unsentReservation = await hA1.rt.continuousBeforeDispatch('driver', {
+    toBotId: 'planner',
     reservationId: 'res-unsent-1',
+    toUser: false,
+  })
+  assert.equal(unsentReservation.ok, true)
+  const opened = hA1.rt.openWork(unsentExchangeId, { from: 'driver', to: 'planner', goal: 'Never delivered' })
+  const boundUnsent = await hA1.rt.continuousBindDispatch('driver', {
+    reservationId: unsentReservation.reservationId,
+    runId: unsentReservation.runId,
     exchangeId: unsentExchangeId,
     ref: opened.ref,
     toBotId: 'planner',
     toUser: false,
   })
+  assert.equal(boundUnsent.ok, true)
   hA1.rt.botOf('driver').continuous.lastProgressAt -= 5000
   await hA1.rt.save()
   assert.equal(hA1.agentOf('planner').calls.length, 0)
@@ -1444,4 +1452,336 @@ test('19. W57-02, W53-08, W53-07, W53-11: replacement timer preserved, Codex pla
   assert.match(await hBad.tool('continuous_run', { action: 'status' }, 'driver'), /malformed/)
   assert.match(await hBad.tool('continuous_run', { action: 'stop', reason: 'clean bad gates' }, 'driver'), /was stopped/)
   await hBad.ctx.dispose()
+})
+
+test('20. W53-02: held delegation from stopped run A cannot wake recipient or charge replacement run B', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Run A',
+    objective: 'Held delegation isolation',
+    acceptance: 'Done',
+    max_total_turns: 1,
+    stages: [{ id: 'S1', title: 'Work A', acceptance: 'Done' }],
+  }, 'driver')
+
+  // Hold Run A's delegation before delivery via attachLong.
+  const origAttachLong = h.rt.attachLong
+  let enteredAttachLong
+  const attachEntered = new Promise(resolve => { enteredAttachLong = resolve })
+  let releaseAttachLong
+  const attachGate = new Promise(resolve => { releaseAttachLong = resolve })
+  let holdOnce = true
+  h.rt.attachLong = async (...args) => {
+    if (holdOnce) {
+      holdOnce = false
+      enteredAttachLong()
+      await attachGate
+    }
+    return await origAttachLong(...args)
+  }
+
+  const delegA = h.tool('delegate_work', { to: 'Planner', goal: 'Run A held task', task_category: 'coordination' }, 'driver')
+  await attachEntered
+
+  // Stop Run A and start replacement Run B with maxTotalTurns=1, then spend Run B's only turn.
+  await h.tool('continuous_run', { action: 'stop', reason: 'replace with Run B' }, 'driver')
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Run B',
+    objective: 'Replacement run',
+    acceptance: 'Done',
+    max_total_turns: 1,
+    stages: [{ id: 'S1', title: 'Work B', acceptance: 'Done' }],
+  }, 'driver')
+  await h.tool('delegate_work', { to: 'Planner', goal: 'Run B task', task_category: 'coordination' }, 'driver')
+  assert.equal(h.agentOf('planner').calls.length, 1)
+  assert.equal(h.rt.botOf('driver').continuous.totalTurns, 1)
+  assert.equal(h.rt.botOf('driver').continuous.openWorks.length, 1)
+
+  // Release Run A's held delegation: it must be rejected without waking Planner or charging Run B.
+  releaseAttachLong()
+  await assert.rejects(delegA, /superseded|no longer active|stale/i)
+  assert.equal(h.agentOf('planner').calls.length, 1, 'held Run A delegation must not wake Planner')
+  const runA = h.rt.botOf('driver').pastContinuous.at(-1)
+  const runB = h.rt.botOf('driver').continuous
+  assert.equal(runA.title, 'Run A')
+  assert.equal(runA.totalTurns, 0)
+  assert.equal(runA.openWorks.length, 0)
+  assert.equal(runB.title, 'Run B')
+  assert.equal(runB.totalTurns, 1)
+  assert.equal(runB.openWorks.length, 1)
+  assert.equal(Object.keys(h.rt.state.works ?? {}).length, 1, 'rejected Run A delegation must leave no live work')
+
+  // Also verify holding during continuousBindDispatch save (after openWork) drops the orphaned work cleanly.
+  await h.tool('continuous_run', { action: 'stop', reason: 'reset for save-hold' }, 'driver')
+  for (const id of Object.keys(h.rt.state.works ?? {})) h.rt.dropWork(id)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Run C',
+    objective: 'Save-window hold',
+    acceptance: 'Done',
+    max_total_turns: 1,
+    stages: [{ id: 'S1', title: 'Work C', acceptance: 'Done' }],
+  }, 'driver')
+  const origSave = h.rt.save
+  let enteredSave
+  const saveEntered = new Promise(resolve => { enteredSave = resolve })
+  let releaseSave
+  const saveGate = new Promise(resolve => { releaseSave = resolve })
+  let holdSaveOnce = true
+  h.rt.save = async (opts) => {
+    if (holdSaveOnce && opts?.required === true && (h.rt.botOf('driver').continuous?.pendingDispatches?.length ?? 0) > 0) {
+      holdSaveOnce = false
+      enteredSave()
+      await saveGate
+    }
+    return await origSave(opts)
+  }
+  const delegC = h.tool('delegate_work', { to: 'Planner', goal: 'Run C save-held task', task_category: 'coordination' }, 'driver')
+  await saveEntered
+  await h.tool('continuous_run', { action: 'stop', reason: 'replace with Run D' }, 'driver')
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Run D',
+    objective: 'Replacement D',
+    acceptance: 'Done',
+    max_total_turns: 1,
+    stages: [{ id: 'S1', title: 'Work D', acceptance: 'Done' }],
+  }, 'driver')
+  const callsBeforeD = h.agentOf('planner').calls.length
+  await h.tool('delegate_work', { to: 'Planner', goal: 'Run D task', task_category: 'coordination' }, 'driver')
+  assert.equal(h.agentOf('planner').calls.length, callsBeforeD + 1)
+  releaseSave()
+  await assert.rejects(delegC, /superseded|no longer active|stale/i)
+  assert.equal(h.agentOf('planner').calls.length, callsBeforeD + 1, 'save-held Run C delegation must not wake Planner')
+  assert.equal(h.rt.botOf('driver').continuous.totalTurns, 1)
+  assert.equal(h.rt.botOf('driver').continuous.openWorks.length, 1)
+  assert.equal(Object.keys(h.rt.state.works ?? {}).length, 1)
+  h.rt.attachLong = origAttachLong
+  h.rt.save = origSave
+})
+
+test('21. W53-07: tool completions credit originating stage captured at start, not new active stage', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Stage-scoped tool progress',
+    objective: 'Credit start stage only',
+    acceptance: 'Done',
+    stages: [
+      { id: 'S1', title: 'Read files', acceptance: 'Done' },
+      { id: 'S2', title: 'Inspect via Codex', acceptance: 'Done' },
+      { id: 'S3', title: 'Final verify', acceptance: 'Done' },
+    ],
+  }, 'driver')
+  const run = h.rt.botOf('driver').continuous
+
+  // Two read_file calls start in S1; first finishes and S1 passes; second finishes during S2.
+  h.emit('driver', 'turn/start', { turn: 1 })
+  h.emit('driver', 'tool/call', { callId: 'rf-1', name: 'read_file', arguments: '{"path":"a.txt"}' })
+  h.emit('driver', 'tool/call', { callId: 'rf-2', name: 'read_file', arguments: '{"path":"b.txt"}' })
+  h.emit('driver', 'tool/result', { callId: 'rf-1', name: 'read_file', isError: false })
+  assert.deepEqual(run.stages.map(s => s.progressCount), [1, 0, 0])
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'rf-1 read' }, 'driver'), /Stage S1 passed/)
+  assert.equal(run.current, 1)
+
+  h.emit('driver', 'tool/result', { callId: 'rf-2', name: 'read_file', isError: false })
+  assert.deepEqual(run.stages.map(s => s.progressCount), [2, 0, 0], 'S1 tool completing during S2 must credit S1 only')
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'no S2 work yet' }, 'driver'), /cannot pass before verified work progress/i)
+
+  // Local-agent (Codex) tool started in S2 completing during S3 must credit S2, never S3.
+  const codex = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  const thread = codex.threadFor('driver')
+  thread.threadId = 'th-w53-07-stage'
+  thread.push = event => h.rt.noteLocalAgentEvent('driver', event)
+  codex.onNotice('item/started', { threadId: 'th-w53-07-stage', turnId: 't1', item: { id: 'cmd-1', type: 'commandExecution', command: 'ls' } })
+  codex.onNotice('item/started', { threadId: 'th-w53-07-stage', turnId: 't1', item: { id: 'cmd-2', type: 'commandExecution', command: 'pwd' } })
+  codex.onNotice('item/completed', { threadId: 'th-w53-07-stage', turnId: 't1', item: { id: 'cmd-1', type: 'commandExecution', command: 'ls', status: 'completed', exitCode: 0 } })
+  assert.deepEqual(run.stages.map(s => s.progressCount), [2, 1, 0])
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'S2 cmd-1 ran' }, 'driver'), /Stage S2 passed/)
+  assert.equal(run.current, 2)
+  codex.onNotice('item/completed', { threadId: 'th-w53-07-stage', turnId: 't1', item: { id: 'cmd-2', type: 'commandExecution', command: 'pwd', status: 'completed', exitCode: 0 } })
+  assert.deepEqual(run.stages.map(s => s.progressCount), [2, 2, 0], 'S2 Codex tool completing during S3 must credit S2 only')
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'no S3 work yet' }, 'driver'), /cannot pass before verified work progress/i)
+})
+
+test('22. W60-01: failed tools during recovery wakes extend window without resetting recoveryAttempts', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Bounded recovery on failed tools',
+    objective: 'Enforce maxRecoveryAttempts',
+    acceptance: 'Done',
+    stall_timeout_ms: 60_000,
+    max_recovery_attempts: 1,
+    stages: [{ id: 'S1', title: 'Read', acceptance: 'Done' }],
+  }, 'driver')
+  const run = h.rt.botOf('driver').continuous
+  run.lastProgressAt = Date.now() - 120_000
+
+  const firstTick = await h.rt.continuousReconcileTick('driver')
+  assert.deepEqual(firstTick, { action: 'nudged', attempt: 1 })
+  assert.equal(run.recoveryAttempts, 1)
+
+  // Recovery wake runs a read_file call that fails: extends lastProgressAt, must NOT reset recoveryAttempts.
+  const beforeTool = run.lastProgressAt
+  run.lastProgressAt = beforeTool - 30_000
+  h.emit('driver', 'turn/start', { turn: 1 })
+  h.emit('driver', 'tool/call', { callId: 'fail-read-1', name: 'read_file', arguments: '{"path":"missing.txt"}' })
+  assert.equal(run.recoveryAttempts, 1, 'starting a tool must not reset recoveryAttempts')
+  assert.ok(run.lastProgressAt >= beforeTool - 5_000, 'starting a tool extends activity window')
+  h.emit('driver', 'tool/result', { callId: 'fail-read-1', name: 'read_file', isError: true })
+  h.emit('driver', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(run.stages[0].progressCount, 0)
+  assert.equal(run.recoveryAttempts, 1, 'failed tool turn must not reset recoveryAttempts on settle')
+  assert.deepEqual(await h.rt.continuousReconcileTick('driver'), { action: 'noop', reason: 'within-window' })
+
+  // Once the extended window expires with zero verified progress, recovery must gate instead of nudging again.
+  run.lastProgressAt = Date.now() - 120_000
+  const secondTick = await h.rt.continuousReconcileTick('driver')
+  assert.deepEqual(secondTick, { action: 'gated_stalled' })
+  assert.equal(run.status, 'waiting_gate')
+  assert.equal(run.pendingGate.kind, 'stalled')
+})
+
+test('23. W53-03: plain-text gate approval rejects conditional and trailing-clause replies', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Strict gate approval parser',
+    objective: 'Reject conditional approvals',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'Ship', acceptance: 'Done' }],
+  }, 'driver')
+  await h.tool('continuous_run', { action: 'gate', kind: 'merge', reason: 'Approve merge?' }, 'driver')
+  const run = h.rt.botOf('driver').continuous
+  const gateId = run.pendingGate.id
+
+  const conditionalReplies = [
+    'Approve if tests pass',
+    'Yes, wait for Bob',
+    'Approve for staging',
+    'Approve for staging only',
+    'Go ahead, make sure CI is green',
+    'Proceed, skip stage 2',
+    'Approve, please update docs',
+    '同意，先跑完测试',
+    '批准，不要推到 main',
+    '批准，顺便改一下文档',
+  ]
+  for (const text of conditionalReplies) {
+    h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text }] })
+    assert.equal(run.gateApproval, undefined, `must reject conditional reply: ${text}`)
+    assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'attempt' }, 'driver'), /Cannot self-approve gate/)
+  }
+
+  // A conditional reply following an unconsumed unqualified approval must clear gateApproval.
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Approve merge gate' }] })
+  assert.equal(run.gateApproval?.gateId, gateId)
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Yes, make sure tests pass' }] })
+  assert.equal(run.gateApproval, undefined, 'conditional follow-up must clear earlier unconsumed approval')
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'after condition' }, 'driver'), /Cannot self-approve gate/)
+
+  // Unqualified gate-ID approval (Chinese or English) succeeds.
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: `批准 ${gateId}` }] })
+  assert.equal(run.gateApproval?.gateId, gateId)
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'unqualified approval' }, 'driver'), /Gate \(merge\) approved/)
+  assert.equal(run.status, 'active')
+})
+
+test('24. W53-11: orphaned persisted working child with ref only (#W42) reconciles on adoption and unblocks recovery', async (t) => {
+  // Case A: live-work table is empty -> adoption marks #W42 interrupted; overdue ticks recover instead of child-working.
+  const orphanHome = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w53-11-orphan-'))
+  t.after(() => rmSync(orphanHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const staleTs = Date.now() - 600_000
+  const orphanSeed = seedState()
+  orphanSeed.works = {}
+  orphanSeed.bots.driver.continuous = {
+    id: 'run_orphan_w42',
+    title: 'Orphaned ref child',
+    objective: 'Reconcile ref-only child',
+    acceptance: 'Done',
+    status: 'active',
+    gates: [...DEFAULT_GATES],
+    notify: 'gates_and_milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'OK', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: ['#W42'] }],
+    current: 0,
+    totalTurns: 1,
+    maxTotalTurns: 10,
+    maxReworksPerStage: 2,
+    stallTimeoutMs: 60_000,
+    maxRecoveryAttempts: 1,
+    recoveryAttempts: 0,
+    lastProgressAt: staleTs,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [{ ref: '#W42', toBotId: 'planner', stageId: 'S1', status: 'working', updatedAt: staleTs }],
+    updatedAt: staleTs,
+  }
+  writeFileSync(join(orphanHome, 'state.json'), JSON.stringify(orphanSeed))
+  const hOrphan = await startHost(t, { home: orphanHome })
+  const orphanRun = hOrphan.rt.botOf('driver').continuous
+  assert.equal(orphanRun.openWorks[0].status, 'interrupted', 'adoption must mark unmatched ref-only child interrupted')
+  assert.deepEqual(await hOrphan.rt.continuousReconcileTick('driver'), { action: 'nudged', attempt: 1 })
+  orphanRun.lastProgressAt = Date.now() - 600_000
+  assert.deepEqual(await hOrphan.rt.continuousReconcileTick('driver'), { action: 'gated_stalled' })
+  await hOrphan.ctx.dispose()
+
+  // Case B: matching live work W42 exists -> adoption populates exchangeId and keeps working.
+  const liveHome = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w53-11-live-'))
+  t.after(() => rmSync(liveHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const liveSeed = seedState()
+  liveSeed.works = { 'ex-w42-live': { ref: 'W42', from: 'driver', to: 'planner', state: 'open', goal: 'Active child' } }
+  liveSeed.bots.driver.continuous = {
+    ...orphanSeed.bots.driver.continuous,
+    id: 'run_live_w42',
+    openWorks: [{ ref: '#W42', toBotId: 'planner', stageId: 'S1', status: 'working', updatedAt: staleTs }],
+  }
+  writeFileSync(join(liveHome, 'state.json'), JSON.stringify(liveSeed))
+  const hLive = await startHost(t, { home: liveHome })
+  const liveRun = hLive.rt.botOf('driver').continuous
+  assert.equal(liveRun.openWorks[0].status, 'working')
+  assert.equal(liveRun.openWorks[0].exchangeId, 'ex-w42-live')
+  assert.deepEqual(await hLive.rt.continuousReconcileTick('driver'), { action: 'noop', reason: 'child-working' })
+  await hLive.ctx.dispose()
+})
+
+test('25. W53-08: Codex imageView / image_view completion credits progressCount and permits stage_pass', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Codex imageView progress',
+    objective: 'Inspect image via Codex',
+    acceptance: 'Done',
+    stages: [
+      { id: 'S1', title: 'Inspect diagram', acceptance: 'Done' },
+      { id: 'S2', title: 'Inspect photo', acceptance: 'Done' },
+    ],
+  }, 'driver')
+  const run = h.rt.botOf('driver').continuous
+  const codex = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  const thread = codex.threadFor('driver')
+  thread.threadId = 'th-w53-08-img'
+  thread.push = event => h.rt.noteLocalAgentEvent('driver', event)
+  h.emit('driver', 'turn/start', { turn: 1 })
+
+  // Failed imageView must not increment progress.
+  codex.onNotice('item/started', { threadId: 'th-w53-08-img', turnId: 't1', item: { id: 'img-fail', type: 'imageView', path: '/tmp/missing.png' } })
+  codex.onNotice('item/completed', { threadId: 'th-w53-08-img', turnId: 't1', item: { id: 'img-fail', type: 'imageView', path: '/tmp/missing.png', status: 'failed' } })
+  assert.equal(run.stages[0].progressCount, 0)
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'failed view' }, 'driver'), /cannot pass before verified work progress/i)
+
+  // Successful imageView (without explicit status field, matching Codex schema) increments progress and enables stage_pass.
+  codex.onNotice('item/started', { threadId: 'th-w53-08-img', turnId: 't1', item: { id: 'img-ok', type: 'imageView', path: '/tmp/diagram.png' } })
+  codex.onNotice('item/completed', { threadId: 'th-w53-08-img', turnId: 't1', item: { id: 'img-ok', type: 'imageView', path: '/tmp/diagram.png' } })
+  assert.equal(run.stages[0].progressCount, 1)
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'Inspected diagram.png' }, 'driver'), /Stage S1 passed/)
+
+  // snake_case image_view with status: completed also counts in S2.
+  codex.onNotice('item/started', { threadId: 'th-w53-08-img', turnId: 't1', item: { id: 'img-ok-2', type: 'image_view', path: '/tmp/photo.png' } })
+  codex.onNotice('item/completed', { threadId: 'th-w53-08-img', turnId: 't1', item: { id: 'img-ok-2', type: 'image_view', path: '/tmp/photo.png', status: 'completed' } })
+  assert.equal(run.stages[1].progressCount, 1)
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'Inspected photo.png' }, 'driver'), /Every stage passed/)
 })

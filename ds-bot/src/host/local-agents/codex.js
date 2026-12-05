@@ -127,7 +127,7 @@ export class CodexEngine {
         } else if (method === 'item/started' && item.type !== undefined && !NON_ACTIVITY_ITEMS.has(item.type)) {
           const isMcp = item.type === 'mcpToolCall' || item.type === 'mcp_tool_call'
           const team = isMcp && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
-          thread.push({ type: 'activity', text: `▸ ${activityOf(item)}`, turnId, ...(team ? { team: true } : {}) })
+          thread.push({ type: 'activity', ...(typeof item.id === 'string' && item.id !== '' ? { callId: item.id } : {}), text: `▸ ${activityOf(item)}`, turnId, ...(team ? { team: true } : {}) })
         } else if (method === 'item/completed' && item.type !== undefined && WORK_TOOL_ITEMS.has(item.type)) {
           const isMcp = item.type === 'mcpToolCall' || item.type === 'mcp_tool_call'
           const team = isMcp && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
@@ -490,6 +490,8 @@ const WORK_TOOL_ITEMS = new Set([
   'dynamic_tool_call',
   'webSearch',
   'web_search',
+  'imageView',
+  'image_view',
 ])
 const FAILED_ITEM_STATUSES = new Set([
   'failed',
@@ -528,7 +530,8 @@ const activityOf = item => {
     : (item.type === 'fileChange' || item.type === 'file_change') ? 'edit'
       : (item.type === 'mcpToolCall' || item.type === 'mcp_tool_call') ? (item.tool ?? 'tool')
         : (item.type === 'webSearch' || item.type === 'web_search') ? 'web_search'
-          : (item.title ?? item.type)
+          : (item.type === 'imageView' || item.type === 'image_view') ? (typeof item.path === 'string' && item.path.trim() !== '' ? `view ${item.path.trim()}` : 'view image')
+            : (item.title ?? item.type)
   return String(kind).split('\n')[0].slice(0, 120)
 }
 const itemFailed = item => FAILED_ITEM_STATUSES.has(item.status)
