@@ -97,6 +97,22 @@ export const NON_WORK_TOOLS = new Set([
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)
 
+export function normalizeWorkRef(ref) {
+  if (typeof ref !== 'string') return undefined
+  const trimmed = ref.trim()
+  if (trimmed === '') return undefined
+  const match = /^#?(w\d+)$/i.exec(trimmed)
+  if (match !== null) return match[1].toUpperCase()
+  const bare = trimmed.replace(/^#/, '').trim()
+  return bare === '' ? undefined : bare
+}
+
+export const sameWorkRef = (a, b) => {
+  const na = normalizeWorkRef(a)
+  const nb = normalizeWorkRef(b)
+  return na !== undefined && na === nb
+}
+
 // Team-meta mutations that count as substantive work (clearing idle streaks and
 // waking batch callers) but finish instantaneously so they skip the 15s grace timer.
 // Slow team work tools such as read_browser, read_document, and task_start stay out

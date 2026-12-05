@@ -4,7 +4,7 @@
 // host stall reconciler.
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { isSilentTurnText, isWorkTool, REPLY_KIND } from './constants.js'
+import { isSilentTurnText, isWorkTool, normalizeWorkRef, REPLY_KIND, sameWorkRef } from './constants.js'
 import { headOf } from './text.js'
 import { output } from './tools.js'
 import { newTaskContext } from './bot-response-policy.js'
@@ -48,7 +48,7 @@ const invalidRunError = (run, action) => {
 const stageOfWork = (run, work) => {
   if (work.stageId !== undefined) return work.stageId === null ? undefined : run.stages.find(item => item.id === work.stageId)
   if (typeof work.ref === 'string' && work.ref !== '') {
-    return run.stages.find(item => Array.isArray(item.workRefs) && item.workRefs.includes(work.ref))
+    return run.stages.find(item => Array.isArray(item.workRefs) && item.workRefs.some(ref => sameWorkRef(ref, work.ref)))
   }
   return undefined
 }
@@ -67,15 +67,91 @@ function extractQuestionReplyAnswerText(parsed) {
     .join(' ')
 }
 
-function normalizeWorkRef(ref) {
-  if (typeof ref !== 'string') return undefined
-  const trimmed = ref.trim()
-  if (trimmed === '') return undefined
-  const match = /^#?(w\d+)$/i.exec(trimmed)
-  return match !== null ? match[1].toUpperCase() : trimmed.replace(/^#/, '')
+const escapeRegex = value => String(value ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const GATE_KIND_TERMS = {
+  merge: {
+    enTargets: ['merge'],
+    enActions: ['merge'],
+    zhActions: ['合并'],
+  },
+  push: {
+    enTargets: ['push'],
+    enActions: ['push'],
+    zhActions: ['推送'],
+  },
+  release: {
+    enTargets: ['release'],
+    enActions: ['release', 'ship(?:\\s+it)?'],
+    zhActions: ['发布'],
+  },
+  deploy: {
+    enTargets: ['deploy', 'deployment'],
+    enActions: ['deploy'],
+    zhActions: ['部署'],
+  },
+  deployment: {
+    enTargets: ['deploy', 'deployment'],
+    enActions: ['deploy'],
+    zhActions: ['部署'],
+  },
+  decision: {
+    enTargets: ['decision', 'scope', 'plan'],
+    enActions: [],
+    zhActions: ['决定', '决策', '范围', '计划', '方案'],
+  },
+  scope: {
+    enTargets: ['scope'],
+    enActions: [],
+    zhActions: ['范围'],
+  },
+  plan: {
+    enTargets: ['plan'],
+    enActions: [],
+    zhActions: ['计划', '方案'],
+  },
+  retry: {
+    enTargets: ['retry'],
+    enActions: ['retry'],
+    zhActions: ['重试'],
+  },
+  rework_limit: {
+    enTargets: ['rework_limit', 'rework\\s+limit', 'rework', 'retry'],
+    enActions: ['rework', 'retry'],
+    zhActions: ['重试', '返工'],
+  },
+  stalled: {
+    enTargets: ['stalled', 'retry'],
+    enActions: ['retry'],
+    zhActions: ['重试'],
+  },
+  budget_exhausted: {
+    enTargets: ['budget_exhausted', 'budget\\s+exhausted', 'budget'],
+    enActions: [],
+    zhActions: ['预算'],
+  },
 }
 
-function isExplicitGateApprovalText(rawText, gateId) {
+function gateKindTerms(gateKind) {
+  const rawKind = typeof gateKind === 'string' ? gateKind.trim().toLowerCase() : ''
+  if (rawKind === '') return { enTargets: [], enActions: [], zhActions: [], allowShipItLead: false }
+  const preset = GATE_KIND_TERMS[rawKind]
+  if (preset !== undefined) {
+    return { ...preset, allowShipItLead: rawKind === 'release' }
+  }
+  const escaped = escapeRegex(rawKind)
+  const spaced = rawKind.split(/[_-]+/).filter(Boolean).map(escapeRegex).join('\\s+')
+  return {
+    enTargets: [...new Set([escaped, ...(spaced !== '' && spaced !== escaped ? [spaced] : [])])],
+    enActions: /^[a-z][a-z0-9-]*$/i.test(rawKind) ? [escaped] : [],
+    zhActions: /\P{ASCII}/u.test(rawKind) ? [escaped] : [],
+    allowShipItLead: false,
+  }
+}
+
+function isExplicitGateApprovalText(rawText, gateOrId, maybeGateKind) {
+  const gateId = typeof gateOrId === 'object' && gateOrId !== null ? gateOrId.id : gateOrId
+  const gateKind = typeof gateOrId === 'object' && gateOrId !== null ? gateOrId.kind : maybeGateKind
   const raw = String(rawText ?? '').replace(/\s+/g, ' ').trim()
   if (raw === '') return false
   if (/[?？]/.test(raw)) return false
@@ -87,21 +163,27 @@ function isExplicitGateApprovalText(rawText, gateId) {
   const text = raw.replace(/(?:\s*\(recommended\)|\s*[（(]推荐[）)])+$/i, '').trim()
   if (text === '') return false
   const escapedGateId = typeof gateId === 'string' && gateId.trim() !== ''
-    ? gateId.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    ? escapeRegex(gateId.trim())
     : ''
-  const enTarget = escapedGateId !== ''
-    ? `(?:it|this|that|${escapedGateId}|(?:the\\s+)?(?:(?:scope|plan|merge|push|release|change|changes|deploy|deployment|run|retry)(?:\\s+gate)?|gate))`
-    : '(?:it|this|that|(?:the\\s+)?(?:(?:scope|plan|merge|push|release|change|changes|deploy|deployment|run|retry)(?:\\s+gate)?|gate))'
-  const enAction = '(?:merge|push|release|retry|continue|proceed|do\\s+it|deploy|run|ship(?:\\s+it)?)'
+  const kindTerms = gateKindTerms(gateKind)
+  const genericTargets = ['it', 'this', 'that', ...(escapedGateId !== '' ? [escapedGateId] : []), '(?:the\\s+)?gate']
+  const kindEnTargets = kindTerms.enTargets.map(term => `(?:the\\s+)?${term}(?:\\s+gate)?`)
+  const enTarget = `(?:${[...genericTargets, ...kindEnTargets].join('|')})`
+  const genericEnActions = ['continue', 'proceed', 'do\\s+it']
+  const enAction = `(?:${[...genericEnActions, ...kindTerms.enActions].join('|')})`
   const enActionObj = `${enAction}(?:\\s+${enTarget})?`
   const enApprove = `approve(?:\\s+(?:${enTarget}|${enActionObj}|now))?`
-  const enLead = `(?:yes(?:[\\s,!.:-]+(?:${enApprove}|approved|proceed(?:\\s+(?:now|please|with\\s+${enTarget}|and\\s+${enActionObj}))?|continue(?:\\s+(?:now|please))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enActionObj}|with\\s+${enTarget}))?|${enActionObj}|lgtm))?|${enApprove}|(?:${enTarget}\\s+)?approved|proceed(?:\\s+(?:now|please|with\\s+${enTarget}|and\\s+${enActionObj}))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enActionObj}|with\\s+${enTarget}))?|continue(?:\\s+(?:now|please))?|lgtm|ship\\s+it|confirmed?)`
+  const shipItLead = kindTerms.allowShipItLead ? '|ship\\s+it' : ''
+  const enLead = `(?:yes(?:[\\s,!.:-]+(?:${enApprove}|approved|proceed(?:\\s+(?:now|please|with\\s+${enTarget}|and\\s+${enActionObj}))?|continue(?:\\s+(?:now|please))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enActionObj}|with\\s+${enTarget}))?|${enActionObj}|lgtm))?|${enApprove}|(?:${enTarget}\\s+)?approved|proceed(?:\\s+(?:now|please|with\\s+${enTarget}|and\\s+${enActionObj}))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enActionObj}|with\\s+${enTarget}))?|continue(?:\\s+(?:now|please))?|lgtm${shipItLead}|confirmed?)`
   const enTail = `(?:[\\s,!.:;]+(?:please|thanks|thank\\s+you|now|approved?|proceed(?:\\s+(?:now|please|with\\s+${enTarget}|and\\s+${enActionObj}))?|go\\s+ahead(?:\\s+(?:now|please|and\\s+${enActionObj}|with\\s+${enTarget}))?|continue|and\\s+${enActionObj}))`
   if (new RegExp(`^${enLead}${enTail}?[.!]*$`, 'i').test(text)) {
     return true
   }
   const zhGateSuffix = escapedGateId !== '' ? `(?:\\s*${escapedGateId})?` : ''
-  return new RegExp(`^(?:好的?[\\s，,！!。.]*)?(?:确认|批准|同意|通过|放行|可以继续|允许继续|批准通过|确认通过)${zhGateSuffix}(?:[\\s，,！!。.]*(?:吧|了|执行|合并|发布|继续|推进|重试|并(?:执行|合并|发布|继续|推进|重试)))?[。！!]*$`).test(text)
+  const zhActions = ['执行', '继续', '推进', ...kindTerms.zhActions]
+  const zhActionGroup = zhActions.join('|')
+  const zhGateObject = `(?:(?:${zhActionGroup})?(?:闸门|卡点)|${zhActionGroup})`
+  return new RegExp(`^(?:好的?[\\s，,！!。.]*)?(?:确认|批准|同意|通过|放行|可以继续|允许继续|批准通过|确认通过)${zhGateSuffix}(?:[\\s，,！!。.]*(?:吧|了|${zhGateObject}|并(?:${zhGateObject})))?[。！!]*$`).test(text)
 }
 
 export function validateContinuousRun(run) {
@@ -396,10 +478,13 @@ export function captureContinuousToolContext(bot) {
   return { runId: run.id, stageId: run.stages[run.current]?.id ?? null }
 }
 
-export function touchContinuousProgress(bot, toolName, now = Date.now()) {
+export function touchContinuousProgress(bot, toolName, now = Date.now(), context = undefined) {
   const run = bot?.continuous
   if (!validateContinuousRun(run).ok || run.status !== 'active') return false
   if (toolName === 'continuous_run' || !isWorkTool(toolName)) return false
+  if (context !== undefined && context.runId !== undefined && context.runId !== run.id) return false
+  const activeStage = run.stages[run.current]
+  if (context?.stageId !== undefined && context.stageId !== (activeStage?.id ?? null)) return false
   run.lastProgressAt = now
   return true
 }
@@ -439,8 +524,8 @@ export function recordContinuousWorkCompleted(bot, refOrExchangeId, { exchangeId
   if (!validateContinuousRun(run).ok) return { ok: false, reason: 'no-continuous-run' }
   const work = (run.openWorks ?? []).find(item =>
     (exchangeId !== undefined && item.exchangeId === exchangeId)
-    || (workRef !== undefined && item.ref === workRef)
-    || (refOrExchangeId !== undefined && (item.ref === refOrExchangeId || item.exchangeId === refOrExchangeId)),
+    || (workRef !== undefined && sameWorkRef(item.ref, workRef))
+    || (refOrExchangeId !== undefined && (sameWorkRef(item.ref, refOrExchangeId) || item.exchangeId === refOrExchangeId)),
   )
   if (work === undefined) return { ok: false, reason: 'unknown-work' }
   work.status = unread ? 'closed_unread' : 'delivered'
@@ -466,7 +551,7 @@ export function markContinuousWorkDelivered(bot, { exchangeId, workRef } = {}, n
   if (!validateContinuousRun(run).ok) return false
   const work = (run.openWorks ?? []).find(item =>
     (exchangeId !== undefined && item.exchangeId === exchangeId)
-    || (workRef !== undefined && item.ref === workRef),
+    || (workRef !== undefined && sameWorkRef(item.ref, workRef)),
   )
   if (work === undefined || work.status === 'delivered') {
     if (work !== undefined) creditWorkProgress(run, work)
@@ -1031,9 +1116,9 @@ export function install(rt, options = {}) {
     return captureContinuousToolContext(bot)
   }
 
-  function continuousTouchProgress(botId, toolName) {
+  function continuousTouchProgress(botId, toolName, context) {
     const bot = rt.botOf?.(botId)
-    return touchContinuousProgress(bot, toolName, now())
+    return touchContinuousProgress(bot, toolName, now(), context)
   }
 
   function continuousNoteToolProgress(botId, toolName, context) {
@@ -1043,23 +1128,33 @@ export function install(rt, options = {}) {
     return res
   }
 
-  function continuousReleaseDispatch(botId, reservationId, runId) {
-    if (typeof botId !== 'string' || typeof reservationId !== 'string') return false
+  function removeDispatchReservation(botId, reservationId, runId) {
+    if (typeof botId !== 'string' || typeof reservationId !== 'string') {
+      return { removedInFlight: false, removedPersisted: false }
+    }
     const botMap = inFlightReservations.get(botId)
     const inflight = botMap?.get(reservationId)
     const removedInFlight = inflight !== undefined && (runId === undefined || inflight.runId === runId) && botMap.delete(reservationId)
     if (botMap !== undefined && botMap.size === 0) inFlightReservations.delete(botId)
-    const run = rt.botOf?.(botId)?.continuous
+    const bot = rt.botOf?.(botId)
     let removedPersisted = false
-    if (Array.isArray(run?.pendingDispatches) && (runId === undefined || run.id === runId)) {
-      const next = run.pendingDispatches.filter(item => item?.reservationId !== reservationId)
-      if (next.length !== run.pendingDispatches.length) {
-        removedPersisted = true
-        if (next.length > 0) run.pendingDispatches = next
-        else delete run.pendingDispatches
-        void rt.save?.().catch(() => {})
+    const runs = [bot?.continuous, ...(bot?.pastContinuous ?? [])]
+    for (const run of runs) {
+      if (Array.isArray(run?.pendingDispatches) && (runId === undefined || run.id === runId)) {
+        const next = run.pendingDispatches.filter(item => item?.reservationId !== reservationId)
+        if (next.length !== run.pendingDispatches.length) {
+          removedPersisted = true
+          if (next.length > 0) run.pendingDispatches = next
+          else delete run.pendingDispatches
+        }
       }
     }
+    return { removedInFlight, removedPersisted }
+  }
+
+  async function continuousReleaseDispatch(botId, reservationId, runId) {
+    const { removedInFlight, removedPersisted } = removeDispatchReservation(botId, reservationId, runId)
+    if (removedPersisted) await rt.save?.().catch(() => {})
     return removedInFlight || removedPersisted
   }
 
@@ -1172,7 +1267,7 @@ export function install(rt, options = {}) {
         const cleaned = run.pendingDispatches.filter(item => item?.reservationId !== reservationId)
         if (cleaned.length > 0) run.pendingDispatches = cleaned
         else delete run.pendingDispatches
-        void rt.save?.().catch(() => {})
+        await rt.save?.().catch(() => {})
       }
       return postCheck
     }
@@ -1254,31 +1349,43 @@ export function install(rt, options = {}) {
   function continuousNoteDispatch(botId, { reservationId, runId, exchangeId, ref, toBotId, requestId, routing, toUser = false, stageId: explicitStageId } = {}) {
     const inflightEntry = typeof reservationId === 'string' ? inFlightReservations.get(botId)?.get(reservationId) : undefined
     const bot = rt.botOf?.(botId)
-    const run = bot?.continuous
-    const pendingEntry = Array.isArray(run?.pendingDispatches)
+    const allRuns = [bot?.continuous, ...(bot?.pastContinuous ?? [])].filter(Boolean)
+    const findPending = (run) => Array.isArray(run?.pendingDispatches)
       ? run.pendingDispatches.find(item => (typeof reservationId === 'string' && item.reservationId === reservationId) || (exchangeId !== undefined && item.exchangeId === exchangeId))
       : undefined
-    const expectedRunId = runId ?? inflightEntry?.runId ?? pendingEntry?.runId
+    const expectedIdHint = runId ?? inflightEntry?.runId
+    const hintRun = expectedIdHint !== undefined ? allRuns.find(item => item?.id === expectedIdHint) : bot?.continuous
+    const pendingEntry = findPending(hintRun) ?? allRuns.map(findPending).find(Boolean)
+    const expectedRunId = expectedIdHint ?? pendingEntry?.runId
+    const targetRun = expectedRunId !== undefined
+      ? allRuns.find(item => item?.id === expectedRunId)
+      : bot?.continuous
     const capturedStageId = explicitStageId !== undefined
       ? explicitStageId
       : (inflightEntry?.stageId !== undefined ? inflightEntry.stageId : pendingEntry?.stageId)
-    const hadReservation = typeof reservationId === 'string' && continuousReleaseDispatch(botId, reservationId, expectedRunId)
-    if (Array.isArray(run?.pendingDispatches) && exchangeId !== undefined && (expectedRunId === undefined || run.id === expectedRunId)) {
-      const next = run.pendingDispatches.filter(item => item.exchangeId !== exchangeId)
-      if (next.length !== run.pendingDispatches.length) {
-        if (next.length > 0) run.pendingDispatches = next
-        else delete run.pendingDispatches
+    const { removedInFlight: hadInFlight, removedPersisted: hadPersisted } = typeof reservationId === 'string'
+      ? removeDispatchReservation(botId, reservationId, expectedRunId)
+      : { removedInFlight: false, removedPersisted: false }
+    const hadReservation = hadInFlight || hadPersisted
+    if (Array.isArray(targetRun?.pendingDispatches) && exchangeId !== undefined) {
+      const next = targetRun.pendingDispatches.filter(item => item.exchangeId !== exchangeId)
+      if (next.length !== targetRun.pendingDispatches.length) {
+        if (next.length > 0) targetRun.pendingDispatches = next
+        else delete targetRun.pendingDispatches
       }
     }
     if (typeof reservationId === 'string' && committedReservations.has(reservationId)) return false
-    if (run === undefined || !validateContinuousRun(run).ok) return false
-    if (expectedRunId !== undefined && run.id !== expectedRunId) return false
+    if (targetRun === undefined || !validateContinuousRun(targetRun).ok) return false
+    if (expectedRunId !== undefined && targetRun.id !== expectedRunId) return false
     if (typeof reservationId === 'string' && !hadReservation && pendingEntry === undefined) return false
-    if (run.status !== 'active' && !((hadReservation || pendingEntry !== undefined) && isActiveLike(run.status))) return false
-    run.openWorks ??= []
+    const originatingReserved = hadReservation || pendingEntry !== undefined
+    if (targetRun.status !== 'active' && !(originatingReserved && (isActiveLike(targetRun.status) || targetRun.status === 'stopped'))) {
+      return false
+    }
+    targetRun.openWorks ??= []
     const workRef = ref ?? exchangeId
-    if (!toUser && ((exchangeId !== undefined && run.openWorks.some(item => item.exchangeId === exchangeId))
-      || (workRef !== undefined && run.openWorks.some(item => item.ref === workRef)))) {
+    if (!toUser && ((exchangeId !== undefined && targetRun.openWorks.some(item => item.exchangeId === exchangeId))
+      || (workRef !== undefined && targetRun.openWorks.some(item => sameWorkRef(item.ref, workRef))))) {
       return false
     }
     if (typeof reservationId === 'string') {
@@ -1286,18 +1393,18 @@ export function install(rt, options = {}) {
       if (committedReservations.size > 500) committedReservations.delete(committedReservations.values().next().value)
     }
     const ts = now()
-    if (!toUser && routing?.task !== undefined && routing.task === run.taskContext?.task) {
-      run.taskContext = routing
+    if (!toUser && routing?.task !== undefined && routing.task === targetRun.taskContext?.task) {
+      targetRun.taskContext = routing
     }
-    run.totalTurns = (run.totalTurns ?? 0) + 1
-    run.lastProgressAt = ts
-    run.recoveryAttempts = 0
+    targetRun.totalTurns = (targetRun.totalTurns ?? 0) + 1
+    targetRun.lastProgressAt = ts
+    targetRun.recoveryAttempts = 0
     const stage = capturedStageId !== undefined
-      ? (capturedStageId === null ? undefined : run.stages.find(item => item.id === capturedStageId))
-      : run.stages[run.current]
+      ? (capturedStageId === null ? undefined : targetRun.stages.find(item => item.id === capturedStageId))
+      : targetRun.stages[targetRun.current]
     const stageId = stage?.id ?? (capturedStageId !== undefined ? capturedStageId : null)
     if (!toUser) {
-      run.openWorks.push({
+      targetRun.openWorks.push({
         ref: workRef,
         ...(exchangeId !== undefined ? { exchangeId } : {}),
         toBotId,
@@ -1308,15 +1415,15 @@ export function install(rt, options = {}) {
       })
       if (stage !== undefined && workRef !== undefined) {
         stage.workRefs ??= []
-        if (!stage.workRefs.includes(workRef)) stage.workRefs.push(workRef)
+        if (!stage.workRefs.some(existing => sameWorkRef(existing, workRef))) stage.workRefs.push(workRef)
       }
     }
-    touchContinuous(run, {
+    touchContinuous(targetRun, {
       kind: 'dispatch',
       stageId,
       toBotId,
       ...(toUser ? { toUser: true } : { ref: workRef }),
-      totalTurns: run.totalTurns,
+      totalTurns: targetRun.totalTurns,
     }, ts)
     void rt.save?.().catch(() => {})
     return true
@@ -1328,7 +1435,7 @@ export function install(rt, options = {}) {
     if (run === undefined || !validateContinuousRun(run).ok) return false
     const work = (run.openWorks ?? []).find(item =>
       item.status === 'working'
-      && ((exchangeId !== undefined && item.exchangeId === exchangeId) || (ref !== undefined && item.ref === ref)),
+      && ((exchangeId !== undefined && item.exchangeId === exchangeId) || (ref !== undefined && sameWorkRef(item.ref, ref))),
     )
     if (work === undefined) return false
     const ts = now()
@@ -1378,7 +1485,7 @@ export function install(rt, options = {}) {
         || (typeof gate.questionCallId === 'string' && gate.questionCallId !== '' && typeof replyCallId === 'string' && replyCallId !== '' && replyCallId !== gate.questionCallId && replyCallId !== gate.questionId)
       if ((!boundByGateId && !boundByCallId) || supersededCard) return false
       const answerText = extractQuestionReplyAnswerText(parsed)
-      if (!isExplicitGateApprovalText(answerText, gate.id)) {
+      if (!isExplicitGateApprovalText(answerText, gate)) {
         clearApproval()
         return false
       }
@@ -1395,9 +1502,10 @@ export function install(rt, options = {}) {
     const openQuestion = chatSid !== undefined ? rt.state?.questions?.[chatSid] : undefined
     if (openQuestion !== undefined && openQuestion.continuousGateId !== gate.id) {
       const normalized = String(text ?? '')
-      const escapedKind = String(gate.kind ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const kindTerms = gateKindTerms(gate.kind)
       const namesGate = normalized.includes(gate.id)
-        || (escapedKind !== '' && new RegExp(`\\b${escapedKind}\\b`, 'i').test(normalized))
+        || kindTerms.enTargets.some(term => new RegExp(`\\b${term}\\b`, 'i').test(normalized))
+        || kindTerms.zhActions.some(term => normalized.includes(term))
         || /\bgate\b/i.test(normalized)
         || /(?:闸门|卡点)/.test(normalized)
       if (!namesGate) {
@@ -1405,7 +1513,7 @@ export function install(rt, options = {}) {
         return false
       }
     }
-    if (!isExplicitGateApprovalText(text, gate.id)) {
+    if (!isExplicitGateApprovalText(text, gate)) {
       clearApproval()
       return false
     }
@@ -1490,8 +1598,7 @@ export function install(rt, options = {}) {
       if (exact !== undefined) return exact
     }
     if (work.ref !== undefined) {
-      const targetRef = normalizeWorkRef(work.ref)
-      const byRef = unreadQueue.filter(args => args?.role === 'reply' && (args.workRef === work.ref || (targetRef !== undefined && normalizeWorkRef(args.workRef) === targetRef)) && (
+      const byRef = unreadQueue.filter(args => args?.role === 'reply' && sameWorkRef(args.workRef, work.ref) && (
         work.exchangeId === undefined || (
           (args.replyTo === undefined || args.replyTo === work.exchangeId)
           && (args.exchangeId === undefined
@@ -1557,7 +1664,8 @@ export function install(rt, options = {}) {
       }
       if (work.exchangeId !== undefined && rt.isDispatchingWork?.(work.exchangeId) === true) continue
       const lookupKey = work.exchangeId ?? work.ref
-      const rawClosed = lookupKey !== undefined ? rt.closedWorkOf?.(lookupKey) : undefined
+      const rawClosed = (lookupKey !== undefined ? rt.closedWorkOf?.(lookupKey) : undefined)
+        ?? (work.exchangeId === undefined && work.ref !== undefined ? rt.closedWorkOf?.(normalizeWorkRef(work.ref)) : undefined)
       const closed = rawClosed !== undefined
         && (rawClosed.from === undefined || rawClosed.from === botId)
         && (work.toBotId === undefined || rawClosed.to === undefined || rawClosed.to === work.toBotId)
@@ -1597,7 +1705,7 @@ export function install(rt, options = {}) {
       try {
         for (const work of wedged) {
           if (rt.botOf?.(botId)?.continuous !== run || run.status !== 'active') break
-          const lockKey = work.exchangeId ?? work.ref ?? `${botId}:${work.toBotId ?? ''}`
+          const lockKey = work.exchangeId ?? normalizeWorkRef(work.ref) ?? work.ref ?? `${botId}:${work.toBotId ?? ''}`
           if (flushingReplies.has(lockKey)) {
             anyPendingInInbox = true
             continue

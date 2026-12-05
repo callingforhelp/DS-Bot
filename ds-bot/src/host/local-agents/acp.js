@@ -330,6 +330,8 @@ export class AcpEngine {
           } else if (id === undefined || !isAnonymousMcpPlaceholder(call)) {
             markReported()
             session.push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described}`, ...(team ? { team: true } : {}) })
+          } else if (known === undefined) {
+            session.push({ type: 'tool-start', callId: id })
           }
         } else if (update.status === 'failed' && !alreadyFailed) {
           session.push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })

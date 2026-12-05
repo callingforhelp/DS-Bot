@@ -398,6 +398,7 @@ export function install(rt) {
             exchangeId,
             ...(routing !== undefined ? { routing } : {}),
             ...(existingWork !== undefined ? { reuseWork: true } : {}),
+            beforeEnqueue: verifyContinuous,
           })
         } catch (error) {
           if (existingWork !== undefined && error?.delivered !== true) {
@@ -455,6 +456,7 @@ export function install(rt) {
           ...(workRef ? { workRef } : {}),
           ...(routing !== undefined ? { routing } : {}),
           ...(toUser ? { audience: 'user' } : {}),
+          beforeEnqueue: verifyContinuous,
         })
       } catch (error) {
         if (error?.delivered === false) rt.forgetDelivery?.(exchangeId)

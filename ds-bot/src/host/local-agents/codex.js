@@ -127,7 +127,15 @@ export class CodexEngine {
         } else if (method === 'item/started' && item.type !== undefined && !NON_ACTIVITY_ITEMS.has(item.type)) {
           const isMcp = item.type === 'mcpToolCall' || item.type === 'mcp_tool_call'
           const team = isMcp && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
-          thread.push({ type: 'activity', ...(typeof item.id === 'string' && item.id !== '' ? { callId: item.id } : {}), text: `▸ ${activityOf(item)}`, turnId, ...(team ? { team: true } : {}) })
+          const workTool = WORK_TOOL_ITEMS.has(item.type)
+          thread.push({
+            type: 'activity',
+            ...(typeof item.id === 'string' && item.id !== '' ? { callId: item.id } : {}),
+            text: `▸ ${activityOf(item)}`,
+            turnId,
+            ...(team ? { team: true } : {}),
+            ...(workTool ? {} : { workTool: false }),
+          })
         } else if (method === 'item/completed' && item.type !== undefined && WORK_TOOL_ITEMS.has(item.type)) {
           const isMcp = item.type === 'mcpToolCall' || item.type === 'mcp_tool_call'
           const team = isMcp && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)

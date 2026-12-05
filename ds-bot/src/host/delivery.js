@@ -1,7 +1,7 @@
 // Delivery: how one Bot, the user, or DS Bot itself puts a message into a Bot Session.
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
+import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, normalizeWorkRef, READ_LINE_MAX, sameWorkRef, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
 import { isContextOnlySource } from './context-messages.js'
 import { BotResponseRefusal, reviewFixOf } from './bot-response-policy.js'
 import { headOf, textOf } from './text.js'
@@ -409,6 +409,7 @@ export function install(rt) {
         count: 0,
         written: new Map(),
         shown: new Map(),
+        cancelled: new Set(),
         marks: [],
         replies: new Map(),
         failures: new Map(),
@@ -424,6 +425,7 @@ export function install(rt) {
     for (let i = cache.count; i < records.length; i += 1) {
       const record = records[i]
       if (record.event === 'delivered') {
+        cache.cancelled.delete(record.id)
         const message = cache.written.get(record.id)
         if (message !== undefined) indexShown(message)
         cache.marks.push(record)
@@ -432,7 +434,13 @@ export function install(rt) {
           if (list === undefined) { list = []; cache.failures.set(record.failureRequestId, list) }
           list.push(record)
         }
+      } else if (record.event === 'cancelled') {
+        if (!cache.shown.has(record.id)) {
+          cache.written.delete(record.id)
+          cache.cancelled.add(record.id)
+        }
       } else if (record.event === undefined) {
+        cache.cancelled.delete(record.id)
         cache.written.set(record.id, record)
         if (record.delivered === true) indexShown(record)
       }
@@ -613,7 +621,7 @@ export function install(rt) {
   // result that came back goes on with. `merged`: a request that takes in an earlier
   // one its recipient had not read, under that one's exchange. `fromPart`: the Session
   // of the sending Bot, which a reply comes back to when that is a background part.
-  async function deliver({ fromId, fromName: senderName, pairFrom, toId, sessionId, address, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), transferId, steer = false, wake = true, afterCancel = false, deferred = false, resumed = false, retried = false, resent = false, merged = false, abandoned = false, abandonedReason, recordExchange = true, askedBy, resultRef, follows, batchKey, resumedUpstream = false, fromRoomId, fromPart, images = [], files = [], length, work, workRef, askWork, taskId, imOrigin, failureRequestId, routing, passive = false, resultFrom, taskContext, category }) {
+  async function deliver({ fromId, fromName: senderName, pairFrom, toId, sessionId, address, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), transferId, steer = false, wake = true, afterCancel = false, deferred = false, resumed = false, retried = false, resent = false, merged = false, abandoned = false, abandonedReason, recordExchange = true, askedBy, resultRef, follows, batchKey, resumedUpstream = false, fromRoomId, fromPart, images = [], files = [], length, work, workRef, askWork, taskId, imOrigin, failureRequestId, routing, passive = false, resultFrom, taskContext, category, beforeEnqueue }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
@@ -664,6 +672,7 @@ export function install(rt) {
       : (pairFrom !== undefined && rt.botOf(pairFrom) !== undefined ? pairFrom : undefined)
     const book = bookPeer !== undefined && recordExchange && EXCHANGE_ROLES.has(role) && !deferred && !resumed && !retried ? pairBook(bookPeer, toId) : undefined
     let enqueued = false
+    let wroteFreshRecord = false
     let deliveredNow = true
     const ledgerMeta = book !== undefined
       ? {
@@ -675,11 +684,17 @@ export function install(rt) {
         }
       : undefined
     try {
-      if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
-        rt.ledger.append(book, { id: exchangeId, from: fromId ?? 'user', to: toId, role, text, time: Date.now(), ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}), ...(follows ? { follows } : {}), ...(length !== undefined ? { length, files } : {}), ...(replyTo ? { replyTo } : {}), ...(audience === 'user' ? { audience } : {}), ...(roomId ? { roomId } : {}) })
-        await rt.ledger.written(book)
+      beforeEnqueue?.()
+      if (book !== undefined) {
+        const alreadyWritten = pairRecords(bookPeer, toId).written.has(exchangeId)
+        if (merged || !alreadyWritten) {
+          rt.ledger.append(book, { id: exchangeId, from: fromId ?? 'user', to: toId, role, text, time: Date.now(), ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}), ...(follows ? { follows } : {}), ...(length !== undefined ? { length, files } : {}), ...(replyTo ? { replyTo } : {}), ...(audience === 'user' ? { audience } : {}), ...(roomId ? { roomId } : {}) })
+          if (!merged && !alreadyWritten) wroteFreshRecord = true
+          await rt.ledger.written(book)
+        }
       }
       if (passive) {
+        beforeEnqueue?.()
         if (book !== undefined && !pairRecords(bookPeer, toId).marks.some(record => record.id === exchangeId)) {
           rt.ledger.append(book, { event: 'delivered', id: exchangeId, sessionId: targetSessionId, passive: true, time: Date.now() })
           await rt.ledger.written(book)
@@ -714,6 +729,7 @@ export function install(rt) {
       })
       if (wake === false) {
         if (afterCancel && isBusyAgent(agent, targetSessionId)) await waitIdleBriefly(agent)
+        beforeEnqueue?.()
         const injected = injectSilent(targetSessionId, message, agent, ledgerMeta)
         enqueued = true
         if (injected) {
@@ -723,6 +739,7 @@ export function install(rt) {
           deliveredNow = false
         }
       } else {
+        beforeEnqueue?.()
         const takenSilent = !isBusyAgent(agent, targetSessionId) && pendingSilent.has(targetSessionId)
           ? takeSilentEntries(targetSessionId)
           : []
@@ -748,6 +765,10 @@ export function install(rt) {
         if (takenSilent.length > 0) void markSilentDelivered(takenSilent, targetSessionId)
       }
     } catch (error) {
+      if (!enqueued && wroteFreshRecord && book !== undefined) {
+        rt.ledger.append(book, { event: 'cancelled', id: exchangeId, sessionId: targetSessionId, time: Date.now() })
+        await rt.ledger.written(book).catch(() => {})
+      }
       if (error !== null && typeof error === 'object' && error.delivered === undefined) {
         error.delivered = enqueued
       }
@@ -903,7 +924,7 @@ export function install(rt) {
     if (workRef !== undefined) {
       const refMatches = list.filter(item =>
         item?.role === 'reply'
-        && item.workRef === workRef
+        && sameWorkRef(item.workRef, workRef)
         && !hasConflictingReplyIdentity(item, exchangeId),
       )
       if (refMatches.length === 1) return refMatches[0]
@@ -930,7 +951,7 @@ export function install(rt) {
     if (workRef !== undefined) {
       return allSources.some(source =>
         source?.role === 'reply'
-        && source.workRef === workRef
+        && sameWorkRef(source.workRef, workRef)
         && !hasConflictingReplyIdentity(source, exchangeId),
       )
     }
@@ -944,7 +965,7 @@ export function install(rt) {
     const chatSid = rt.chatOf?.(botId)
     if (bot === undefined || chatSid === undefined) return { flushed: false, reason: 'unknown-bot' }
     if (exchangeId === undefined && workRef === undefined) return { flushed: false, reason: 'ambiguous-or-missing' }
-    const lockKey = `${botId}\u0000${exchangeId ?? workRef}`
+    const lockKey = `${botId}\u0000${exchangeId ?? normalizeWorkRef(workRef) ?? workRef}`
     if (flushingUnread.has(lockKey)) return { flushed: false, pendingInInbox: true, reason: 'in-flight' }
     flushingUnread.add(lockKey)
     try {

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { questionReply } from '../src/host/parts.js'
 import { BOT_TURN_LIMIT } from '../src/host/bot-response-policy.js'
@@ -1784,4 +1785,353 @@ test('25. W53-08: Codex imageView / image_view completion credits progressCount 
   codex.onNotice('item/completed', { threadId: 'th-w53-08-img', turnId: 't1', item: { id: 'img-ok-2', type: 'image_view', path: '/tmp/photo.png', status: 'completed' } })
   assert.equal(run.stages[1].progressCount, 1)
   assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'Inspected photo.png' }, 'driver'), /Every stage passed/)
+})
+
+test('26. W53-07: ACP placeholder MCP: tool started in S1 and identified/completed in S2 credits S1 only', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'ACP placeholder stage capture',
+    objective: 'Capture stage on first placeholder tool_call',
+    acceptance: 'Done',
+    stages: [
+      { id: 'S1', title: 'Stage 1', acceptance: 'Done' },
+      { id: 'S2', title: 'Stage 2', acceptance: 'Done' },
+    ],
+  }, 'driver')
+  const run = h.rt.botOf('driver').continuous
+  const acp = new AcpEngine('local-cursor-cli', { name: 'Cursor' }, { findExecutable: () => undefined })
+  const session = acp.sessionFor('driver')
+  session.acpSessionId = 'acp-w53-07'
+  session.push = event => (event.type === 'tool-complete'
+    ? h.rt.noteLocalAgentToolComplete('driver', event)
+    : h.rt.noteLocalAgentEvent('driver', event))
+
+  h.emit('driver', 'turn/start', { turn: 1 })
+  // Start anonymous placeholder MCP: tool in S1 (both non-team and team placeholders).
+  acp.onNotice('session/update', {
+    sessionId: 'acp-w53-07',
+    update: { sessionUpdate: 'tool_call', toolCallId: 'mcp-s1-ext', title: 'MCP: tool', kind: 'other', status: 'pending', rawInput: {} },
+  })
+  acp.onNotice('session/update', {
+    sessionId: 'acp-w53-07',
+    update: { sessionUpdate: 'tool_call', toolCallId: 'mcp-s1-team', title: 'MCP: tool', kind: 'other', status: 'pending', rawInput: {} },
+  })
+  assert.deepEqual(run.stages.map(s => s.progressCount), [0, 0])
+
+  // Complete one real S1 tool and advance to S2 while both placeholders are still pending.
+  h.emit('driver', 'tool/call', { callId: 's1-bash', name: 'bash', arguments: '{"command":"pwd"}' })
+  h.emit('driver', 'tool/result', { callId: 's1-bash', name: 'bash', isError: false })
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'S1 bash ran' }, 'driver'), /Stage S1 passed/)
+  assert.equal(run.current, 1)
+
+  // Identify and complete both calls during S2.
+  acp.onNotice('session/update', {
+    sessionId: 'acp-w53-07',
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'mcp-s1-team', title: 'dsbot: list_bots', rawInput: { providerIdentifier: 'dsbot', toolName: 'list_bots' } },
+  })
+  acp.onNotice('session/update', {
+    sessionId: 'acp-w53-07',
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'mcp-s1-team', status: 'completed' },
+  })
+  acp.onNotice('session/update', {
+    sessionId: 'acp-w53-07',
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'mcp-s1-ext', title: 'github: list_issues', rawInput: { providerIdentifier: 'github', toolName: 'list_issues' } },
+  })
+  acp.onNotice('session/update', {
+    sessionId: 'acp-w53-07',
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'mcp-s1-ext', status: 'completed' },
+  })
+  assert.deepEqual(run.stages.map(s => s.progressCount), [2, 0], 'S1 placeholder must credit S1 only, and team call must not credit')
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'no S2 work' }, 'driver'), /cannot pass before verified work progress/i)
+})
+
+test('27. W60-01: failed or stopped subagent-settled notice does not reset recoveryAttempts', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Failed subagent settlement guard',
+    objective: 'Enforce maxRecoveryAttempts on subagent failure notice',
+    acceptance: 'Done',
+    stall_timeout_ms: 60_000,
+    max_recovery_attempts: 1,
+    stages: [{ id: 'S1', title: 'Delegate', acceptance: 'Done' }],
+  }, 'driver')
+  const run = h.rt.botOf('driver').continuous
+  run.lastProgressAt = Date.now() - 120_000
+
+  assert.deepEqual(await h.rt.continuousReconcileTick('driver'), { action: 'nudged', attempt: 1 })
+  assert.equal(run.recoveryAttempts, 1)
+
+  // Failed subagent settlement notice must pass worked:false and preserve recoveryAttempts=1.
+  h.emit('driver', 'turn/start', { turn: 1 })
+  h.emit('driver', 'user/message', {
+    source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'sub-fail-1', summary: 'Background subagent sub-fail-1 failed before it finished.' },
+    content: [{ type: 'text', text: 'Background subagent sub-fail-1 failed before it finished.' }],
+  })
+  h.emit('driver', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(run.recoveryAttempts, 1, 'failed subagent-settled notice must not reset recoveryAttempts')
+  assert.equal(run.stages[0].progressCount, 0)
+
+  // Next overdue tick must gate instead of nudging again at attempt 1.
+  run.lastProgressAt = Date.now() - 120_000
+  assert.deepEqual(await h.rt.continuousReconcileTick('driver'), { action: 'gated_stalled' })
+  assert.equal(run.status, 'waiting_gate')
+  assert.equal(run.pendingGate.kind, 'stalled')
+})
+
+test('28. W53-02: stop/replacement during deliver awaits aborts before enqueue and reconciles cancelled ledger record', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w53-02-deliver-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h = await startHost(t, { home })
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Run A',
+    objective: 'Hold during deliver await',
+    acceptance: 'Done',
+    max_total_turns: 1,
+    stages: [{ id: 'S1', title: 'Stage A', acceptance: 'Done' }],
+  }, 'driver')
+
+  const origEnsure = h.rt.ensureCapabilities
+  let enteredCap
+  const capEntered = new Promise(resolve => { enteredCap = resolve })
+  let releaseCap
+  const capGate = new Promise(resolve => { releaseCap = resolve })
+  let holdCapOnce = true
+  h.rt.ensureCapabilities = async (sid) => {
+    if (holdCapOnce && sid === 'planner') {
+      holdCapOnce = false
+      enteredCap()
+      await capGate
+    }
+    return await origEnsure(sid)
+  }
+
+  const delegA = h.tool('delegate_work', { to: 'Planner', goal: 'Run A deliver-held task', task_category: 'coordination' }, 'driver')
+  await capEntered
+
+  // Stop Run A, start Run B, and spend Run B\'s turn while Run A\'s deliver() is mid-await.
+  await h.tool('continuous_run', { action: 'stop', reason: 'replaced during deliver' }, 'driver')
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Run B',
+    objective: 'Replacement B',
+    acceptance: 'Done',
+    max_total_turns: 1,
+    stages: [{ id: 'S1', title: 'Stage B', acceptance: 'Done' }],
+  }, 'driver')
+  await h.tool('delegate_work', { to: 'Planner', goal: 'Run B task', task_category: 'coordination' }, 'driver')
+  assert.equal(h.agentOf('planner').calls.length, 1)
+
+  releaseCap()
+  await assert.rejects(delegA, /superseded|no longer active|stale/i)
+  h.rt.ensureCapabilities = origEnsure
+
+  assert.equal(h.agentOf('planner').calls.length, 1, 'cancelled Run A deliver must not wake Planner')
+  const runA = h.rt.botOf('driver').pastContinuous.at(-1)
+  const runB = h.rt.botOf('driver').continuous
+  assert.equal(runA.pendingDispatches, undefined)
+  assert.equal(runA.totalTurns, 0)
+  assert.equal(runB.totalTurns, 1)
+  assert.equal(runB.openWorks.length, 1)
+  assert.equal(Object.keys(h.rt.state.works ?? {}).length, 1)
+
+  const ledgerLines = readFileSync(join(home, 'ledger', 'pair-driver-planner.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line))
+  const cancelledEntries = ledgerLines.filter(entry => entry.event === 'cancelled')
+  assert.equal(cancelledEntries.length, 1)
+  assert.equal(h.rt.hasExchangeRecord(cancelledEntries[0].id, 'driver', 'planner'), false)
+
+  await h.rt.save()
+  await h.ctx.dispose()
+  const h2 = await startHost(t, { home })
+  await h2.rt.adoptLiveWork?.()
+  assert.equal(h2.rt.hasExchangeRecord(cancelledEntries[0].id, 'driver', 'planner'), false)
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 1)
+  await h2.ctx.dispose()
+})
+
+test('29. W53-03: plain-text gate approval rejects mismatched named actions/targets against pendingGate.kind', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Kind-scoped gate approvals',
+    objective: 'Reject cross-kind plain-text approvals',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'Gate checks', acceptance: 'Done' }],
+  }, 'driver')
+  const run = h.rt.botOf('driver').continuous
+
+  // On a merge gate, mismatched named actions/targets must fail (even after a generic approval).
+  await h.tool('continuous_run', { action: 'gate', kind: 'merge', reason: 'Approve merge?' }, 'driver')
+  const mismatchedForMerge = [
+    'Approve push',
+    'Approve push gate',
+    'Yes, push it',
+    'Ship it',
+    'Approve release',
+    'Approve deploy',
+    'Scope approved',
+    'Approve plan',
+    'Approve budget',
+    '批准推送',
+    '批准发布',
+    '批准部署',
+    '批准发布闸门',
+  ]
+  for (const text of mismatchedForMerge) {
+    h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text }] })
+    assert.equal(run.gateApproval, undefined, `merge gate must reject mismatched approval: ${text}`)
+    assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'attempt' }, 'driver'), /Cannot self-approve gate/)
+  }
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Approve merge' }] })
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'matched merge' }, 'driver'), /Gate \(merge\) approved/)
+
+  // On a push gate, merge/ship approvals must fail while push succeeds.
+  await h.tool('continuous_run', { action: 'gate', kind: 'push', reason: 'Approve push?' }, 'driver')
+  for (const text of ['Approve merge', 'Ship it', '批准合并']) {
+    h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text }] })
+    assert.equal(run.gateApproval, undefined, `push gate must reject: ${text}`)
+  }
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Approve push' }] })
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'matched push' }, 'driver'), /Gate \(push\) approved/)
+
+  // On a release gate, "Ship it" succeeds while deploy/merge fail.
+  await h.tool('continuous_run', { action: 'gate', kind: 'release', reason: 'Approve release?' }, 'driver')
+  for (const text of ['Approve merge', 'Approve deploy']) {
+    h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text }] })
+    assert.equal(run.gateApproval, undefined, `release gate must reject: ${text}`)
+  }
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Ship it' }] })
+  assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'ship it' }, 'driver'), /Gate \(release\) approved/)
+})
+
+test('30. W53-11: installed shared reply matcher normalizes #W42 vs W42 while preserving exchangeId precedence', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w53-11-unread-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const staleTs = Date.now() - 600_000
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+
+  // Persist both the unread 'W42' reply and the '#W42' working openWork before host restart.
+  const h1 = await startHost(t, { home })
+  h1.rt.restoreDelivery('driver', {
+    fromId: 'planner',
+    fromName: 'Planner',
+    toId: 'driver',
+    role: 'reply',
+    workRef: 'W42',
+    exchangeId: 'legacy-w42-reply',
+    text: 'W42 reply payload',
+  })
+  h1.rt.state.works = {}
+  h1.rt.botOf('driver').continuous = {
+    id: 'run_unread_w42',
+    title: 'Ref normalization',
+    objective: 'Flush #W42 queued under W42',
+    acceptance: 'Done',
+    status: 'active',
+    gates: [...DEFAULT_GATES],
+    notify: 'gates_and_milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'OK', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: ['#W42'] }],
+    current: 0,
+    totalTurns: 1,
+    maxTotalTurns: 10,
+    maxReworksPerStage: 2,
+    stallTimeoutMs: 60_000,
+    maxRecoveryAttempts: 1,
+    recoveryAttempts: 0,
+    lastProgressAt: staleTs,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [{ ref: '#W42', toBotId: 'planner', stageId: 'S1', status: 'working', updatedAt: staleTs }],
+    updatedAt: staleTs,
+  }
+  await h1.rt.save()
+  await h1.ctx.dispose()
+
+  const h = await startHost(t, { home })
+  const run = h.rt.botOf('driver').continuous
+  assert.equal(run.openWorks[0].status, 'closed_unread')
+  assert.equal(h.rt.findContinuousQueuedReply(h.rt.unreadOf('driver'), '#W42')?.exchangeId, 'legacy-w42-reply')
+  const tick = await h.rt.continuousReconcileTick('driver')
+  assert.deepEqual(tick, { action: 'flushed_unread', refs: ['#W42'] })
+  assert.equal(run.openWorks[0].status, 'delivered')
+  assert.equal(run.stages[0].progressCount, 1)
+  assert.equal(h.agentOf('driver').calls.some(msg => msg.source?.workRef === 'W42'), true)
+
+  // Preserve exact exchangeId precedence even when normalized workRef matches another reply.
+  h.rt.restoreDelivery('driver', {
+    fromId: 'planner',
+    fromName: 'Planner',
+    toId: 'driver',
+    role: 'reply',
+    workRef: 'W99',
+    replyTo: 'ex-other-99',
+    exchangeId: 'reply:ex-other-99',
+    text: 'Wrong exchange',
+  })
+  h.rt.restoreDelivery('driver', {
+    fromId: 'planner',
+    fromName: 'Planner',
+    toId: 'driver',
+    role: 'reply',
+    workRef: 'W99',
+    replyTo: 'ex-target-99',
+    exchangeId: 'reply:ex-target-99',
+    text: 'Target exchange',
+  })
+  assert.equal(h.rt.findContinuousQueuedReply(h.rt.unreadOf('driver'), '#W99', 'ex-target-99')?.exchangeId, 'reply:ex-target-99')
+  assert.equal(h.rt.findContinuousQueuedReply(h.rt.unreadOf('driver'), '#W99', 'ex-missing-99'), undefined)
+  await h.ctx.dispose()
+})
+
+test('31. W53-08: Codex plan item stays visible in activity without extending overdue stall deadline', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Codex plan stall deadline',
+    objective: 'Plan item must not extend overdue deadline',
+    acceptance: 'Done',
+    stall_timeout_ms: 60_000,
+    max_recovery_attempts: 1,
+    stages: [{ id: 'S1', title: 'Work', acceptance: 'Done' }],
+  }, 'driver')
+  const run = h.rt.botOf('driver').continuous
+  const overdueTs = Date.now() - 120_000
+  run.lastProgressAt = overdueTs
+
+  const codex = new CodexEngine('local-codex-cli', { name: 'Codex' }, { findExecutable: () => undefined })
+  const thread = codex.threadFor('driver')
+  thread.threadId = 'th-w53-08-plan-stall'
+  thread.push = event => (event.type === 'tool-complete'
+    ? h.rt.noteLocalAgentToolComplete('driver', event)
+    : h.rt.noteLocalAgentEvent('driver', event))
+  h.emit('driver', 'turn/start', { turn: 1 })
+
+  codex.onNotice('item/started', {
+    threadId: 'th-w53-08-plan-stall',
+    turnId: 't1',
+    item: { id: 'plan-start-1', type: 'plan', text: 'Planning next edits' },
+  })
+  assert.equal(h.rt.liveOf('driver').localDoing?.note, 'plan', 'plan activity must remain visible in liveDoing')
+  assert.equal(h.rt.liveOf('driver').workToolCount ?? 0, 0)
+  assert.equal(run.lastProgressAt, overdueTs, 'plan item must not extend overdue stall deadline')
+  assert.equal(run.stages[0].progressCount, 0)
+  assert.deepEqual(await h.rt.continuousReconcileTick('driver'), { action: 'nudged', attempt: 1 })
+
+  // A recognized work-tool start still extends the deadline.
+  codex.onNotice('item/started', {
+    threadId: 'th-w53-08-plan-stall',
+    turnId: 't1',
+    item: { id: 'cmd-start-1', type: 'commandExecution', command: 'ls' },
+  })
+  assert.ok(run.lastProgressAt > overdueTs, 'recognized work-tool start must extend stall deadline')
+  assert.equal(h.rt.liveOf('driver').workToolCount, 1)
+  assert.deepEqual(await h.rt.continuousReconcileTick('driver'), { action: 'noop', reason: 'within-window' })
 })
