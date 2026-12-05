@@ -342,7 +342,7 @@ export function install(rt) {
 
   // Each admission is a distinct assignment even when the target already has unread work;
   // only an explicit request_id retry or resumption reuses an existing assignment.
-  async function dispatchDelegation({ sender, target, text, files = [], length, fromPart, parentWork, imOrigin, follows, toUser = false, when = 'now', request, existingWork, callerWorked = false, routing }) {
+  async function dispatchDelegation({ sender, target, text, files = [], length, fromPart, parentWork, imOrigin, follows, toUser = false, when = 'now', request, requestId, existingWork, callerWorked = false, routing }) {
     routing ??= existingWork?.work?.routing
     const chat = rt.chatOf(target.id)
     const agent = await rt.resolveAgent(chat)
@@ -389,6 +389,7 @@ export function install(rt) {
           throw error
         }
         const ref = rt.workRefOf?.(exchangeId)
+        rt.continuousNoteDispatch?.(sender.id, { exchangeId, ref, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
         const asker = rt.ownsWork(sender.id, parentWork) ? rt.botOf(state.works[parentWork].from)?.name : undefined
         const notes = [
           `Delegated${ref ? ` work #${ref}` : ''} to ${target.name} in a background task while its foreground chat is busy. Its result will return automatically when done; do not poll or message back to acknowledge.`,
@@ -439,6 +440,8 @@ export function install(rt) {
       if (toUser) {
         if (existingWork !== undefined) rt.dropWork?.(exchangeId)
         rt.noteWorkCompleted?.(sender.id, target.id, { worked: callerWorked, id: exchangeId, text })
+      } else {
+        rt.continuousNoteDispatch?.(sender.id, { exchangeId, ref: workRef, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
       }
       const label = workRef ? ` work #${workRef}` : ''
       const sent = toUser
@@ -748,7 +751,21 @@ export function install(rt) {
         const imOrigin = !toUser && work === undefined ? callerImOrigin(exec) : undefined
         const fromPart = callerPart(exec).fromPart
         const callerWorked = (rt.live.get(exec.agent?.id)?.workToolCount ?? 0) > 0
+        const continuousGuard = !toUser
+          ? await rt.continuousBeforeDispatch?.(sender.id, { toBotId: target.id, ...(name ? { requestId: name } : {}) })
+          : undefined
+        if (continuousGuard?.ok === false) {
+          if (request !== undefined) request.unsent = true
+          refuse(continuousGuard.message ?? `Not sent: continuous run blocked delegation (${continuousGuard.reason}).`)
+        }
         const options = responseRequest(exec, sender, target, undefined, args, text.trim())
+        if (continuousGuard?.taskContext !== undefined) {
+          const turnTask = rt.live.get(exec.agent?.id)?.taskContext
+          const stageTaskId = continuousGuard.taskContext.task
+          options.parent = work !== undefined && turnTask?.task === stageTaskId
+            ? turnTask
+            : { task: stageTaskId, hops: 0, trail: [] }
+        }
         const routing = await reserveResponse(options)
         const loop = rt.checkPairLoop?.(sender.id, target.id, { callerWorked, text, followUp: !!followUp }) ?? { ok: true }
         if (loop.blocked === 'already_paused') {
@@ -787,7 +804,7 @@ export function install(rt) {
           }
           return `Paused work${ref} before waking ${target.name}: the same assignment returned the same result ${loop.bounces} times. The user can click Continue on the pause card if that repetition is intentional.`
         }
-        return dispatchDelegation({ sender, target, text, fromPart, parentWork: work, imOrigin, follows: followUp || undefined, toUser, when, request, callerWorked, routing })
+        return dispatchDelegation({ sender, target, text, fromPart, parentWork: work, imOrigin, follows: followUp || undefined, toUser, when, request, ...(name ? { requestId: name } : {}), callerWorked, routing })
       }
       return request === undefined ? await send() : answer(await rt.admitRequest(request, send))
     },

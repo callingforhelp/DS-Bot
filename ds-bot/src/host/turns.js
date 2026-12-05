@@ -205,6 +205,16 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     ...(failureRequestId === undefined ? {} : { failureRequestId }),
   }
   void rt.deliver(deliverPayload).then(() => {
+    if (workBeforeClose !== undefined && toId !== undefined) {
+      const stillUnread = (rt.unreadOf?.(targetSessionId) ?? []).some(item => item?.exchangeId === exchangeId)
+      rt.continuousWorkCompleted?.(toId, {
+        exchangeId: source.exchangeId,
+        workRef,
+        toBotId: fromId,
+        unread: stillUnread,
+        replyText: text,
+      })
+    }
     if (obligationId === undefined) return
     try {
       rt.coordination?.markObligation?.(obligationId, 'settled')
@@ -213,6 +223,15 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     }
   }, (error) => {
     rt.warn('ds-bot: reply delivery failed: %s', error)
+    if (workBeforeClose !== undefined && toId !== undefined) {
+      rt.continuousWorkCompleted?.(toId, {
+        exchangeId: source.exchangeId,
+        workRef,
+        toBotId: fromId,
+        unread: true,
+        replyText: text,
+      })
+    }
     // If admission/flush is uncertain or the target task/room permanently closed,
     // never emit a second waking message.
     if (error?.delivered === true || error?.code === 'bot/unresolved-return') return
@@ -685,6 +704,16 @@ export function install(rt) {
     entry.calls?.delete(callId)
     showCall(id, entry)
   }
+  const noteContinuousTool = (id, entry, name, callId) => {
+    if (rt.groupOwners.has(id) || rt.taskOwners?.has(id) || name === 'continuous_run') return
+    if (typeof callId === 'string' && callId !== '') {
+      if (entry.continuousCallIds?.has(callId)) return
+      ;(entry.continuousCallIds ??= new Set()).add(callId)
+    }
+    if (rt.continuousNoteToolProgress?.(rt.selfOf(id), name)?.counted) {
+      entry.continuousWorkCount = (entry.continuousWorkCount ?? 0) + 1
+    }
+  }
 
   // A local agent CLI streams its thoughts and tool runs inside one LLM call, without
   // DSH tool/call events: mirror them onto the live turn so the group clock, work
@@ -725,6 +754,7 @@ export function install(rt) {
       }
       const taskOwner = rt.taskOwners?.get(id)
       if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
+      noteContinuousTool(id, entry, doing.tool)
     }
   }
 
@@ -1114,7 +1144,13 @@ export function install(rt) {
     noteSubagentEnd(info?.id)
     endedSubagentLabels.delete(info?.id)
     const owner = rt.groupOwners.get(parentId)
-    if (owner === undefined) return
+    if (owner === undefined) {
+      if (parentId !== undefined && !rt.taskOwners?.has(parentId) && rt.selfOf(parentId) !== undefined) {
+        void rt.continuousSettled?.(rt.selfOf(parentId), { sessionId: parentId, worked: true, subagent: true })
+          ?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
+      }
+      return
+    }
     if (typeof info?.stopReason === 'string' && info.stopReason !== 'completed'
       && !stoppedSubagentParents.has(parentId) && !stoppedSubagents.has(info.id)) {
       noteSubagentFailure(parentId, info.id, { stopReason: info.stopReason, helper, closing: textOf(info?.lastAssistantMessage) })
@@ -1194,6 +1230,7 @@ export function install(rt) {
             }
             const taskOwner = rt.taskOwners?.get(id)
             if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
+            noteContinuousTool(id, entry, name, event.data?.callId)
           }
         }
         break
@@ -1215,6 +1252,7 @@ export function install(rt) {
           }
           const taskOwner = rt.taskOwners?.get(id)
           if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
+          noteContinuousTool(id, entry, name, event.data?.subCallId)
         }
         break
       }
@@ -1239,6 +1277,8 @@ export function install(rt) {
         entry.info = undefined
         entry.toolCount = 0
         entry.workToolCount = 0
+        entry.continuousWorkCount = 0
+        entry.continuousCallIds = undefined
         entry.uiToolCount = 0
         entry.localDoing = undefined
         entry.usage = undefined
@@ -1283,6 +1323,8 @@ export function install(rt) {
           entry.later = carry.later
           entry.toolCount = carry.toolCount ?? 0
           entry.workToolCount = carry.workToolCount ?? 0
+          entry.continuousWorkCount = carry.continuousWorkCount ?? 0
+          entry.continuousCallIds = carry.continuousCallIds
           entry.uiToolCount = carry.uiToolCount ?? 0
           entry.opened = true
           entry.carried = true
@@ -1327,6 +1369,9 @@ export function install(rt) {
               const roomId = rt.groupOwners.get(id).roomId
               void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle failed: %s', error))
               void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
+            } else if (!rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
+              void rt.continuousSettled?.(rt.selfOf(id), { sessionId: id, worked: true, subagent: true })
+                ?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
             }
           }
           if (stoppedSubagentParents.has(id) || (childId !== undefined && stoppedSubagents.has(childId))) {
@@ -1447,6 +1492,9 @@ export function install(rt) {
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
         } else if (source?.kind === SOURCE_KIND) {
+          if (source.role === 'reply' && (source.replyTo !== undefined || source.workRef !== undefined || source.work !== undefined) && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
+            rt.continuousWorkDelivered?.(rt.selfOf(id), { exchangeId: source.replyTo ?? source.work, workRef: source.workRef })
+          }
           const markTaken = () => {
             if (source.work !== undefined && source.replyTo !== undefined) rt.takenWork?.(source.work, source.replyTo)
           }
@@ -1586,7 +1634,7 @@ export function install(rt) {
         const steerCut = cut !== undefined && event.data?.reason?.kind === 'aborted'
           && event.data.reason.reason?.kind === 'hook' && event.data.reason.reason.reason === STEER_CUT
         if (steerCut) {
-          entry.carry = { info: entry.info, taskContext: entry.taskContext, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
+          entry.carry = { info: entry.info, taskContext: entry.taskContext, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, workToolCount: entry.workToolCount ?? 0, continuousWorkCount: entry.continuousWorkCount ?? 0, continuousCallIds: entry.continuousCallIds, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
         }
         const info = entry.info
         const joined = entry.joined ?? []
@@ -1601,6 +1649,7 @@ export function install(rt) {
         const usage = entry.usage
         const toolCount = entry.toolCount ?? 0
         const workToolCount = entry.workToolCount ?? 0
+        const continuousWorkCount = entry.continuousWorkCount ?? 0
         const uiToolCount = entry.uiToolCount ?? 0
         const suppressedSubagent = entry.suppressedSubagent === true
         // A turn stopped for a switch goes on in the next part, which answers instead.
@@ -1618,6 +1667,8 @@ export function install(rt) {
         entry.step = undefined
         entry.toolCount = 0
         entry.workToolCount = 0
+        entry.continuousWorkCount = 0
+        entry.continuousCallIds = undefined
         entry.uiToolCount = 0
         entry.suppressedSubagent = false
         entry.switched = false
@@ -2036,6 +2087,14 @@ export function install(rt) {
           const roomId = rt.groupOwners.get(id).roomId
           void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
           void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
+        } else if (!rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
+          void rt.continuousSettled?.(rt.selfOf(id), {
+            sessionId: id,
+            worked: continuousWorkCount > 0,
+            turn,
+            failed: failure !== undefined,
+            aborted: reason?.kind === 'aborted',
+          })?.catch(error => rt.warn('ds-bot: continuous settle in %s failed: %s', id, error))
         }
         break
       }

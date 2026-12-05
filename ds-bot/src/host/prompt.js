@@ -73,12 +73,16 @@ export function install(rt) {
     const bot = rt.botOf(self)
     if (bot !== undefined) {
       const main = rt.isMainForTurn?.(id) ?? rt.isMain(self)
+      const continuous = !rt.groupOwners?.has(id) && !rt.taskOwners?.has(id)
+        ? (rt.continuousBlock?.(bot) ?? '')
+        : ''
       return [
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
         ...(isOrchestratorModel(bot.appliedModel ?? bot.model) ? ['', ORCHESTRATOR_BRIDGE_RULES] : []),
         ...(main ? ['', MAIN_RULES] : []),
+        ...(continuous ? ['', continuous] : []),
       ].join('\n')
     }
     const room = rt.roomOf(id)
