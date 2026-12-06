@@ -34,7 +34,7 @@ This runs the real DS Bot/DSH host against loopback WeCom and model stand-ins. L
 ## 2. Prepare the host and staff workflow
 
 1. Run this checkout on an always-on host. Use the [desktop source build](../app/README.md#run) or the [checkout-linked DSH profile](../ds-bot/README.md#install), not an npm/release build of unknown revision. For a fresh desktop staging team, use separate empty `DS_BOT_HOME` and `DS_BOT_SHELL_DATA` directories; do not import an existing team. Keep the DSH host and its team data on persistent storage.
-2. In **Settings → Models**, connect an approved provider and assign a model that can respond in Chinese to a dedicated, non-main intake Bot. Keep that Bot's permissions minimal; don't attach staff connectors or privileged credentials. Keep a staffed Main Bot for reviews. If drawing previews are required, choose a vision-capable model. Until an operator has verified the selected model, don't treat mock tone checks as approval to go live.
+2. In **Settings → Models**, connect an approved provider and assign a model that can respond in Chinese to a dedicated, non-main intake Bot. Keep that Bot's permissions minimal; don't attach staff connectors or privileged credentials. Assign staff to monitor the intake Bot's staff chat for reviews. If drawing previews are required, choose a vision-capable model. Until an operator has verified the selected model, don't treat mock tone checks as approval to go live.
 3. Load tenant-approved, versioned Chinese policies, FAQs and rules under the team workspace's `support/{policies,faq,rules}/`, or use the staff API lifecycle in [Support policies](plans/support-policies.md#staff-json-and-external-api): create draft → submit → publish. Re-index after changes made directly on disk and check the error list. Do not ship the synthetic refund fixture. With no applicable approved policy, unknown amounts, unavailable lookups or other risky replies, verify staff gets a review instead of letting the Bot make up an answer. An order-status specialist route is not a live order lookup.
 4. Optional: enable the [local attachment worker](support-attachments.md#enable-on-a-linux-ds-bot-host) for structured STEP/PDF/image evidence. It needs a trusted local Docker daemon on the Linux host and the reviewed local image ID in the DS Bot **process** environment. Without it, originals remain available and STEP has an approximate fallback. Drawing results are evidence to verify, not measurements to promise to a customer.
 
@@ -67,17 +67,19 @@ Default types are `quote`, `drawing_review`, `order_status` and `after_sales`; t
 
 ## 4. Set up staff checks and schedules
 
-In **Settings → Connect → API**, enable the external API on loopback (default `127.0.0.1:17830`). If an agent needs API access, issue a dedicated `support:admin` bearer key restricted to the required Bots; confirm the high-risk scope and store the key locally. Use the in-app **Customer conversations** section on the intake Bot to read transcripts and the Main Bot chat for review cards. The API is optional for WeCom intake.
+Use the intake Bot's **Customer conversations** section to read transcripts and its **staff chat** to act on refund approval cards and routing handoffs for that Bot. Cards follow the Bot that owns the case; they do not move to the Main Bot just because intake is non-main. Use a separate staff Bot (for example, the Main Bot) to receive scheduled reports.
 
-| Method | Staff endpoint | What to check |
+The API is optional for WeCom intake. If staff needs it, enable it on loopback (default `127.0.0.1:17830`) in **Settings → Connect → API**. Use separate `support:admin` bearer keys for intake review and schedule provisioning. For each key, confirm the high-risk scope, choose **Selected Bots and groups**, select only its target Bot, and store it locally. These targets limit case access and schedule destinations, not the team-wide policy catalog. Do not give either key to the intake model or to a website client.
+
+| Method | Staff endpoint | Key and expected result |
 | --- | --- | --- |
-| GET | `/v1/support/admin/items` | Approved versions and loader errors |
-| GET | `/v1/support/admin/queue` | Routing handoffs and reply drafts in one staff queue |
-| GET | `/v1/support/admin/summaries/daily?hours=24` | Case counts and open reviews |
-| GET | `/v1/support/admin/summaries/weekly?days=7` | Misroutes and private lessons awaiting staff review |
-| POST | `/v1/support/admin/schedules/ensure` | Provision both reports for a staff Bot |
+| GET | `/v1/support/admin/items` | Staff admin: team-wide policy versions and loader errors |
+| GET | `/v1/support/admin/queue` | Intake-only key: that Bot's routing handoffs and reply drafts |
+| GET | `/v1/support/admin/summaries/daily?hours=24` | Intake-only key: that Bot's case counts and open reviews |
+| GET | `/v1/support/admin/summaries/weekly?days=7` | Intake-only key: that Bot's misroutes and unpublished lessons |
+| POST | `/v1/support/admin/schedules/ensure` | Main-only key: provision both reports on the Main Bot |
 
-Send `Authorization: Bearer <staff key>`. To provision schedules, POST JSON such as `{"bot_id":"<staff Bot ID>","time_zone":"Asia/Shanghai"}`. The defaults are daily at 09:00 and Monday at 09:30 in that time zone; the same request should return the two schedules under `existing` instead of duplicating them. If `available` is false, scheduling isn't active in that host profile; summaries can still be read on demand. Check the scheduled tasks in **Settings → Team → Scheduled tasks** and verify delivery to staff when they run.
+Send `Authorization: Bearer <intake review key>` for the queue. A Main-only key does not see the intake Bot's drafts. To provision reports on Main, send `Authorization: Bearer <Main schedule key>` and POST `{"bot_id":"<Main Bot ID>","time_zone":"Asia/Shanghai"}`. An intake-only key cannot schedule work on Main. The defaults are daily at 09:00 and Monday at 09:30 in that time zone; repeating the request should return both under `existing`. If `available` is false, scheduling isn't active in that host profile; summaries can still be read on demand. Check the tasks in **Settings → Team → Scheduled tasks** and verify delivery to staff when they run.
 
 For the optional website integration, keep `support:customer` separate from `support:admin`. The current token UI exposes the staff scope, not the customer scope; the authenticated local host's `api-token-create` operation accepts `scopes: ["support:customer"]`. See the [website API contract test](../ds-bot/test/support-web.test.js) for message submission, polling and question-answer requests. Only a trusted server should hold that key and supply the verified `tenant`, `customer_id` and intended `bot_id`; never expose the key or accept caller-chosen identities from a browser. Leave this unconfigured for a WeCom-only deployment.
 
@@ -90,7 +92,7 @@ Turn on **Enabled** for the bound staging connection if it is still off. Use syn
 | Intake and tone | A fresh Chinese inquiry gets a polite reply with a concrete next step. When the customer has waited, the reply acknowledges it. No staff instructions or other customer details appear. |
 | Isolation | Follow up from each sender; each sees only their own history. Staff can read both separate transcripts without changing the intake Bot's foreground chat. |
 | Attachment | Send a synthetic STEP and drawing. Confirm the original survives and inspect the fallback or worker's evidence; uncertain drawing fields are not asserted as facts. |
-| Human review | Trigger a routing handoff or an out-of-policy refund. Expect a Chinese holding reply, a staff queue item, and no draft leakage. Approve or edit a test reply and verify delivery only to the originating sender. |
+| Human review | Trigger a routing handoff and an out-of-policy refund. Expect Chinese holding replies and intake staff queue items. Approve or edit the refund draft in the intake Bot's staff chat; it stays private until approval and reaches only the originating sender. |
 | Learning and reporting | Record a staff-verified outcome using `triage_cases outcome`; run the daily and weekly reports. Any misroute lesson remains private until staff publishes sanitized text linked to the case. |
 
 Check connection status and the selected account first if no message arrives; check Bot binding and model availability if no turn starts. WeCom normally allows five reply messages within 48 hours of a customer message, including split chunks. If delivery is unknown, verify the original outcome before replacing or retrying a draft. If any check fails, disable the WeCom connection and keep the case in staff review. Record the Git SHA, test account label (not credentials), model refs, and pass/fail results in the handoff.

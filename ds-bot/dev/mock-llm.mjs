@@ -171,7 +171,7 @@ function decide(body) {
       && textOf(last?.content).includes('E2E_SPECIALIST_ASK_USER')) {
       return [tool('ask_user', { question: '请确认产品型号？', options: [{ label: '型号甲' }, { label: '型号乙' }] })]
     }
-    if (result && used?.name === 'ask_user' && textOf(result.content).includes('live customer IM origin')) {
+    if (result && used?.name === 'ask_user' && textOf(result.content).includes('no live customer channel for a card')) {
       return [text('请客户确认产品型号：型号甲还是型号乙？')]
     }
     const prompt = textOf(last?.content)
