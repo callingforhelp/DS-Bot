@@ -1082,7 +1082,7 @@ export function install(rt) {
     if (row === undefined || !receiptMatches(info, row.args)) return
     const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
     if (!receiptParts(row.args, row.sessionId, dest).includes(consumerId)) return
-    const owed = prepareReadWithdrawal(row.args, row.sessionId, dest, undefined, info.senderSessionId)
+    const owed = prepareRecoveredRead(row.args, row.sessionId, dest, undefined, info.senderSessionId)
     if (owed.length) settleWithdrawals(owed).catch(error => rt.warn?.('ds-bot: withdrawing other copies failed: %s', error))
   }
   // Attach the read before the first retryable removal/flush returns to its caller.
@@ -2859,7 +2859,7 @@ export function install(rt) {
             }
             firstTurn = undefined
             taken = undefined
-            if (rt.readOnly() === undefined && ((coord?.listHeldDeliveries?.().length ?? 0) > 0 || withdrawalObligations.size > 0)) {
+            if (rt.readOnly() === undefined && ((coord?.listHeldDeliveries?.().length ?? 0) > 0 || hasWithdrawals())) {
               await sweepHeldDeliveries()
             }
             const hasWork = (coord?.listTerminalMarkers?.().length ?? 0) > 0

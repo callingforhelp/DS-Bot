@@ -26,6 +26,7 @@ import {
   stewardSnapshot,
   stopContinuousRun,
 } from '../src/host/continuous.js'
+import { receiptKeyOf } from '../src/host/coordination.js'
 import { RESUME_DELAY_MS } from '../src/host/resume.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -73,7 +74,7 @@ const seedState = () => ({
   revision: 0,
 })
 
-async function startHost(t, { home: existingHome, sessionEvents, captureResume = false, liveAgents, failResolve } = {}) {
+async function startHost(t, { home: existingHome, sessionEvents, captureResume = false, captureFastStartup = false, liveAgents, failResolve } = {}) {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-continuous-'))
   if (existingHome === undefined) {
     writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
@@ -132,7 +133,7 @@ async function startHost(t, { home: existingHome, sessionEvents, captureResume =
   const origSetTimeout = globalThis.setTimeout
   if (captureResume) {
     globalThis.setTimeout = (fn, ms, ...rest) => {
-      if (ms === RESUME_DELAY_MS) {
+      if (ms === RESUME_DELAY_MS || (captureFastStartup && ms === 0)) {
         resumeFns.push(fn)
         return { unref() {} }
       }
@@ -2917,6 +2918,7 @@ test('39. W69-01: active run retains unread deliver_to:user replay identity acro
   h3.emit('planner', 'turn/start', { turn: 1 })
   h3.emit('planner', 'user/message', { source: sentCall.source, content: sentCall.content })
   h3.emit('planner', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await h3.waitUntil(() => h3.rt.botOf('driver').continuous.userDispatches === undefined)
   assert.equal(h3.rt.botOf('driver').continuous.userDispatches, undefined, 'consumed deliver_to:user retires replay identity')
   await h3.ctx.dispose()
 })
@@ -5823,6 +5825,7 @@ test('115. W139 W130-01: only the matching sender and destination reservation is
     db.upsertDelivery('planner', w83Delivery(id))
     db.upsertContinuousExchange({ exchangeId: id, botId: owner, runId: 'sample-run', toBotId: dest, toUser: true, state: 'reserved' })
     w139Read(h, id)
+    await h.waitUntil(() => db.deliveryStatus(id) === 'consumed')
     assert.equal(db.deliveryStatus(id), 'consumed')
     assert.equal(db.getContinuousExchange(id).charged, charged, owner + ' to ' + dest)
     assert.equal(db.getContinuousExchange(id).state, charged ? 'consumed' : 'reserved')
@@ -5931,3 +5934,55 @@ for (const retry of [false, true]) {
     assert.equal(existsSync(journal), false)
   })
 }
+
+for (const retry of [false, true]) {
+  test(`W142-01: live receipt withdraws a cold prior copy (retry=${retry})`, async t => {
+    const id = 'live-cold-receipt'
+    const old = 'planner-part-1'
+    let unavailable = retry
+    let attempts = 0
+    const { h, home, db } = await w139Host(t, { failResolve: sid => {
+      if (sid !== old) return false
+      attempts++
+      return unavailable
+    } })
+    const prior = h.agentOf(old)
+    prior.inbox.nextTurn.push({ id, source: w83Src(id) })
+    db.upsertDelivery('planner', w83Delivery(id))
+    const flushed = []
+    h.ctx.sessions.flush = async session => {
+      if (session.id === old) flushed.push([db.deliveryStatus(id), w102Copies(prior, id)])
+    }
+    w139Read(h, id)
+    const journal = join(home, 'withdrawal-flushes.json')
+    if (retry) {
+      await h.waitUntil(() => attempts > 0)
+      assert.equal(db.deliveryStatus(id), 'queued')
+      assert.ok(existsSync(journal))
+      assert.equal(w102Copies(prior, id), 1)
+      unavailable = false
+      assert.equal(await h.rt.flushPendingWithdrawals(), true)
+    }
+    await h.waitUntil(() => db.deliveryStatus(id) === 'consumed' && !existsSync(journal))
+    assert.ok(attempts > 0)
+    assert.deepEqual(flushed, [['queued', 0]])
+    assert.equal(db.deliveryStatus(id), 'consumed')
+    assert.equal(existsSync(journal), false)
+  })
+}
+
+test('W142-02: fast startup settles an unchecked-receipt-only journal', async t => {
+  const home = w102PlainHome(t, 'ds-bot-fast-receipt-')
+  const id = 'fast-receipt'
+  const journal = join(home, 'withdrawal-flushes.json')
+  writeFileSync(journal, JSON.stringify({ version: 2, sessions: {}, uncheckedReceipts: [
+    { exchangeId: id, reader: 'planner', receiptKey: receiptKeyOf(w83Src(id)), senderSessionId: 'driver' },
+  ] }))
+  // The row becomes available after startup has selected its empty-queue path.
+  const h = await startHost(t, { home, captureResume: true, captureFastStartup: true })
+  h.rt.coordination.upsertDelivery('planner', w83Delivery(id))
+  await h.resumeFn()
+  await h.waitUntil(() => !existsSync(journal))
+  assert.equal(h.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(existsSync(journal), false)
+})
