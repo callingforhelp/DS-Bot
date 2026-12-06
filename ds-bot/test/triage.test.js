@@ -341,6 +341,47 @@ test('evaluation ballots use the intake model and leave case history, rule hits 
   assert.equal(s.calls.length, 5)
 })
 
+test('an approved customer request is delivered while the case bank is busy or full', { timeout: 5000 }, async t => {
+  const s = await votingBank(t)
+  const customer = 'customer'
+  s.customer(customer, { connId: 'wecom', chatKey: 'A' })
+  const deliveries = []
+  const warnings = []
+  Object.assign(s.rt, {
+    live: new Map([[customer, { turn: 1 }]]),
+    taskOwners: new Map([[customer, { botId: 'bot' }]]),
+    customerPart: async () => 'specialist-session',
+    deliver: async value => deliveries.push(value),
+    warn: (_message, error) => warnings.push(error),
+  })
+  await s.call({ action: 'types', type_action: 'edit', type: 'quote', target: 'Quote Bot' }, 'staff')
+  await s.call({ action: 'judges', models: ['p/one', 'p/two'] }, 'staff')
+  const path = join(s.home, 'triage', 'cases.jsonl')
+  const protectedCases = Array.from({ length: 2000 }, (_, index) => JSON.stringify({ id: String(index), handoff: { status: 'pending' } })).join('\n') + '\n'
+  await writeFile(path, protectedCases)
+  const vote = { action: 'vote', summary: 'Quotation', routes: ['quote', 'after_sales'] }
+  s.replies(Array(2).fill({ route: 'quote', confidence: 0.9, reason: 'Quotation' }))
+  assert.equal((await s.call(vote, customer)).decision, 'route')
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const judge = s.rt.assembleLlm
+  s.replies(Array(2).fill({ route: 'quote', confidence: 0.9, reason: 'Quotation' }))
+  s.rt.assembleLlm = async input => { started.resolve(); await release.promise; return judge(input) }
+  const slowVote = s.call(vote, 'staff')
+  await started.promise
+  try {
+    const receipt = await s.rt.dispatchCustomerRoute(customer, { to: 'quote', message: 'Please quote' })
+    assert.match(receipt, /has been sent/)
+    assert.equal(deliveries.length, 1)
+  } finally {
+    release.resolve()
+    await slowVote
+  }
+  await s.call({ action: 'recall', query: 'Quotation' }, customer)
+  assert.equal(await readFile(path, 'utf8'), protectedCases)
+  assert.match(warnings.join('\n'), /case limit reached/)
+})
+
 test('new customer votes revoke unused grants even when preparation or validation fails', async (t) => {
   const s = await votingBank(t)
   const sessionId = 'customer-unused-grant'

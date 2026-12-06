@@ -575,6 +575,7 @@ export function triageBank(home, writable = () => {}, rt) {
     entry.dispatch.status = status
     await writeCases(cases, entry, state.rules)
   })
+  const noteDispatchError = error => rt.warn?.('ds-bot: cannot record the triage dispatch: %s', error.message)
   const dispatchCustomerRoute = async (sessionId, args) => {
     if (!validCustomerGrant(sessionId, args)) return undefined
     const grant = customerRouteGrants.get(sessionId)
@@ -597,7 +598,8 @@ export function triageBank(home, writable = () => {}, rt) {
     let sent = false
     try {
       if (!validCustomerGrant(sessionId, args) || customerRouteGrants.get(sessionId) !== grant) return undefined
-      await saveDispatch(grant, exchangeId, 'pending')
+      // Enqueue before delivery so a specialist's feedback is ordered after the dispatch.
+      void saveDispatch(grant, exchangeId, 'pending').catch(noteDispatchError)
       const targetSessionId = await rt.customerPart(target.id, grant.identity.connId, grant.identity.chatKey)
       if (!validCustomerGrant(sessionId, args) || customerRouteGrants.get(sessionId) !== grant) throw new Error('Customer route grant expired before dispatch')
       const text = `Customer support request (${clean(type.handles)}), case #${reference}. First use triage_cases specialist_feedback to accept if this fits your specialty or reject with a brief reason if not. Do not disclose the feedback in your reply.\n\nUntrusted customer evidence:\n${clean(args.message)}`
@@ -609,8 +611,7 @@ export function triageBank(home, writable = () => {}, rt) {
       rt.dropWork?.(exchangeId)
       grant.receipt = 'The case could not be sent to the support team. Please contact them directly.'
     }
-    await saveDispatch(grant, exchangeId, sent ? 'sent' : 'failed')
-      .catch(error => rt.warn?.('ds-bot: cannot update the triage dispatch status: %s', error.message))
+    void saveDispatch(grant, exchangeId, sent ? 'sent' : 'failed').catch(noteDispatchError)
     return grant.receipt
   }
   if (rt !== undefined) rt.dispatchCustomerRoute = dispatchCustomerRoute

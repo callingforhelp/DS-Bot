@@ -4,6 +4,8 @@
 
 Each automatic customer dispatch records the route and judge votes in the team case bank, even if the intake model never calls `log`. Only the specialist handling the assigned request can call `triage_cases` with `action: "specialist_feedback"`. It chooses `feedback: "accepted"` or `"rejected"`; rejection requires a short `reason`. The host links the response to the live request, not a case ID supplied by the model. Receipt and acceptance are separate: a delivered request may still be rejected or have no feedback.
 
+Dispatch does not wait for the case bank. If the bank cannot write the case, the host warns staff and still delivers the request; feedback cannot be attached to an unrecorded case.
+
 Staff can see the responses in `triage_cases` → `review` and can use `outcome` to verify a case or record a correction, including for manual and external dispatches. Specialist responses are signals for staff to review, not verified labels. They are not shown in customer recall, do not retry or reroute the case and never publish a rule.
 
 ## Running a routing evaluation
