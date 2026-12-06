@@ -418,6 +418,19 @@ export function install(rt) {
   /** @type {Map<string, {runId:string|null, stageId:string|null, settlementId:string, subagentRunId?:string, failed?:boolean}>} */
   const subagentContinuousOwners = new Map()
   const SUBAGENT_OWNERS_MAX = 500
+  // A run-ID-less settlement notice cannot be told from the next one by its content; its
+  // message id can. A replay of the same message (a restored inbox, a repeated event) must
+  // settle its invocation once, not again against a later one (CM-9DCF-05).
+  const settledNoticeIds = new Set()
+  const noticeReplayed = (parentId, source, messageId) => {
+    if (source?.kind !== 'subagent-settled' || typeof messageId !== 'string' || messageId === '') return false
+    if ((typeof source.runId === 'string' && source.runId !== '') || (typeof source.subagentRunId === 'string' && source.subagentRunId !== '')) return false
+    const key = `${parentId}\u0000${messageId}`
+    if (settledNoticeIds.has(key)) return true
+    settledNoticeIds.add(key)
+    while (settledNoticeIds.size > SUBAGENT_OWNERS_MAX) settledNoticeIds.delete(settledNoticeIds.values().next().value)
+    return false
+  }
   const seenSubagentChildren = new Set()
   const reusedSubagentChildren = new Set()
   const subagentInvocations = new Map()
@@ -1657,7 +1670,7 @@ export function install(rt) {
         // Pure context notices (foreground handoff, silent notes, cancellations, stop
         // notices) inform the model without opening/claiming a turn or expecting a reply.
         if (source?.kind === SOURCE_KIND && (source.role === 'task-handoff' || source.silent === true || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped')) break
-        if (source?.kind === 'subagent-settled' || source?.kind === 'agent-message') {
+        if ((source?.kind === 'subagent-settled' || source?.kind === 'agent-message') && !noticeReplayed(id, source, event.data?.id ?? event.data?.messageId)) {
           const childId = typeof source.senderSessionId === 'string' ? source.senderSessionId : undefined
           const suppressed = stoppedSubagentParents.has(id) || (childId !== undefined && stoppedSubagents.has(childId))
           let stopReason

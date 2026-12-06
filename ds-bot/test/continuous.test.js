@@ -4295,3 +4295,224 @@ test('57. W53-02: fresh host with 6 untruncated cycles (5 archived + 1 current) 
   assert.equal(h2.rt.botOf('driver').pastContinuousTruncated, true)
   await h2.ctx.dispose()
 })
+
+// ---- #W83 repair round (CM-9DCF-01..05) -------------------------------------------------
+// A paused run whose draft-phase delivery is held (ambiguous ownership) gives every test
+// below a durable delivery row to replay and withdraw.
+const w83HeldHome = (t, prefix) => {
+  const tDraft = Date.now() - 120_000
+  const tStart = tDraft + 10_000
+  const home = mkdtempSync(join(tmpdir(), prefix))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const seed = seedState()
+  seed.bots.driver.continuous = {
+    id: 'run_w83_held',
+    title: 'Held delivery run',
+    objective: 'Hold ambiguous draft-phase delivery',
+    acceptance: 'Done',
+    status: 'paused',
+    gates: ['merge'],
+    notify: 'milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+    totalTurns: 1,
+    maxTotalTurns: 5,
+    maxReworksPerStage: 3,
+    stallTimeoutMs: 600_000,
+    maxRecoveryAttempts: 3,
+    recoveryAttempts: 0,
+    lastProgressAt: tStart + 65_000,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [],
+    revision: 70,
+    createdAt: tDraft,
+    updatedAt: tStart + 65_000,
+    events: Array.from({ length: 50 }, (_, idx) => ({ at: tStart + 15_000 + idx * 1_000, kind: 'stage_progress', stageId: 'S1' })),
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  return { home, queuedAt: tDraft + 5_000 }
+}
+
+const w83EmittingInbox = (ctx, agentRef) => {
+  const nextStep = []
+  const nextTurn = []
+  return {
+    nextStep,
+    nextTurn,
+    remove(id) {
+      for (const list of [nextStep, nextTurn]) {
+        const at = list.findIndex(message => message.id === id)
+        if (at !== -1) {
+          const [removed] = list.splice(at, 1)
+          for (const fn of ctx.listeners.get('agent/inbox/discarded') ?? []) fn({ agent: agentRef(), message: removed })
+          return true
+        }
+      }
+      return false
+    },
+  }
+}
+
+const w83Delivery = (exchangeId, extra = {}) => ({
+  fromId: 'driver',
+  fromName: 'Driver',
+  toId: 'planner',
+  role: 'request',
+  audience: 'user',
+  category: 'coordination',
+  exchangeId,
+  receiptSessions: ['planner-part-1'],
+  text: `Delivery ${exchangeId}`,
+  ...extra,
+})
+
+const w83Src = (exchangeId, extra = {}) => ({ kind: 'bot', form: 'relay', role: 'request', exchangeId, senderSessionId: 'driver', senderName: 'Driver', audience: 'user', ...extra })
+
+// Two physical parts: `planner` (current) and `planner-part-1`, each holding one copy of the exchange.
+const w83TwoParts = (h, exchangeId) => {
+  const prior = { id: 'planner-part-1', status: 'idle', session: { id: 'planner-part-1' } }
+  prior.inbox = w83EmittingInbox(h.ctx, () => prior)
+  const current = h.agentOf('planner')
+  current.inbox = w83EmittingInbox(h.ctx, () => current)
+  h.ctx.agents = new Map([['planner', current], ['planner-part-1', prior]])
+  current.inbox.nextTurn.push({ id: `cur-${exchangeId}`, source: w83Src(exchangeId) })
+  prior.inbox.nextTurn.push({ id: `old-${exchangeId}`, source: w83Src(exchangeId) })
+  return { current, prior }
+}
+
+test('58. CM-9DCF-01: every receipt part loses its live copy before the first session flush is awaited', async (t) => {
+  const { home, queuedAt } = w83HeldHome(t, 'ds-bot-continuous-cm9dcf01-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-cm01'), queuedAt)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const { current, prior } = w83TwoParts(h2, 'ex-cm01')
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const flushStarted = []
+  h2.ctx.sessions.flush = async (session) => {
+    flushStarted.push(session?.id)
+    await gate
+  }
+  const resuming = h2.resumeFn()
+  await h2.waitUntil(() => flushStarted.length > 0)
+  assert.ok(flushStarted.length > 0, 'a withdrawal flush must have started')
+  assert.equal(current.inbox.nextTurn.length, 0, 'current part copy is gone')
+  assert.equal(prior.inbox.nextTurn.length, 0, 'prior part copy must be removed before the first flush finishes, not after it')
+  release()
+  await resuming
+  await h2.ctx.dispose()
+})
+
+test('59. CM-9DCF-02: a failed withdrawal flush survives a restart and is swept at startup', async (t) => {
+  const { home, queuedAt } = w83HeldHome(t, 'ds-bot-continuous-cm9dcf02-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-cm02'), queuedAt)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  w83TwoParts(h2, 'ex-cm02')
+  let failedFlushes = 0
+  h2.ctx.sessions.flush = async () => { failedFlushes += 1; throw new Error('disk full') }
+  await h2.resumeFn()
+  await h2.waitUntil(() => failedFlushes >= 2)
+  assert.ok(failedFlushes >= 2, 'both parts must have attempted (and failed) their flush')
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-cm02'), 'held')
+  // Crash: the in-memory retry map is gone with the process; the failed flush must not be forgotten.
+  await h2.ctx.dispose()
+
+  const h3 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const flushed = []
+  h3.ctx.sessions.flush = async (session) => { flushed.push(session?.id) }
+  await h3.resumeFn()
+  await h3.waitUntil(() => flushed.length > 0)
+  assert.ok(flushed.includes('planner'), `startup must retry the flush that failed before the crash (flushed: ${flushed})`)
+  await h3.ctx.dispose()
+})
+
+test('60. CM-9DCF-03: a silent or dropped replay withdraws live copies before its durable row is forgotten', async (t) => {
+  const { home, queuedAt } = w83HeldHome(t, 'ds-bot-continuous-cm9dcf03-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-cm03', { role: 'note', wake: false }), queuedAt)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const { current, prior } = w83TwoParts(h2, 'ex-cm03')
+  current.inbox.nextTurn[0].source = w83Src('ex-cm03', { role: 'note' })
+  prior.inbox.nextTurn[0].source = w83Src('ex-cm03', { role: 'note' })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let flushing = false
+  h2.ctx.sessions.flush = async () => { flushing = true; await gate }
+  const resuming = h2.resumeFn()
+  await h2.waitUntil(() => flushing)
+  assert.equal(flushing, true, 'the withdrawal must flush its sessions')
+  assert.notEqual(h2.rt.coordination.deliveryStatus('ex-cm03'), undefined, 'the durable row must outlive the unfinished withdrawal')
+  release()
+  await resuming
+  assert.equal(current.inbox.nextTurn.length, 0, 'current part copy withdrawn')
+  assert.equal(prior.inbox.nextTurn.length, 0, 'prior part copy withdrawn')
+  await h2.ctx.dispose()
+})
+
+test('61. CM-9DCF-04: a receipt recorded while the history is read stops the second enqueue', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-cm9dcf04-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-cm04', { receiptSessions: undefined }), Date.now() - 10_000)
+  await h1.ctx.dispose()
+
+  let h2
+  let consumedDuringRead = false
+  h2 = await startHost(t, {
+    home,
+    captureResume: true,
+    sessionEvents: () => {
+      // The recipient takes the message up while the history is being read.
+      if (!consumedDuringRead && h2 !== undefined) {
+        consumedDuringRead = true
+        h2.emit('planner', 'user/message', { source: w83Src('ex-cm04'), content: [{ type: 'text', text: 'x' }] })
+      }
+      return []
+    },
+  })
+  await h2.resumeFn()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(consumedDuringRead, true, 'the history read must have run')
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-cm04'), 'consumed')
+  assert.equal(h2.agentOf('planner').calls.length, 0, 'a consumed delivery must not be enqueued again')
+  await h2.ctx.dispose()
+})
+
+test('62. CM-9DCF-05: a replayed run-ID-less subagent notice is settled once, by message id', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-cm9dcf05-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const sub = { id: 'sub-cm05', status: 'running', session: { id: 'sub-cm05', header: { origin: 'subagent', parentSession: 'driver' } } }
+  const h = await startHost(t, { home, liveAgents: [sub] })
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Replayed notice',
+    objective: 'A replayed settlement notice counts once',
+    acceptance: 'Done',
+    stall_timeout_ms: 60_000,
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done' }],
+  }, 'driver')
+  for (const fn of h.ctx.listeners.get('subagent/start') ?? []) fn.call({ session: { id: 'driver' } }, { id: 'sub-cm05', runId: 'r-cm05' })
+  let settled = 0
+  const original = h.rt.continuousSettled
+  h.rt.continuousSettled = (...args) => { settled += 1; return original?.(...args) }
+  const notice = {
+    id: 'notice-cm05',
+    source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'sub-cm05', stopReason: 'completed', summary: 'Background subagent sub-cm05 finished.' },
+    content: [{ type: 'text', text: 'Background subagent sub-cm05 finished.' }],
+  }
+  h.emit('driver', 'user/message', notice)
+  h.emit('driver', 'user/message', notice)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(settled, 1, 'the replay of the same notice message must not settle the subagent a second time')
+  await h.ctx.dispose()
+})
