@@ -627,7 +627,7 @@ export function install(rt) {
   // result that came back goes on with. `merged`: a request that takes in an earlier
   // one its recipient had not read, under that one's exchange. `fromPart`: the Session
   // of the sending Bot, which a reply comes back to when that is a background part.
-  async function deliver({ fromId, fromName: senderName, pairFrom, toId, sessionId, address, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), transferId, steer = false, wake = true, afterCancel = false, deferred = false, resumed = false, retried = false, resent = false, merged = false, abandoned = false, abandonedReason, recordExchange = true, askedBy, resultRef, follows, batchKey, resumedUpstream = false, fromRoomId, fromPart, images = [], files = [], length, work, workRef, askWork, taskId, imOrigin, failureRequestId, routing, passive = false, resultFrom, taskContext, category, beforeEnqueue }) {
+  async function deliver({ fromId, fromName: senderName, pairFrom, toId, sessionId, address, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), transferId, steer = false, wake = true, afterCancel = false, deferred = false, resumed = false, retried = false, resent = false, merged = false, abandoned = false, abandonedReason, recordExchange = true, askedBy, resultRef, follows, batchKey, resumedUpstream = false, fromRoomId, fromPart, images = [], files = [], length, work, workRef, askWork, taskId, imOrigin, failureRequestId, routing, passive = false, resultFrom, taskContext, category, continuousRunId, continuousReservationId, beforeEnqueue }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
@@ -705,6 +705,7 @@ export function install(rt) {
           rt.ledger.append(book, { event: 'delivered', id: exchangeId, sessionId: targetSessionId, passive: true, time: Date.now() })
           await rt.ledger.written(book)
         }
+        rt.markDeliveryEnqueued?.(exchangeId, { fromId: bookPeer ?? fromId, runId: continuousRunId, reservationId: continuousReservationId })
         if (work !== undefined && replyTo !== undefined) rt.takenWork?.(work, replyTo)
         return exchangeId
       }
@@ -739,6 +740,7 @@ export function install(rt) {
         const injected = injectSilent(targetSessionId, message, agent, ledgerMeta)
         enqueued = true
         if (injected) {
+          rt.markDeliveryEnqueued?.(exchangeId, { fromId: bookPeer ?? fromId, runId: continuousRunId, reservationId: continuousReservationId })
           await ctx.sessions.flush(agent.session)
         } else {
           // Buffered until idle / next pre-step: pair-ledger 'delivered' is written once flushed.
@@ -758,6 +760,7 @@ export function install(rt) {
           else agent.followup(message)
           woke = true
           enqueued = true
+          rt.markDeliveryEnqueued?.(exchangeId, { fromId: bookPeer ?? fromId, runId: continuousRunId, reservationId: continuousReservationId })
           await ctx.sessions.flush(agent.session)
         } catch (error) {
           // Restore silent notes only if the waking call itself never ran; once steer/followup
@@ -876,19 +879,17 @@ export function install(rt) {
     }
     return (state.exchanges ?? []).find(item => item?.id === id)
   }
-  const hasExchangeRecord = (id, a, b) => {
+  const anyPairRecord = (id, a, b, predicate) => {
     if (typeof id !== 'string' || id === '') return false
     if (typeof a === 'string' && a !== '' && typeof b === 'string' && b !== '') {
       const book = pairBook(a, b)
       if (pairCache.has(book) || typeof rt.ledger.hasBook !== 'function' || rt.ledger.hasBook(book)) {
-        const rec = pairRecords(a, b)
-        if (rec.written.has(id) || rec.shown.has(id)) return true
+        if (predicate(pairRecords(a, b))) return true
       }
     }
     for (const cache of pairCache.values()) {
       if (!Array.isArray(cache.peers) || cache.peers.length < 2) continue
-      const rec = pairRecords(cache.peers[0], cache.peers[1])
-      if (rec.written.has(id) || rec.shown.has(id)) return true
+      if (predicate(pairRecords(cache.peers[0], cache.peers[1]))) return true
     }
     const botIds = Object.keys(state.bots ?? {})
     for (let i = 0; i < botIds.length; i += 1) {
@@ -896,12 +897,19 @@ export function install(rt) {
         const book = pairBook(botIds[i], botIds[j])
         if (pairCache.has(book)) continue
         if (typeof rt.ledger.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
-        const rec = pairRecords(botIds[i], botIds[j])
-        if (rec.written.has(id) || rec.shown.has(id)) return true
+        if (predicate(pairRecords(botIds[i], botIds[j]))) return true
       }
     }
-    return (state.exchanges ?? []).some(item => item?.id === id)
+    return false
   }
+  const hasExchangeRecord = (id, a, b) =>
+    anyPairRecord(id, a, b, rec => rec.written.has(id) || rec.shown.has(id))
+    || (state.exchanges ?? []).some(item => item?.id === id)
+  const hasConfirmedExchangeRecord = (id, a, b) =>
+    anyPairRecord(id, a, b, rec => rec.shown.has(id))
+    || (state.exchanges ?? []).some(item => item?.id === id)
+  const isExchangeCancelled = (id, a, b) =>
+    anyPairRecord(id, a, b, rec => rec.cancelled.has(id) && !rec.shown.has(id))
 
   const flushingUnread = new Set()
   const isExactReplyIdentity = (source, exchangeId) =>
@@ -1029,7 +1037,7 @@ export function install(rt) {
   Object.assign(rt, {
     resolveAgent, authorizeDelivery, deliver, flushSilentNotes, takeSilentNotes, takeSilentEntries, putBackSilentNotes,
     markSilentDelivered, moveSilentNotes, restoreSilentNotes, injectSilent, dropBotLedgers,
-    migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById, hasExchangeRecord,
+    migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById, hasExchangeRecord, hasConfirmedExchangeRecord, isExchangeCancelled,
     deliveredReplyOf, wasReplyDelivered, deliveredFailuresOf, wasFailureRequestDelivered,
     flushContinuousUnread, flushUnreadWork: flushContinuousUnread, findContinuousQueuedReply: findStrictQueuedReply,
   })

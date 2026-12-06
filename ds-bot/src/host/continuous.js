@@ -30,7 +30,7 @@ const REASON_MAX = 500
 const EVENT_TEXT_MAX = 300
 const EVENTS_MAX = 50
 const SETTLEMENTS_MAX = 200
-const REPLAY_DISPATCHES_MAX = 100
+const USER_DISPATCHES_MAX = 100
 const SUBAGENT_OWNERS_MAX = 200
 const PAST_MAX = 5
 
@@ -240,6 +240,14 @@ export function validateContinuousRun(run) {
     for (const [index, entry] of run.reconciledReplayDispatches.entries()) {
       if (!isPlainObject(entry) || typeof entry.reservationId !== 'string' || entry.reservationId === '' || typeof entry.exchangeId !== 'string' || entry.exchangeId === '') {
         return { ok: false, reason: `invalid reconciledReplayDispatch at index ${index}` }
+      }
+    }
+  }
+  if (run.userDispatches !== undefined) {
+    if (!Array.isArray(run.userDispatches)) return { ok: false, reason: 'invalid userDispatches array' }
+    for (const [index, entry] of run.userDispatches.entries()) {
+      if (!isPlainObject(entry) || typeof entry.exchangeId !== 'string' || entry.exchangeId === '' || (entry.reservationId !== undefined && typeof entry.reservationId !== 'string')) {
+        return { ok: false, reason: `invalid userDispatch at index ${index}` }
       }
     }
   }
@@ -484,6 +492,7 @@ export function startContinuousRun(bot, input = {}, now = Date.now()) {
   delete run.reason
   delete run.gateApproval
   delete run.reconciledReplayDispatches
+  delete run.userDispatches
   delete run.appliedSettlements
   touchContinuous(run, { kind: 'start', title: run.title, stages: run.stages.length }, now)
   bot.continuous = run
@@ -996,18 +1005,30 @@ export function install(rt, options = {}) {
     return true
   }
 
-  const hasDurableDelivery = (botId, pending) => {
+  const hasConfirmedWake = (botId, pending) => {
     const exchangeId = pending?.exchangeId
     if (typeof exchangeId !== 'string' || exchangeId === '') return false
-    if (rt.coordination?.hasDelivery?.(exchangeId) === true) return true
-    if (rt.hasExchangeRecord?.(exchangeId, botId, pending.toBotId) === true) return true
+    if (pending.enqueued === true) return true
+    if (rt.coordination?.deliveryStatus?.(exchangeId) === 'enqueued') return true
+    if (rt.hasConfirmedExchangeRecord?.(exchangeId, botId, pending.toBotId) === true) return true
     if (rt.exchangeById?.(exchangeId) !== undefined) return true
-    const targetSid = pending.toBotId !== undefined ? rt.chatOf?.(pending.toBotId) : undefined
-    if (targetSid !== undefined && (rt.unreadOf?.(targetSid) ?? []).some(args => args?.exchangeId === exchangeId)) return true
+    const closedWork = rt.closedWorkOf?.(exchangeId)
+    if (closedWork !== undefined && closedWork.status !== 'cancelled') return true
     const liveWork = rt.state?.works?.[exchangeId]
-    if (liveWork?.toSession !== undefined && (rt.unreadOf?.(liveWork.toSession) ?? []).some(args => args?.exchangeId === exchangeId)) return true
-    if (rt.closedWorkOf?.(exchangeId) !== undefined) return true
+    if (liveWork !== undefined && (liveWork.toTaskId !== undefined || liveWork.child !== undefined)
+      && rt.coordination?.hasDelivery?.(exchangeId) !== true
+      && rt.isExchangeCancelled?.(exchangeId, botId, pending.toBotId) !== true) {
+      return true
+    }
     return false
+  }
+
+  const recordUserDispatch = (run, { reservationId, exchangeId }) => {
+    if (run === undefined || typeof exchangeId !== 'string' || exchangeId === '') return
+    const existing = Array.isArray(run.userDispatches) ? run.userDispatches : []
+    if (existing.some(item => item.exchangeId === exchangeId && (reservationId === undefined || item.reservationId === reservationId))) return
+    const entry = { ...(typeof reservationId === 'string' && reservationId !== '' ? { reservationId } : {}), exchangeId }
+    run.userDispatches = [...existing, entry].slice(-USER_DISPATCHES_MAX)
   }
 
   const reconcileRunPendingDispatches = (bot, run) => {
@@ -1030,35 +1051,37 @@ export function install(rt, options = {}) {
         remaining.push(pending)
         continue
       }
-      changed = true
       const alreadyOpen = run.openWorks.find(item => item.exchangeId === pending.exchangeId)
-      if (alreadyOpen !== undefined) continue
+      if (alreadyOpen !== undefined) {
+        changed = true
+        continue
+      }
       const liveWork = rt.state?.works?.[pending.exchangeId]
       const closedWork = rt.closedWorkOf?.(pending.exchangeId)
       const queuedForReplay = rt.coordination?.hasDelivery?.(pending.exchangeId) === true
-      const hasNonQueueDelivery = rt.hasExchangeRecord?.(pending.exchangeId, bot.id, pending.toBotId) === true
-        || rt.exchangeById?.(pending.exchangeId) !== undefined
-        || closedWork !== undefined
-      const delivered = run.status === 'complete'
-        ? hasNonQueueDelivery
-        : ((!allowsReplay && queuedForReplay) ? false : hasDurableDelivery(bot.id, pending))
-      if (!delivered) {
+      const cancelled = closedWork?.status === 'cancelled'
+        || rt.isExchangeCancelled?.(pending.exchangeId, bot.id, pending.toBotId) === true
+      const confirmedWake = hasConfirmedWake(bot.id, pending)
+      if (!confirmedWake) {
+        if (queuedForReplay && !cancelled) {
+          remaining.push(pending)
+          continue
+        }
+        changed = true
         if (!pending.toUser && liveWork !== undefined && liveWork.from === bot.id && liveWork.toTaskId === undefined && liveWork.child === undefined) {
           rt.dropWork?.(pending.exchangeId)
         }
         continue
       }
-      if (allowsReplay && queuedForReplay && typeof pending.reservationId === 'string' && pending.reservationId !== '') {
-        const existing = Array.isArray(run.reconciledReplayDispatches) ? run.reconciledReplayDispatches : []
-        if (!existing.some(item => item.reservationId === pending.reservationId)) {
-          run.reconciledReplayDispatches = [...existing, { reservationId: pending.reservationId, exchangeId: pending.exchangeId }].slice(-REPLAY_DISPATCHES_MAX)
-        }
-      }
+      changed = true
       if (pending.toUser === true) {
         run.totalTurns = (run.totalTurns ?? 0) + 1
         if (isActiveLike(run.status)) {
           run.lastProgressAt = ts
           run.recoveryAttempts = 0
+        }
+        if (allowsReplay && queuedForReplay) {
+          recordUserDispatch(run, { reservationId: pending.reservationId, exchangeId: pending.exchangeId })
         }
         touchContinuous(run, {
           kind: 'dispatch',
@@ -1204,20 +1227,32 @@ export function install(rt, options = {}) {
     return res
   }
 
-  function removeDispatchReservation(botId, reservationId, runId) {
-    if (typeof botId !== 'string' || typeof reservationId !== 'string') {
+  function removeDispatchReservation(botId, reservationId, runId, exchangeId) {
+    const hasRes = typeof reservationId === 'string' && reservationId !== ''
+    const hasEx = typeof exchangeId === 'string' && exchangeId !== ''
+    if (typeof botId !== 'string' || (!hasRes && !hasEx)) {
       return { removedInFlight: false, removedPersisted: false }
     }
     const botMap = inFlightReservations.get(botId)
-    const inflight = botMap?.get(reservationId)
-    const removedInFlight = inflight !== undefined && (runId === undefined || inflight.runId === runId) && botMap.delete(reservationId)
+    let removedInFlight = false
+    if (hasRes) {
+      const inflight = botMap?.get(reservationId)
+      removedInFlight = inflight !== undefined && (runId === undefined || inflight.runId === runId) && botMap.delete(reservationId)
+    } else if (hasEx && botMap !== undefined) {
+      for (const [resId, info] of botMap.entries()) {
+        if ((runId === undefined || info.runId === runId) && info.exchangeId === exchangeId) {
+          botMap.delete(resId)
+          removedInFlight = true
+        }
+      }
+    }
     if (botMap !== undefined && botMap.size === 0) inFlightReservations.delete(botId)
     const bot = rt.botOf?.(botId)
     let removedPersisted = false
     const runs = [bot?.continuous, ...(bot?.pastContinuous ?? [])]
     for (const run of runs) {
       if (Array.isArray(run?.pendingDispatches) && (runId === undefined || run.id === runId)) {
-        const next = run.pendingDispatches.filter(item => item?.reservationId !== reservationId)
+        const next = run.pendingDispatches.filter(item => !((hasRes && item?.reservationId === reservationId) || (hasEx && item?.exchangeId === exchangeId)))
         if (next.length !== run.pendingDispatches.length) {
           removedPersisted = true
           if (next.length > 0) run.pendingDispatches = next
@@ -1228,33 +1263,88 @@ export function install(rt, options = {}) {
     return { removedInFlight, removedPersisted }
   }
 
-  function removeReconciledReplay(botId, reservationId, runId, exchangeId) {
-    if (typeof botId !== 'string') return false
+  function removeRunReplayList(botId, field, reservationId, runId, exchangeId) {
     const hasRes = typeof reservationId === 'string' && reservationId !== ''
     const hasEx = typeof exchangeId === 'string' && exchangeId !== ''
     if (!hasRes && !hasEx) return false
-    const bot = rt.botOf?.(botId)
+    const bots = typeof botId === 'string' && botId !== ''
+      ? [rt.botOf?.(botId)].filter(Boolean)
+      : Object.values(rt.state?.bots ?? {}).filter(Boolean)
     let removed = false
-    for (const run of [bot?.continuous, ...(bot?.pastContinuous ?? [])]) {
-      if (!Array.isArray(run?.reconciledReplayDispatches)) continue
-      if (runId !== undefined && run.id !== runId) continue
-      const next = run.reconciledReplayDispatches.filter(item =>
-        !((hasRes && item?.reservationId === reservationId) || (hasEx && item?.exchangeId === exchangeId)),
-      )
-      if (next.length !== run.reconciledReplayDispatches.length) {
-        removed = true
-        if (next.length > 0) run.reconciledReplayDispatches = next
-        else delete run.reconciledReplayDispatches
+    for (const bot of bots) {
+      for (const run of [bot?.continuous, ...(bot?.pastContinuous ?? [])]) {
+        if (!Array.isArray(run?.[field])) continue
+        if (runId !== undefined && run.id !== runId) continue
+        const next = run[field].filter(item =>
+          !((hasRes && item?.reservationId === reservationId) || (hasEx && item?.exchangeId === exchangeId)),
+        )
+        if (next.length !== run[field].length) {
+          removed = true
+          if (next.length > 0) run[field] = next
+          else delete run[field]
+        }
       }
     }
     return removed
   }
 
-  async function continuousReleaseDispatch(botId, reservationId, runId, exchangeId) {
-    const { removedInFlight, removedPersisted } = removeDispatchReservation(botId, reservationId, runId)
+  function removeReconciledReplay(botId, reservationId, runId, exchangeId) {
+    return removeRunReplayList(botId, 'reconciledReplayDispatches', reservationId, runId, exchangeId)
+  }
+
+  function removeUserDispatch(botId, reservationId, runId, exchangeId) {
+    return removeRunReplayList(botId, 'userDispatches', reservationId, runId, exchangeId)
+  }
+
+  function continuousMarkDispatchEnqueued(botId, { reservationId, runId, exchangeId } = {}) {
+    const hasRes = typeof reservationId === 'string' && reservationId !== ''
+    const hasEx = typeof exchangeId === 'string' && exchangeId !== ''
+    if (!hasRes && !hasEx) return false
+    const bots = typeof botId === 'string' && botId !== ''
+      ? [rt.botOf?.(botId)].filter(Boolean)
+      : Object.values(rt.state?.bots ?? {}).filter(Boolean)
+    let marked = false
+    for (const bot of bots) {
+      const botMap = inFlightReservations.get(bot.id)
+      if (botMap !== undefined) {
+        for (const [resId, info] of botMap.entries()) {
+          if ((runId === undefined || info.runId === runId)
+            && ((hasRes && resId === reservationId) || (hasEx && info.exchangeId === exchangeId))) {
+            info.enqueued = true
+            marked = true
+          }
+        }
+      }
+      for (const run of [bot?.continuous, ...(bot?.pastContinuous ?? [])]) {
+        if (!Array.isArray(run?.pendingDispatches)) continue
+        if (runId !== undefined && run.id !== runId) continue
+        for (const item of run.pendingDispatches) {
+          if (!isPlainObject(item)) continue
+          if ((hasRes && item.reservationId === reservationId) || (hasEx && item.exchangeId === exchangeId)) {
+            if (item.enqueued !== true) {
+              item.enqueued = true
+              marked = true
+            }
+          }
+        }
+      }
+    }
+    return marked
+  }
+
+  async function continuousRetireReplay(botId, reservationId, runId, exchangeId) {
+    const removedUser = removeUserDispatch(botId, reservationId, runId, exchangeId)
     const removedReplay = removeReconciledReplay(botId, reservationId, runId, exchangeId)
-    if (removedPersisted || removedReplay) await rt.save?.().catch(() => {})
-    return removedInFlight || removedPersisted || removedReplay
+    if (removedUser || removedReplay) await rt.save?.().catch(() => {})
+    return removedUser || removedReplay
+  }
+
+  async function continuousReleaseDispatch(botId, reservationId, runId, exchangeId) {
+    const { removedInFlight, removedPersisted } = removeDispatchReservation(botId, reservationId, runId, exchangeId)
+    const removedUser = removeUserDispatch(botId, reservationId, runId, exchangeId)
+    const removedReplay = removeReconciledReplay(botId, reservationId, runId, exchangeId)
+    if (removedPersisted || removedUser || removedReplay) await rt.save?.().catch(() => {})
+    return removedInFlight || removedPersisted || removedUser || removedReplay
   }
 
   function continuousVerifyDispatch(botId, { reservationId, runId, allowUnreserved = false } = {}) {
@@ -1326,13 +1416,70 @@ export function install(rt, options = {}) {
     return { ok: true, runId: run.id }
   }
 
+  const findMatchedRunForExchange = (bot, exchangeId) => {
+    if (bot === undefined || typeof exchangeId !== 'string' || exchangeId === '') return undefined
+    const allRuns = [bot.continuous, ...(bot.pastContinuous ?? [])].filter(Boolean)
+    for (const candidate of allRuns) {
+      if (!validateContinuousRun(candidate).ok) continue
+      const pendingMatch = Array.isArray(candidate.pendingDispatches)
+        ? candidate.pendingDispatches.find(item => item?.exchangeId === exchangeId)
+        : undefined
+      if (pendingMatch !== undefined) return { run: candidate, kind: 'pending', item: pendingMatch }
+      const openMatch = Array.isArray(candidate.openWorks)
+        ? candidate.openWorks.find(item => item?.exchangeId === exchangeId)
+        : undefined
+      if (openMatch !== undefined) return { run: candidate, kind: 'open', item: openMatch }
+      const replayMatch = Array.isArray(candidate.reconciledReplayDispatches)
+        ? candidate.reconciledReplayDispatches.find(item => item?.exchangeId === exchangeId)
+        : undefined
+      if (replayMatch !== undefined) return { run: candidate, kind: 'replay', item: replayMatch }
+      const userMatch = Array.isArray(candidate.userDispatches)
+        ? candidate.userDispatches.find(item => item?.exchangeId === exchangeId)
+        : undefined
+      if (userMatch !== undefined) return { run: candidate, kind: 'user', item: userMatch }
+    }
+    return undefined
+  }
+
   function continuousVerifyReplay(args) {
     const runId = args?.continuousRunId
     const reservationId = args?.continuousReservationId
-    if (runId === undefined && reservationId === undefined) return { ok: true }
     const botId = args?.fromId
     const bot = typeof botId === 'string' ? rt.botOf?.(botId) : undefined
     const run = bot?.continuous
+    if (runId === undefined && reservationId === undefined) {
+      const matched = findMatchedRunForExchange(bot, args?.exchangeId)
+      if (matched === undefined) return { ok: true }
+      if (!runAllowsReplay(bot, matched.run)) {
+        return {
+          ok: false,
+          reason: 'stale-run-reservation',
+          message: `Not sent: originating continuous run (${matched.run.id}) is no longer active.`,
+        }
+      }
+      if (matched.kind === 'open' && matched.item?.status !== 'working') {
+        return {
+          ok: false,
+          reason: 'stale-run-reservation',
+          message: `Not sent: work (${args.exchangeId}) for continuous run (${matched.run.id}) is no longer active.`,
+        }
+      }
+      const alreadyCharged = matched.kind === 'open' || matched.kind === 'replay' || matched.kind === 'user'
+      if (!alreadyCharged && (matched.run.totalTurns ?? 0) >= (matched.run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
+        return {
+          ok: false,
+          reason: 'continuous-total-turn-limit',
+          message: `Not sent: continuous run "${matched.run.title}" reached maxTotalTurns (${matched.run.maxTotalTurns}).`,
+        }
+      }
+      return {
+        ok: true,
+        runId: matched.run.id,
+        matchedRunId: matched.run.id,
+        ...(matched.item?.reservationId ? { reservationId: matched.item.reservationId } : {}),
+        ...(matched.item?.stageId !== undefined ? { stageId: matched.item.stageId } : {}),
+      }
+    }
     if (!runAllowsReplay(bot, run)) {
       return {
         ok: false,
@@ -1368,21 +1515,25 @@ export function install(rt, options = {}) {
       item?.reservationId === reservationId
       && (args.exchangeId === undefined || item.exchangeId === args.exchangeId),
     )
-    if (!hasInFlight && !hasPending && !hasWorkingOpenWork && !hasPersistedReplay) {
+    const hasRetainedUserDispatch = Array.isArray(run.userDispatches) && run.userDispatches.some(item =>
+      (item?.reservationId !== undefined && item.reservationId === reservationId && (args.exchangeId === undefined || item.exchangeId === args.exchangeId))
+      || (args.exchangeId !== undefined && item?.exchangeId === args.exchangeId),
+    )
+    if (!hasInFlight && !hasPending && !hasWorkingOpenWork && !hasPersistedReplay && !hasRetainedUserDispatch) {
       return {
         ok: false,
         reason: 'stale-run-reservation',
         message: `Not sent: reservation (${reservationId}) for continuous run (${run.id}) is no longer valid.`,
       }
     }
-    if (!hasWorkingOpenWork && !hasPersistedReplay && (run.totalTurns ?? 0) >= (run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
+    if (!hasWorkingOpenWork && !hasPersistedReplay && !hasRetainedUserDispatch && (run.totalTurns ?? 0) >= (run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
       return {
         ok: false,
         reason: 'continuous-total-turn-limit',
         message: `Not sent: continuous run "${run.title}" reached maxTotalTurns (${run.maxTotalTurns}).`,
       }
     }
-    return { ok: true, runId: run.id }
+    return { ok: true, runId: run.id, matchedRunId: run.id }
   }
 
   async function continuousBindDispatch(botId, { reservationId, runId, exchangeId, ref, toBotId, requestId, toUser = false, allowUnreserved = false } = {}) {
@@ -1532,8 +1683,8 @@ export function install(rt, options = {}) {
     const capturedStageId = explicitStageId !== undefined
       ? explicitStageId
       : (inflightEntry?.stageId !== undefined ? inflightEntry.stageId : pendingEntry?.stageId)
-    const { removedInFlight: hadInFlight, removedPersisted: hadPersisted } = typeof reservationId === 'string'
-      ? removeDispatchReservation(botId, reservationId, expectedRunId)
+    const { removedInFlight: hadInFlight, removedPersisted: hadPersisted } = (typeof reservationId === 'string' || (pendingEntry !== undefined && typeof exchangeId === 'string'))
+      ? removeDispatchReservation(botId, reservationId, expectedRunId, exchangeId)
       : { removedInFlight: false, removedPersisted: false }
     const hadReservation = hadInFlight || hadPersisted
     if (Array.isArray(targetRun?.pendingDispatches) && exchangeId !== undefined) {
@@ -1559,6 +1710,12 @@ export function install(rt, options = {}) {
     }
     targetRun.openWorks ??= []
     const workRef = ref ?? exchangeId
+    if (toUser && Array.isArray(targetRun.userDispatches) && targetRun.userDispatches.some(item =>
+      (exchangeId !== undefined && item.exchangeId === exchangeId)
+      || (typeof reservationId === 'string' && reservationId !== '' && item.reservationId === reservationId),
+    )) {
+      return false
+    }
     if (!toUser && ((exchangeId !== undefined && targetRun.openWorks.some(item => item.exchangeId === exchangeId))
       || (workRef !== undefined && targetRun.openWorks.some(item => item.exchangeId === undefined && sameWorkRef(item.ref, workRef))))) {
       return false
@@ -1580,7 +1737,11 @@ export function install(rt, options = {}) {
       ? (capturedStageId === null ? undefined : targetRun.stages.find(item => item.id === capturedStageId))
       : targetRun.stages[targetRun.current]
     const stageId = stage?.id ?? (capturedStageId !== undefined ? capturedStageId : null)
-    if (!toUser) {
+    if (toUser) {
+      if (isActiveLike(targetRun.status) && typeof exchangeId === 'string' && exchangeId !== '') {
+        recordUserDispatch(targetRun, { reservationId, exchangeId })
+      }
+    } else {
       targetRun.openWorks.push({
         ref: workRef,
         ...(exchangeId !== undefined ? { exchangeId } : {}),
@@ -2026,6 +2187,20 @@ export function install(rt, options = {}) {
     return undefined
   }
 
+  function continuousIsSubagentReused(botId, childId) {
+    if (typeof childId !== 'string' || childId === '') return false
+    const bot = rt.botOf?.(botId)
+    const list = Array.isArray(bot?.continuousSubagents) ? bot.continuousSubagents : []
+    let count = 0
+    for (const item of list) {
+      if (isPlainObject(item) && item.childId === childId) {
+        count += 1
+        if (count > 1) return true
+      }
+    }
+    return false
+  }
+
   function continuousRegisterSubagent(botId, { childId, subagentRunId, adopted = false } = {}) {
     const bot = rt.botOf?.(botId)
     if (bot === undefined || typeof childId !== 'string' || childId === '') return undefined
@@ -2033,7 +2208,7 @@ export function install(rt, options = {}) {
     const runKey = typeof subagentRunId === 'string' && subagentRunId !== '' ? subagentRunId : undefined
     if (adopted) {
       const existing = continuousLookupSubagent(botId, { childId, subagentRunId: runKey })
-      if (existing !== undefined) {
+      if (existing !== undefined && (runKey !== undefined || existing.ended !== true)) {
         if (runKey !== undefined && existing.subagentRunId === undefined) {
           existing.subagentRunId = runKey
           void rt.save?.().catch(() => {})
@@ -2047,7 +2222,7 @@ export function install(rt, options = {}) {
         ...(runKey !== undefined ? { subagentRunId: runKey } : {}),
         runId: null,
         stageId: null,
-        settlementId: runKey !== undefined ? `subagent-adopted:${childId}:${runKey}` : `subagent-adopted:${childId}`,
+        settlementId: runKey !== undefined ? `subagent-adopted:${childId}:${runKey}` : `subagent-adopted:${childId}:${randomUUID()}`,
         failed: false,
         at: now(),
       }
@@ -2072,6 +2247,16 @@ export function install(rt, options = {}) {
     bot.continuousSubagents = [...list, record].slice(-SUBAGENT_OWNERS_MAX)
     void rt.save?.().catch(() => {})
     return record
+  }
+
+  function continuousMarkSubagentEnded(botId, { childId, subagentRunId } = {}) {
+    const record = continuousLookupSubagent(botId, { childId, subagentRunId })
+    if (record === undefined) return false
+    if (record.ended !== true) {
+      record.ended = true
+      void rt.save?.().catch(() => {})
+    }
+    return true
   }
 
   function continuousMarkSubagentFailed(botId, { childId, subagentRunId } = {}) {
@@ -2272,6 +2457,8 @@ export function install(rt, options = {}) {
     continuousVerifyDispatch,
     continuousVerifyReplay,
     continuousBindDispatch,
+    continuousMarkDispatchEnqueued,
+    continuousRetireReplay,
     continuousReleaseDispatch,
     continuousNoteDispatch,
     continuousCaptureToolContext,
@@ -2283,8 +2470,10 @@ export function install(rt, options = {}) {
     bindContinuousGateQuestion,
     continuousUserMessage,
     approveContinuousGate: approveContinuousGateByUser,
+    continuousIsSubagentReused,
     continuousRegisterSubagent,
     continuousLookupSubagent,
+    continuousMarkSubagentEnded,
     continuousMarkSubagentFailed,
     continuousSettled,
     continuousReconcileTick: reconcileTick,

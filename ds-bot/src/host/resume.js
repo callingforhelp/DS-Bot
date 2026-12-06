@@ -434,6 +434,23 @@ export function install(rt) {
 
   // What a Session was sent and no turn has read yet.
   rt.unreadOf = sessionId => (queued[sessionId] ?? []).map(item => item.args)
+  rt.markDeliveryEnqueued = (exchangeId, continuousCtx) => {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return
+    if (!stopped && rt.readOnly() === undefined) coord?.markDeliveryEnqueued?.(exchangeId)
+    for (const [sessionId, list] of Object.entries(queued)) {
+      const at = list.findIndex(item => item.args?.exchangeId === exchangeId)
+      if (at === -1) continue
+      if (list[at].status !== 'enqueued') {
+        queued = { ...queued, [sessionId]: list.with(at, { ...list[at], status: 'enqueued' }) }
+      }
+      break
+    }
+    rt.continuousMarkDispatchEnqueued?.(continuousCtx?.fromId, {
+      ...(continuousCtx?.reservationId ? { reservationId: continuousCtx.reservationId } : {}),
+      ...(continuousCtx?.runId ? { runId: continuousCtx.runId } : {}),
+      exchangeId,
+    })
+  }
   rt.forgetDelivery = forgetQueued
   rt.forgetTaskStartDeliveries = forgetTaskStartDeliveries
   rt.restoreDelivery = (sessionId, args) => {
@@ -458,7 +475,10 @@ export function install(rt) {
   ctx.on('agent/inbox/discarded', ({ agent, message } = {}) => {
     if (rt.isMovingInboxMessage?.(message?.id) === true) return
     const source = message?.source
-    if (source?.kind === SOURCE_KIND && source.exchangeId) forgetQueued(source.exchangeId)
+    if (source?.kind === SOURCE_KIND && source.exchangeId) {
+      rt.continuousRetireReplay?.(source.senderSessionId, undefined, undefined, source.exchangeId)
+      forgetQueued(source.exchangeId)
+    }
     if (source?.kind === SOURCE_KIND && (source.role === 'post' || source.role === 'goal') && typeof source.roomId === 'string') {
       rt.roomRelayDiscarded?.(source, agent?.id ?? agent?.session?.id)
     }
@@ -479,6 +499,8 @@ export function install(rt) {
     if (event.type === 'user/message' && event.data?.source?.kind === SOURCE_KIND && event.data.source.exchangeId) {
       rt.workNoteTaken?.(session, event.data.source)
       taken?.add(event.data.source.exchangeId)
+      rt.continuousMarkDispatchEnqueued?.(event.data.source.senderSessionId, { exchangeId: event.data.source.exchangeId })
+      rt.continuousRetireReplay?.(event.data.source.senderSessionId, undefined, undefined, event.data.source.exchangeId)
       forgetQueued(event.data.source.exchangeId)
     }
     if (event.type === 'turn/end') {
@@ -672,6 +694,7 @@ export function install(rt) {
         if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
       }
       if (taken?.has(args.exchangeId) === true) {
+        rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
         forgetQueued(args.exchangeId)
         continue
       }
@@ -692,6 +715,7 @@ export function install(rt) {
       const alreadyConsumed = (destEvidence.status === 'ok' && destEvidence.events.some(ev => eventMatchesReceipt(ev, args)))
         || (origEvidence.status === 'ok' && origEvidence.events.some(ev => eventMatchesReceipt(ev, args)))
       if (alreadyConsumed) {
+        rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
         forgetQueued(args.exchangeId)
         continue
       }
@@ -733,9 +757,7 @@ export function install(rt) {
             if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
           }
           forgetQueued(args.exchangeId, args.routing?.key)
-          if (args.continuousRunId !== undefined || args.continuousReservationId !== undefined) {
-            void rt.continuousReleaseDispatch?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
-          }
+          void rt.continuousReleaseDispatch?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
           if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
         } else {
           rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error)
@@ -752,15 +774,18 @@ export function install(rt) {
         }
         forgetQueued(args.exchangeId, args.routing?.key)
       }
-      if (rt.continuousVerifyReplay?.(args)?.ok === false) {
+      const preDeliverCheck = rt.continuousVerifyReplay?.(args)
+      if (preDeliverCheck?.ok === false) {
         dropStaleContinuous()
         continue
       }
+      let matchedContinuous = preDeliverCheck
       const verifyContinuousReplay = () => {
         const check = rt.continuousVerifyReplay?.(args)
         if (check?.ok === false) {
           throw Object.assign(new Error(check.message ?? 'Stale continuous replay'), { code: check.reason ?? 'stale-run-reservation', delivered: false, continuousRejected: true })
         }
+        if (check?.matchedRunId !== undefined) matchedContinuous = check
       }
       const ok = await deliver({ ...authorizedResend, beforeEnqueue: verifyContinuousReplay })
         .then(() => true, (error) => {
@@ -773,11 +798,14 @@ export function install(rt) {
         })
       if (ok) {
         active.add(dest)
-        if (args.continuousRunId !== undefined || args.continuousReservationId !== undefined) {
+        const noteRunId = args.continuousRunId ?? matchedContinuous?.runId
+        const noteResId = args.continuousReservationId ?? matchedContinuous?.reservationId
+        const noteStageId = args.continuousStageId !== undefined ? args.continuousStageId : matchedContinuous?.stageId
+        if (noteRunId !== undefined || noteResId !== undefined) {
           rt.continuousNoteDispatch?.(args.fromId, {
-            ...(args.continuousReservationId ? { reservationId: args.continuousReservationId } : {}),
-            ...(args.continuousRunId ? { runId: args.continuousRunId } : {}),
-            ...(args.continuousStageId !== undefined ? { stageId: args.continuousStageId } : {}),
+            ...(noteResId ? { reservationId: noteResId } : {}),
+            ...(noteRunId ? { runId: noteRunId } : {}),
+            ...(noteStageId !== undefined ? { stageId: noteStageId } : {}),
             exchangeId: args.exchangeId,
             ...(args.workRef ? { ref: args.workRef } : {}),
             toBotId: args.toId,

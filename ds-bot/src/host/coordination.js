@@ -102,6 +102,7 @@ export function install(rt) {
     clearDeliveries: 'DELETE FROM deliveries',
     listDeliveries: 'SELECT exchange_id, session_id, address_json, role, bot_id, room_id, task_id, work_id, args_json, status, reason, created_at, updated_at FROM deliveries ORDER BY created_at ASC',
     getDelivery: 'SELECT exchange_id, session_id, status, work_id FROM deliveries WHERE exchange_id = ?',
+    markDeliveryEnqueued: "UPDATE deliveries SET status = 'enqueued', updated_at = ? WHERE exchange_id = ? AND status = 'queued'",
 
     upsertTurn: `
       INSERT INTO active_turns (
@@ -672,11 +673,25 @@ export function install(rt) {
       for (const [sid, list] of Object.entries(queuedBySession ?? {})) {
         if (!Array.isArray(list)) continue
         for (const item of list) {
-          if (item?.args?.exchangeId) writeDeliveryRow(s, sid, item.args, item.at)
+          if (item?.args?.exchangeId) writeDeliveryRow(s, sid, item.args, item.at, item.status ?? 'queued')
         }
       }
       return bumpGen(s)
     }) ?? 0
+  }
+
+  function markDeliveryEnqueued(exchangeId) {
+    if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
+    return withTx((s) => {
+      const info = s.markDeliveryEnqueued.run(Date.now(), exchangeId)
+      if ((info?.changes ?? 0) === 0) return 0
+      return bumpGen(s)
+    }) ?? 0
+  }
+
+  function deliveryStatus(exchangeId) {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return undefined
+    return withRead((s) => s.getDelivery.get(exchangeId)?.status, undefined)
   }
 
   function hasDelivery(exchangeId) {
@@ -1028,6 +1043,8 @@ export function install(rt) {
     syncLegacyInflight: () => importLegacyInflightIfNeeded({ allowWrite: true }),
     upsertDelivery,
     replaceAllDeliveries,
+    markDeliveryEnqueued,
+    deliveryStatus,
     hasDelivery,
     removeDelivery,
     removeWorkDeliveries,

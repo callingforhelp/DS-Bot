@@ -418,6 +418,22 @@ export function install(rt) {
   /** @type {Map<string, {runId:string|null, stageId:string|null, settlementId:string, subagentRunId?:string, failed?:boolean}>} */
   const subagentContinuousOwners = new Map()
   const SUBAGENT_OWNERS_MAX = 500
+  const seenSubagentChildren = new Set()
+  const reusedSubagentChildren = new Set()
+  const rememberBoundedSet = (set, value) => {
+    if (typeof value !== 'string' || value === '') return
+    set.delete(value)
+    set.add(value)
+    while (set.size > SUBAGENT_OWNERS_MAX) set.delete(set.values().next().value)
+  }
+  const isSubagentChildReused = (parentId, childId) => {
+    if (typeof childId !== 'string' || childId === '') return false
+    if (reusedSubagentChildren.has(childId)) return true
+    const botId = parentId !== undefined && !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId)
+      ? rt.selfOf(parentId)
+      : undefined
+    return botId !== undefined && rt.continuousIsSubagentReused?.(botId, childId) === true
+  }
   const rememberSubagentOwner = (key, owner) => {
     if (typeof key !== 'string' || key === '' || owner === undefined) return
     subagentContinuousOwners.delete(key)
@@ -486,6 +502,10 @@ export function install(rt) {
     const existing = map.get(childId)
     const runKey = typeof subagentRunId === 'string' && subagentRunId !== '' ? subagentRunId : undefined
     const isNewRun = existing === undefined || (runKey !== undefined && existing.subagentRunId !== undefined && existing.subagentRunId !== runKey)
+    if (isNewRun) {
+      if (!adopted && seenSubagentChildren.has(childId)) rememberBoundedSet(reusedSubagentChildren, childId)
+      rememberBoundedSet(seenSubagentChildren, childId)
+    }
     let continuousOwner = isNewRun ? undefined : existing?.continuousOwner
     const ownBotId = !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId) ? rt.selfOf(parentId) : undefined
     if (isNewRun && ownBotId !== undefined) {
@@ -1264,6 +1284,19 @@ export function install(rt) {
     const parentId = carrierKeyOf(this)?.session?.id
       ?? subagentParent.get(info?.id)
       ?? (childId !== undefined ? ctx.get?.('agents')?.get?.(childId)?.session?.header?.parentSession : undefined)
+    const reused = isSubagentChildReused(parentId, childId)
+    if (reused && subagentRunId === undefined) {
+      if (parentId !== undefined && !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId) && rt.selfOf(parentId) !== undefined) {
+        void rt.continuousSettled?.(rt.selfOf(parentId), {
+          sessionId: parentId,
+          worked: false,
+          subagent: true,
+          runId: null,
+          stageId: null,
+        })?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
+      }
+      return
+    }
     const { activeChild, activeMatchesRun, continuousOwner } = resolveSubagentContinuousOwner(parentId, childId, subagentRunId)
     const helper = (activeMatchesRun ? activeChild?.label : undefined) ?? endedSubagentLabels.get(info?.id)
     if (activeChild === undefined || activeMatchesRun) {
@@ -1274,6 +1307,7 @@ export function install(rt) {
     if (owner === undefined) {
       if (parentId !== undefined && !rt.taskOwners?.has(parentId) && rt.selfOf(parentId) !== undefined) {
         const botId = rt.selfOf(parentId)
+        if (childId !== undefined) rt.continuousMarkSubagentEnded?.(botId, { childId, subagentRunId })
         const subagentWorked = !(typeof info?.stopReason === 'string' && info.stopReason !== 'completed')
           && !stoppedSubagentParents.has(parentId)
           && !stoppedSubagents.has(info?.id)
@@ -1540,29 +1574,43 @@ export function install(rt) {
             const subagentRunId = typeof source.runId === 'string' && source.runId !== ''
               ? source.runId
               : (typeof source.subagentRunId === 'string' && source.subagentRunId !== '' ? source.subagentRunId : undefined)
-            const { activeChild, activeMatchesRun, continuousOwner } = resolveSubagentContinuousOwner(id, childId, subagentRunId)
-            if (activeChild === undefined || activeMatchesRun) {
-              noteSubagentEnd(childId)
-            }
-            if (rt.groupOwners.has(id)) {
-              const roomId = rt.groupOwners.get(id).roomId
-              void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle failed: %s', error))
-              void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
-            } else if (!rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
-              const botId = rt.selfOf(id)
-              const subagentWorked = stopReason === undefined && !suppressed && continuousOwner?.failed !== true
-              if (!subagentWorked) {
-                if (continuousOwner !== undefined) continuousOwner.failed = true
-                rt.continuousMarkSubagentFailed?.(botId, { childId, subagentRunId })
+            const reused = isSubagentChildReused(id, childId)
+            const ambiguousReused = reused && subagentRunId === undefined
+            if (ambiguousReused) {
+              if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
+                void rt.continuousSettled?.(rt.selfOf(id), {
+                  sessionId: id,
+                  worked: false,
+                  subagent: true,
+                  runId: null,
+                  stageId: null,
+                })?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
               }
-              void rt.continuousSettled?.(botId, {
-                sessionId: id,
-                worked: subagentWorked,
-                subagent: true,
-                runId: continuousOwner ? continuousOwner.runId : null,
-                stageId: continuousOwner ? continuousOwner.stageId : null,
-                settlementId: continuousOwner?.settlementId ?? `subagent-untracked:${subagentRunId ?? childId}`,
-              })?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
+            } else {
+              const { activeChild, activeMatchesRun, continuousOwner } = resolveSubagentContinuousOwner(id, childId, subagentRunId)
+              if (activeChild === undefined || activeMatchesRun) {
+                noteSubagentEnd(childId)
+              }
+              if (rt.groupOwners.has(id)) {
+                const roomId = rt.groupOwners.get(id).roomId
+                void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle failed: %s', error))
+                void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
+              } else if (!rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
+                const botId = rt.selfOf(id)
+                const subagentWorked = stopReason === undefined && !suppressed && continuousOwner?.failed !== true
+                if (!subagentWorked) {
+                  if (continuousOwner !== undefined) continuousOwner.failed = true
+                  rt.continuousMarkSubagentFailed?.(botId, { childId, subagentRunId })
+                }
+                void rt.continuousSettled?.(botId, {
+                  sessionId: id,
+                  worked: subagentWorked,
+                  subagent: true,
+                  runId: continuousOwner ? continuousOwner.runId : null,
+                  stageId: continuousOwner ? continuousOwner.stageId : null,
+                  settlementId: continuousOwner?.settlementId ?? `subagent-untracked:${subagentRunId ?? childId}`,
+                })?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
+              }
             }
           }
           if (suppressed) {
@@ -1573,9 +1621,14 @@ export function install(rt) {
           // An ending the lifecycle event never brought here (a reload lost it) still
           // says why the child stopped: the notice names it, so the group's row appears.
           if (source.kind === 'subagent-settled' && childId !== undefined) {
-            const label = endedSubagentLabels.get(childId)
-            endedSubagentLabels.delete(childId)
-            if (stopReason !== undefined && rt.groupOwners.has(id)) noteSubagentFailure(id, childId, { stopReason, helper: label })
+            const subagentRunId = typeof source.runId === 'string' && source.runId !== ''
+              ? source.runId
+              : (typeof source.subagentRunId === 'string' && source.subagentRunId !== '' ? source.subagentRunId : undefined)
+            if (!(isSubagentChildReused(id, childId) && subagentRunId === undefined)) {
+              const label = endedSubagentLabels.get(childId)
+              endedSubagentLabels.delete(childId)
+              if (stopReason !== undefined && rt.groupOwners.has(id)) noteSubagentFailure(id, childId, { stopReason, helper: label })
+            }
           }
         } else if (source?.kind === 'user' || source?.kind === SOURCE_KIND) {
           stoppedSubagentParents.delete(id)
