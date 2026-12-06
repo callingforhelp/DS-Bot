@@ -24,6 +24,8 @@ Restart DS Bot with that variable. The worker never pulls images at runtime. To 
 
 Results are untrusted attachment evidence, not instructions or manufacturing approval. Digital text is reported as written; it is not certified against a drawing. Previews and extraction cover at most the first three pages of a PDF; scanned pages or fine details may be unreadable. Extraction and STEP fallback accept up to 20 MiB per input. Each message gets at most eight evidence records, two worker jobs and two STEP fallbacks. The host runs at most two worker jobs concurrently. Each job has a deadline, CPU/memory/process limits, a read-only root filesystem, no network and transient scratch space. Unavailable, oversized or invalid inputs do not stop the turn or discard the original attachments.
 
+Drawing labels and their values must appear in the same text cell. When a pipe separates a label from a possible value, the worker leaves the field missing rather than using another cell's contents.
+
 ## Verify the worker locally
 
 ```sh

@@ -208,6 +208,23 @@ class Extraction(unittest.TestCase):
         self.assertEqual(fields["material"]["status"], "uncertain")
         self.assertEqual(fields["revision"]["status"], "not_found")
 
+    def test_unsupported_heading_does_not_hide_later_columns(self):
+        fields = drawing_fields([(1, "pdf_text", "DRAWN BY: Wu    MATERIAL: SUS304    REV: B")])
+        self.assertEqual(fields["material"]["evidence"][0]["text"], "SUS304")
+        self.assertEqual(fields["material"]["status"], "uncertain")
+        self.assertEqual(fields["revision"]["evidence"][0]["text"], "B")
+
+    def test_semicolon_delimits_explicit_labels(self):
+        fields = drawing_fields([(1, "pdf_text", "MATERIAL: SUS304; REVISION: B")])
+        self.assertEqual(fields["material"]["evidence"][0]["text"], "SUS304")
+        self.assertEqual(fields["revision"]["evidence"][0]["text"], "B")
+
+    def test_qualified_attached_label_ends_value_without_adding_a_field(self):
+        fields = drawing_fields([(1, "pdf_text", "材料：SUS304最小数量：100件")])
+        self.assertEqual(fields["material"]["evidence"][0]["text"], "SUS304")
+        self.assertEqual(fields["material"]["status"], "uncertain")
+        self.assertEqual(fields["quantity"]["status"], "not_found")
+
 
 if __name__ == "__main__":
     unittest.main()

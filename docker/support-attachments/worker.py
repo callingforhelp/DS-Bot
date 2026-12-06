@@ -22,8 +22,15 @@ FIELDS = {
     "drawing_number": r"drawing\s+(?:no\.?|number)|[图圖][号號]",
     "title": r"drawing\s+title|title|[图圖]名|零件名[称稱]",
 }
+QUALIFIED_LABEL = (
+    r"(?:minimum|maximum|min\.?|max\.?)[ \t]+(?:quantity|qty\.?)"
+    r"|(?:alternate|alternative|substitute)[ \t]+material"
+    r"|(?:最[小大低高])\s*(?:数[量目]|數量)"
+    r"|(?:替[代换換]|代用|备选|備選)\s*(?:材料|材[质質])"
+)
 LABEL = re.compile(
     r"(?:"
+    + f"(?P<qualified>{QUALIFIED_LABEL})|"
     + "|".join(f"(?P<{key}>{pattern})" for key, pattern in FIELDS.items())
     + r")(?![A-Za-z])(?=[ \t]*[:=]| {2,}|\t|[ \t]*$)", re.IGNORECASE
 )
@@ -34,32 +41,34 @@ NOTE_PREFIX = re.compile(r"^(?:[0-9]{1,3}[.)、]|\([0-9]{1,3}\))[ \t]+")
 
 def cell_fields(cell):
     cell = NOTE_PREFIX.sub("", cell.strip())
-    first = LABEL.match(cell)
-    if first is None:
-        return
-    matches = [(first, DELIMITER.match(cell, first.end()), False)]
-    for match in LABEL.finditer(cell, first.end()):
-        previous, separator, _ = matches[-1]
+    matches = []
+    for match in LABEL.finditer(cell):
+        previous, separator, _ = matches[-1] if matches else (None, None, False)
         start = match.start()
-        value_start = separator.end() if separator else previous.end()
+        previous_end = previous.end() if previous else 0
+        value_start = separator.end() if separator else previous_end
         if start < value_start:
             continue
-        between = cell[value_start:start]
+        prefix = cell[previous_end:start]
+        trimmed = prefix.rstrip(" \t")
+        column_gap = LAYOUT_GAP.search(prefix[len(trimmed):])
         explicit = DELIMITER.match(cell, match.end())
         chinese_label = "\u3400" <= cell[start] <= "\u9fff"
-        prefix = cell[previous.end():start]
-        if prefix.endswith((" ", "\t")):
-            column_gap = LAYOUT_GAP.search(prefix[len(prefix.rstrip(" \t")):])
-            if (explicit and (column_gap or chinese_label)) or (
-                    column_gap and previous.lastgroup != "title"):
-                matches.append((match, explicit, explicit is None))
-        elif between and separator and explicit and chinese_label:
+        if start == 0 or (explicit and trimmed.endswith((";", "；"))):
+            matches.append((match, explicit, False))
+        elif column_gap and (explicit or previous is None or previous.lastgroup != "title"):
+            matches.append((match, explicit, previous is None or explicit is None))
+        elif previous and explicit and chinese_label and trimmed != prefix:
+            matches.append((match, explicit, False))
+        elif separator and explicit and chinese_label and start > value_start:
             matches.append((match, explicit, True))
     for i, (match, separator, inferred) in enumerate(matches):
+        if match.lastgroup == "qualified":
+            continue
         next_label = matches[i + 1] if i + 1 < len(matches) else None
         end = next_label[0].start() if next_label else len(cell)
         start = separator.end() if separator else match.end()
-        value = cell[start:end].strip(" \t;")
+        value = cell[start:end].strip(" \t;；")
         if value and len(value) <= 120 and any(ch.isalnum() for ch in value):
             direct = (separator is not None and not inferred and not (next_label and next_label[2])
                       and not LAYOUT_GAP.search(separator[1]) and not LAYOUT_GAP.search(value)
