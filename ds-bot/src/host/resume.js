@@ -687,6 +687,23 @@ export function install(rt) {
     void rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
   }
 
+  // A held or dropped replay must also leave every live inbox copy, or the Session
+  // would still run the request the durable row says was never delivered.
+  async function withdrawLiveDeliveryCopies(args, sessionId, dest, resolvedAgent) {
+    const registry = ctx.get?.('agents') ?? ctx.agents
+    for (const sid of receiptParts(args, sessionId, dest)) {
+      const live = (sid === dest ? resolvedAgent : undefined) ?? registry?.get?.(sid)
+      let changed = false
+      for (const message of [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])]) {
+        const source = message?.source
+        if (source?.exchangeId !== args.exchangeId) continue
+        if (source.role !== undefined && receiptKeyOf(source) !== receiptKeyOf(args)) continue
+        if (live.inbox?.remove?.(message.id)) changed = true
+      }
+      if (changed && live?.session !== undefined) await ctx.sessions?.flush?.(live.session)
+    }
+  }
+
   // A hard stop keeps the inbox, which the Session runs once it wakes; only what DSH
   // cancelled is sent again. Before replaying any queued delivery, verify both the live
   // inbox and durable DSH session history so already-consumed messages are never sent twice,
@@ -771,7 +788,8 @@ export function install(rt) {
           break
         }
       }
-      const holdUnverifiedContinuous = (check) => {
+      const holdUnverifiedContinuous = async (check) => {
+        await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)
         if (!stopped && rt.readOnly() === undefined) {
           coord?.markDeliveryHeld?.(args.exchangeId, check?.reason ?? 'legacy-ownership-unverified')
         }
@@ -785,20 +803,18 @@ export function install(rt) {
           sessionId: dest,
         })
       }
-      const dropStaleContinuous = (check) => {
+      const dropStaleContinuous = async (check) => {
         if (check?.hold === true) {
-          holdUnverifiedContinuous(check)
+          await holdUnverifiedContinuous(check)
           return
         }
-        for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
-          if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
-        }
+        await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)
         forgetQueued(args.exchangeId, args.routing?.key)
         void rt.continuousReleaseDispatch?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
         if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
       }
       if (coord?.deliveryStatus?.(args.exchangeId) === 'held') {
-        holdUnverifiedContinuous({ reason: 'legacy-ownership-unverified' })
+        await holdUnverifiedContinuous({ reason: 'legacy-ownership-unverified' })
         continue
       }
       if (taken?.has(args.exchangeId) === true) {
@@ -811,15 +827,22 @@ export function install(rt) {
         await withdrawClosedRequest(args, sessionId, dest, agent)
         continue
       }
-      const inInbox = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].some(m =>
-        m?.source?.exchangeId === args.exchangeId
-        && (m.source.role === undefined || receiptKeyOf(m.source) === receiptKeyOf(args)),
-      )
+      // A previous physical part may still own the unread message. Inspect only
+      // loaded agents at known receipt locations; do not reopen an old Session.
+      const receiptSessions = receiptParts(args, sessionId, dest)
+      const registry = ctx.get?.('agents') ?? ctx.agents
+      const inInbox = receiptSessions.some(sid => {
+        const live = sid === dest ? agent : registry?.get?.(sid)
+        return [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])].some(m =>
+          m?.source?.exchangeId === args.exchangeId
+          && (m.source.role === undefined || receiptKeyOf(m.source) === receiptKeyOf(args)),
+        )
+      })
       if (inInbox) {
         const inboxCheck = rt.continuousVerifyReplay?.(replayArgs)
         if (inboxCheck?.ok === false) {
-          if (inboxCheck.hold === true) active.add(dest)
-          else dropStaleContinuous(inboxCheck)
+          if (inboxCheck.hold === true) await holdUnverifiedContinuous(inboxCheck)
+          else await dropStaleContinuous(inboxCheck)
         } else {
           active.add(dest)
         }
@@ -827,7 +850,6 @@ export function install(rt) {
       }
       // Keep every physical receipt location across reindexing and later restarts.
       // A positive receipt in any of them settles the row; a failed read is not a miss.
-      const receiptSessions = receiptParts(args, sessionId, dest)
       const evidence = await Promise.all(receiptSessions.map(readEvidence))
       const alreadyConsumed = evidence.some(history => history.status === 'ok' && history.events.some(ev => eventMatchesReceipt(ev, args)))
       if (alreadyConsumed) {
@@ -838,7 +860,7 @@ export function install(rt) {
       }
       const replayCheck = rt.continuousVerifyReplay?.(replayArgs)
       if (replayCheck?.ok === false) {
-        dropStaleContinuous(replayCheck)
+        await dropStaleContinuous(replayCheck)
         continue
       }
       // A known group delivery keeps its established recovery policy (some group
@@ -875,7 +897,7 @@ export function install(rt) {
       } catch (error) {
         if (error instanceof BotResponseRefusal) {
           if (error.continuousCheck?.hold === true) {
-            holdUnverifiedContinuous(error.continuousCheck)
+            await holdUnverifiedContinuous(error.continuousCheck)
             continue
           }
           for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
@@ -890,7 +912,7 @@ export function install(rt) {
         continue
       }
       if (authorizedResend === undefined) {
-        dropStaleContinuous()
+        await dropStaleContinuous()
         continue
       }
       if (authorizedResend.passive === true) {
@@ -901,7 +923,7 @@ export function install(rt) {
       }
       const preDeliverCheck = rt.continuousVerifyReplay?.(replayArgs)
       if (preDeliverCheck?.ok === false) {
-        dropStaleContinuous(preDeliverCheck)
+        await dropStaleContinuous(preDeliverCheck)
         continue
       }
       let matchedContinuous = preDeliverCheck
@@ -914,13 +936,13 @@ export function install(rt) {
         if (check?.matchedRunId !== undefined) matchedContinuous = check
       }
       const ok = await deliver({ ...authorizedResend, beforeEnqueue: verifyReplay })
-        .then(() => true, (error) => {
+        .then(() => true, async (error) => {
           if (error?.closedRequest === true) {
             // Reuse the same withdrawal path and retain any already-consumed marker.
             return withdrawClosedRequest(args, sessionId, dest, agent).then(() => false)
           }
           if (error?.continuousRejected === true) {
-            dropStaleContinuous(error.continuousCheck)
+            await dropStaleContinuous(error.continuousCheck)
             return false
           }
           rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error)
@@ -1114,7 +1136,16 @@ export function install(rt) {
       const origEvidence = payload.sessionId && payload.sessionId !== dest
         ? await rt.readSessionEvidence(payload.sessionId, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
         : { status: 'not_found', events: [] }
-      if (evidence.status === 'error' || origEvidence.status === 'error') {
+      // A positive receipt in either part settles the obligation even if the
+      // other history cannot be read. Absence of a history reader is not proof
+      // of non-consumption for a peer result.
+      const histories = [evidence, origEvidence]
+      if (histories.some(history => history.status === 'ok' && history.events.some(ev => eventMatchesReceipt(ev, deliverArgs)))) {
+        coord.markObligation(obl.id, 'settled')
+        continue
+      }
+      if (histories.some(history => history.status === 'error'
+        || (obl.kind === 'peer_result' && history.status !== 'ok' && history.status !== 'not_found'))) {
         keepTaskSessions.add(dest)
         rt.noteFailure?.({
           level: 'warn',
@@ -1123,11 +1154,6 @@ export function install(rt) {
           text: 'Could not verify whether a pending report was already read. It is held, not repeated.',
           sessionId: dest,
         })
-        continue
-      }
-      if ((evidence.status === 'ok' && evidence.events.some(ev => eventMatchesReceipt(ev, deliverArgs)))
-        || (origEvidence.status === 'ok' && origEvidence.events.some(ev => eventMatchesReceipt(ev, deliverArgs)))) {
-        coord.markObligation(obl.id, 'settled')
         continue
       }
       const ok = await rt.deliver(deliverArgs).then(() => true, (error) => {
@@ -2122,6 +2148,17 @@ export function install(rt) {
         cut.push([sessionId, record, inspectedEvents, inspectedTurn])
       }
       firstTurn = undefined
+      // A delivery marked held before this replay (earlier restart, pre-resume
+      // migration) still has live inbox copies that must not stay executable.
+      for (const held of coord?.listHeldDeliveries?.() ?? []) {
+        if (stopped || rt.readOnly?.() !== undefined) return
+        const heldArgs = held?.args
+        if (heldArgs?.exchangeId === undefined) continue
+        const heldTarget = resolveReplayTarget(held.sessionId, heldArgs)
+        const heldDest = heldTarget?.sessionId
+        const heldAgent = heldDest !== undefined ? await rt.resolveAgent(heldDest).catch(() => undefined) : undefined
+        await withdrawLiveDeliveryCopies(heldArgs, held.sessionId, heldDest, heldAgent)
+      }
       for (const [sessionId, list] of Object.entries(dropped)) {
         if (!Array.isArray(list)) continue
         const active = await resendQueued(sessionId, list).catch((error) => {

@@ -263,3 +263,93 @@ for (const alreadyConsumed of [false, true]) test(`pending peer result: hold thr
   console.log('OBLIGATION', JSON.stringify({ oldReceipt: alreadyConsumed, firstBootWakes: 0, originalPartRechecked: true, secondBootWakes: valid.length, thirdBootWakes: 0, pendingAfterRecovery: 0 }))
   await final.ctx.dispose()
 })
+
+for (const location of ['driver-old', 'driver']) test(`W76-01: queued update already in live ${location} inbox is not replayed`, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'w76-inbox-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const state = seedState()
+  state.bots.driver.segments = [{ sessionId: 'driver-old' }]
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+  const seed = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const id = 'w76-update'
+  seed.rt.restoreDelivery('driver-old', { toId: 'driver', fromId: 'planner', role: 'update', text: 'Ordinary update', exchangeId: id, address: { foreground: true }, sessionId: 'driver-old' })
+  await seed.rt.flushInflight()
+  await seed.rt.save({ required: true })
+  await seed.ctx.dispose()
+  const source = { kind: 'bot', role: 'update', exchangeId: id }
+  const h = await boot(t, home, () => [], host => {
+    const a = host.agentOf(location)
+    host.ctx.agents = new Map([[location, a]])
+    a.inbox.nextTurn.push({ id: 'existing-update', source })
+  })
+  assert.equal(byExchange(h, 'driver', id).length, 0, 'do not enqueue a second copy in the current part')
+  assert.equal(byExchange(h, 'driver-old', id).length, 0)
+  assert.deepEqual(h.agentOf(location).inbox.nextTurn.map(m => m.id), ['existing-update'])
+  assert.ok(h.rt.unreadOf('driver').some(m => m.exchangeId === id), 'unconsumed update remains recoverable')
+  await h.ctx.dispose()
+  const again = await boot(t, home, sid => sid === location ? [receipt(source)] : [])
+  assert.equal(byExchange(again, 'driver', id).length, 0)
+  assert.equal(again.rt.unreadOf('driver').some(m => m.exchangeId === id), false)
+  await again.ctx.dispose()
+})
+
+async function seedW76Obligation(t) {
+  const home = mkdtempSync(join(tmpdir(), 'w76-peer-result-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const state = seedState()
+  state.bots.driver.segments = [{ sessionId: 'driver-old' }]
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+  const seed = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const x = 'w76-result-work', reply = 'w76-peer-result', id = 'peer-result:w76-result-work'
+  const work = seed.rt.openWork(x, { from: 'driver', to: 'planner', goal: 'Ordinary review' })
+  seed.rt.closeWork(x, 'Planner', 'Ordinary result')
+  assert.ok(seed.rt.coordination.commitObligation({ id, kind: 'peer_result', ownerId: x, botId: 'driver', address: { foreground: true }, deliveryId: reply, payload: { toId: 'driver', fromId: 'planner', sessionId: 'driver-old', address: { foreground: true }, role: 'reply', exchangeId: reply, replyTo: x, workRef: work.ref, text: 'Ordinary result' } }))
+  await seed.rt.save({ required: true })
+  await seed.rt.flushInflight()
+  await seed.ctx.dispose()
+  return { home, x, reply, id }
+}
+
+const pendingPeer = (h, id) => h.rt.coordination.listPendingObligations().find(o => o.id === id)
+
+test('W76-04: unavailable history holds a pending peer result until consumption can be checked', async t => {
+  const { home, x, reply, id } = await seedW76Obligation(t)
+  const h = await boot(t, home, () => [], host => { delete host.ctx.sessionController.inspect })
+  assert.equal((await h.rt.readSessionEvidence('driver')).status, 'unavailable')
+  assert.equal((await h.rt.readSessionEvidence('driver-old')).status, 'unavailable')
+  assert.equal(byExchange(h, 'driver', reply).length, 0)
+  assert.equal(byExchange(h, 'driver-old', reply).length, 0)
+  assert.equal(pendingPeer(h, id)?.payload.sessionId, 'driver-old')
+  await h.ctx.dispose()
+  const again = await boot(t, home, () => [])
+  const messages = byExchange(again, 'driver', reply)
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].source.replyTo, x)
+  assert.equal(pendingPeer(again, id), undefined)
+  again.emit('driver', 'user/message', { source: messages[0].source, content: messages[0].content })
+  await again.rt.save({ required: true })
+  await again.rt.flushInflight()
+  await again.ctx.dispose()
+  const final = await boot(t, home, sid => sid === 'driver' ? [receipt(messages[0].source)] : [])
+  assert.equal(byExchange(final, 'driver', reply).length, 0)
+  assert.equal(pendingPeer(final, id), undefined)
+  await final.ctx.dispose()
+})
+
+for (const receivedIn of ['driver', 'driver-old']) test(`W76-05: positive peer-result receipt in ${receivedIn} settles despite other history read error`, async t => {
+  const { home, x, reply, id } = await seedW76Obligation(t)
+  const source = { kind: 'bot', role: 'reply', exchangeId: reply, replyTo: x }
+  const h = await boot(t, home, sid => {
+    if (sid === receivedIn) return [receipt(source)]
+    if (sid === 'driver' || sid === 'driver-old') throw Error('fixture: other part unreadable')
+    return []
+  })
+  assert.equal(byExchange(h, 'driver', reply).length, 0)
+  assert.equal(byExchange(h, 'driver-old', reply).length, 0)
+  assert.equal(pendingPeer(h, id), undefined, 'a matching receipt positively establishes consumption')
+  await h.ctx.dispose()
+  const again = await boot(t, home, sid => sid === receivedIn ? [receipt(source)] : [])
+  assert.equal(byExchange(again, 'driver', reply).length, 0)
+  assert.equal(pendingPeer(again, id), undefined)
+  await again.ctx.dispose()
+})

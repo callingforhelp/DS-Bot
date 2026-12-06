@@ -467,19 +467,23 @@ export function install(rt) {
   const findSubagentInvocationForEnd = (parentId, childId, subagentRunId) => {
     const list = subagentHistoryOf(parentId, childId)
     if (!list || list.length === 0) return undefined
+    const reused = isSubagentChildReused(parentId, childId)
     if (subagentRunId !== undefined) {
       return list.findLast(item => item.subagentRunId === subagentRunId)
-        ?? list.findLast(item => item.subagentRunId === undefined)
+        ?? (reused ? undefined : list.findLast(item => item.subagentRunId === undefined))
     }
+    if (reused) return undefined
     return list.findLast(item => item.active) ?? list.at(-1)
   }
   const findSubagentInvocationForNotice = (parentId, childId, subagentRunId) => {
     const list = subagentHistoryOf(parentId, childId)
     if (!list || list.length === 0) return undefined
+    const reused = isSubagentChildReused(parentId, childId)
     if (subagentRunId !== undefined) {
       return list.findLast(item => item.subagentRunId === subagentRunId)
-        ?? list.find(item => !item.noticeSettled && item.subagentRunId === undefined)
+        ?? (reused ? undefined : list.find(item => !item.noticeSettled && item.subagentRunId === undefined))
     }
+    if (reused) return undefined
     return list.find(item => !item.noticeSettled)
   }
   const isSubagentChildReused = (parentId, childId) => {
@@ -1406,7 +1410,8 @@ export function install(rt) {
       return
     }
     if (typeof info?.stopReason === 'string' && info.stopReason !== 'completed'
-      && !stoppedSubagentParents.has(parentId) && !stoppedSubagents.has(info.id)) {
+      && !stoppedSubagentParents.has(parentId) && !stoppedSubagents.has(info.id)
+      && !(reused && inv === undefined)) {
       noteSubagentFailure(parentId, info.id, { stopReason: info.stopReason, helper, closing: textOf(info?.lastAssistantMessage), invocation: inv })
     }
     void rt.goalSettled?.(rt.roomOf(owner.roomId)).catch(error => rt.warn('ds-bot: goal settle failed: %s', error))
@@ -1644,6 +1649,7 @@ export function install(rt) {
           let settledInvocation
           let settledReused = false
           let settledSubagentRunId
+          let unmatchedSettledRun = false
           if (source.kind === 'subagent-settled' && childId !== undefined) {
             stopReason = (typeof source.stopReason === 'string' && source.stopReason !== '' && source.stopReason !== 'completed')
               ? source.stopReason
@@ -1654,7 +1660,8 @@ export function install(rt) {
             settledReused = isSubagentChildReused(id, childId)
             settledInvocation = findSubagentInvocationForNotice(id, childId, settledSubagentRunId)
             const ambiguousReused = settledReused && settledSubagentRunId === undefined
-            if (ambiguousReused && !rt.groupOwners.has(id)) {
+            unmatchedSettledRun = settledReused && settledSubagentRunId !== undefined && settledInvocation === undefined
+            if (ambiguousReused) {
               if (!rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
                 void rt.continuousSettled?.(rt.selfOf(id), {
                   sessionId: id,
@@ -1667,9 +1674,9 @@ export function install(rt) {
             } else {
               const { activeChild, activeMatchesRun, continuousOwner } = resolveSubagentContinuousOwner(id, childId, settledSubagentRunId)
               const history = subagentHistoryOf(id, childId)
-              const matchesActive = settledInvocation !== undefined
+              const matchesActive = unmatchedSettledRun ? false : (settledInvocation !== undefined
                 ? (activeChild === undefined || settledInvocation === history?.at(-1) || (settledInvocation.subagentRunId !== undefined && settledInvocation.subagentRunId === activeChild.subagentRunId))
-                : (!ambiguousReused && (activeChild === undefined || activeMatchesRun))
+                : (!ambiguousReused && (activeChild === undefined || activeMatchesRun)))
               if (settledInvocation !== undefined) {
                 settledInvocation.noticeSettled = true
                 if (matchesActive) settledInvocation.active = false
@@ -1714,7 +1721,7 @@ export function install(rt) {
               if (stopReason !== undefined && rt.groupOwners.has(id)) {
                 noteSubagentFailure(id, childId, { stopReason, helper: label, invocation: settledInvocation })
               }
-            } else if (!(history !== undefined && history.length > 0 && settledSubagentRunId === undefined) && !(settledReused && settledSubagentRunId === undefined)) {
+            } else if (!unmatchedSettledRun && !(history !== undefined && history.length > 0 && settledSubagentRunId === undefined) && !(settledReused && settledSubagentRunId === undefined)) {
               const label = subagentsByParent.get(id)?.get(childId)?.label ?? endedSubagentLabels.get(childId)
               endedSubagentLabels.delete(childId)
               if (stopReason !== undefined && rt.groupOwners.has(id)) noteSubagentFailure(id, childId, { stopReason, helper: label })

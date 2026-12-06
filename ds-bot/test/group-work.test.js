@@ -2128,7 +2128,7 @@ test('a child that runs again after settling gets its own failure row, and read-
   assert.equal(rows()[0].stopReason, 'error')
   // The same child takes a new run; the earlier row must not hide this ending.
   host.emitScoped('gb', 'subagent/start', { runId: 'run-2', provider: 'spawn', id: 'sub-1', local: true })
-  host.emit('gb', 'user/message', failure)
+  host.emit('gb', 'user/message', { ...failure, source: { ...failure.source, runId: 'run-2' } })
   await until(() => rows().length === 2)
   // A read-only window must never append to the ledger.
   const prevReadOnly = rt.readOnly
@@ -5972,5 +5972,92 @@ test('W74 / W60-01 & W72-02: reused group child keeps replacement active on runI
   await until(() => rows().length === 2)
   assert.equal(rows()[1].helper, 'New helper')
   assert.equal(rows()[1].stopReason, 'max-tokens')
+  assert.equal(rt.hasSubagents('gb'), false)
+})
+
+test('W60-01 & W72-02: a repeated runId-less failure notice on a reused child stays harmless until the new runId ends', async (t) => {
+  const host = await start(t)
+  const first = host.round('c1', host.say('@Writer 先跑旧助手'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.emitScoped('gb', 'subagent/start', { id: 'sub-reused', runId: 'old', provider: 'spawn', local: true })
+  host.emit('gb', 'subagent/catalog', { childId: 'sub-reused', label: 'Old helper' })
+  host.finish('gb', '旧助手已启动。')
+  await first.wait()
+
+  const rows = () => rt.groupRows('r1', 0, rt.roomOf('r1').seq).filter(row => row.kind === 'helper-failed')
+  host.emitScoped('gb', 'subagent/end', { id: 'sub-reused', runId: 'old', stopReason: 'error', provider: 'spawn', local: true })
+  await until(() => rows().length === 1)
+  assert.equal(rows()[0].helper, 'Old helper')
+  assert.equal(rows()[0].stopReason, 'error')
+
+  // The same child ID takes a new run.
+  host.emitScoped('gb', 'subagent/start', { id: 'sub-reused', runId: 'new', provider: 'spawn', local: true })
+  host.emit('gb', 'subagent/catalog', { childId: 'sub-reused', label: 'New helper' })
+  assert.equal(rt.hasSubagents('gb'), true)
+
+  const lateError = {
+    content: [
+      { type: 'text', text: 'Background subagent sub-reused failed before it finished.' },
+      { type: 'text', text: 'It left no closing message.' },
+    ],
+    source: { kind: 'subagent-settled', form: 'notice', summary: 'Background subagent sub-reused failed before it finished.', senderSessionId: 'sub-reused' },
+  }
+  // The same runId-less notice arriving twice must stay harmless and idempotent.
+  host.emit('gb', 'user/message', lateError)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  host.emit('gb', 'user/message', lateError)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(rt.hasSubagents('gb'), true, 'repeated runId-less error notice must not clear New helper')
+  assert.equal(rows().length, 1, 'repeated runId-less error notice must not record another failure row')
+
+  // Only the explicit runId:'new' ending clears New helper and records its own failure.
+  host.emitScoped('gb', 'subagent/end', { id: 'sub-reused', runId: 'new', stopReason: 'max-tokens', provider: 'spawn', local: true })
+  await until(() => rows().length === 2)
+  assert.equal(rows()[1].helper, 'New helper')
+  assert.equal(rows()[1].stopReason, 'max-tokens')
+  assert.equal(rt.hasSubagents('gb'), false)
+})
+
+test('W60-01 & W72-02: out-of-order runId-less notices on a reused child never reach the old invocation or clear the new one', async (t) => {
+  const host = await start(t)
+  const first = host.round('c1', host.say('@Writer 先跑旧助手'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.emitScoped('gb', 'subagent/start', { id: 'sub-clean', runId: 'old', provider: 'spawn', local: true })
+  host.emit('gb', 'subagent/catalog', { childId: 'sub-clean', label: 'Old helper' })
+  host.finish('gb', '旧助手已启动。')
+  await first.wait()
+
+  const rows = () => rt.groupRows('r1', 0, rt.roomOf('r1').seq).filter(row => row.kind === 'helper-failed')
+  // The old invocation ended cleanly: no failure row exists for it.
+  host.emitScoped('gb', 'subagent/end', { id: 'sub-clean', runId: 'old', stopReason: 'completed', provider: 'spawn', local: true })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(rows().length, 0)
+
+  host.emitScoped('gb', 'subagent/start', { id: 'sub-clean', runId: 'new', provider: 'spawn', local: true })
+  host.emit('gb', 'subagent/catalog', { childId: 'sub-clean', label: 'New helper' })
+  assert.equal(rt.hasSubagents('gb'), true)
+
+  const notice = (summary) => ({
+    content: [
+      { type: 'text', text: summary },
+      { type: 'text', text: 'It left no closing message.' },
+    ],
+    source: { kind: 'subagent-settled', form: 'notice', summary, senderSessionId: 'sub-clean' },
+  })
+  // Out-of-order runId-less notices: the failure-looking one arrives before the clean one.
+  host.emit('gb', 'user/message', notice('Background subagent sub-clean ran out of room before it finished.'))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  host.emit('gb', 'user/message', notice('Background subagent sub-clean finished.'))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(rows().length, 0, 'runId-less notices must not attribute max-tokens to the cleanly-ended old invocation')
+  assert.equal(rt.hasSubagents('gb'), true, 'runId-less notices must not clear New helper')
+
+  // Only the explicit runId:'new' ending clears New helper and records its failure.
+  host.emitScoped('gb', 'subagent/end', { id: 'sub-clean', runId: 'new', stopReason: 'max-tokens', provider: 'spawn', local: true })
+  await until(() => rows().length === 1)
+  assert.equal(rows()[0].helper, 'New helper')
+  assert.equal(rows()[0].stopReason, 'max-tokens')
   assert.equal(rt.hasSubagents('gb'), false)
 })

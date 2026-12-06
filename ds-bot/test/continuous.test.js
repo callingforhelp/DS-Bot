@@ -3661,3 +3661,348 @@ test('50. W74 / W72-01: upgrading non-empty 100-item userDispatches preserves ev
   assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 101)
   await h2.ctx.dispose()
 })
+
+test('51. W74-01: interrupted migration keeps totalTurns=1 for untagged and tagged legacy charges, then admits the 2nd delegation', async (t) => {
+  const legacyRun = (id, t0) => ({
+    id,
+    title: 'Interrupted migration run',
+    objective: 'Charge once across crash',
+    acceptance: 'Done',
+    status: 'active',
+    gates: ['merge'],
+    notify: 'milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+    totalTurns: 1,
+    maxTotalTurns: 2,
+    maxReworksPerStage: 3,
+    stallTimeoutMs: 600_000,
+    maxRecoveryAttempts: 3,
+    recoveryAttempts: 0,
+    lastProgressAt: t0 + 1_000,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [],
+    revision: 2,
+    createdAt: t0,
+    updatedAt: t0 + 1_000,
+    events: [
+      { at: t0, kind: 'start', text: 'Started' },
+      { at: t0 + 1_000, kind: 'dispatch', stageId: 'S1', toBotId: 'planner', toUser: true, totalTurns: 1 },
+    ],
+  })
+  // Both interrupted-migration row shapes must restore identity without re-charging:
+  // the old-version shape (state_saved=1, no legacy_included) and the new shape
+  // (state_saved=0, legacy_included=1), for untagged 30489bf and tagged ce56a09.
+  for (const tagged of [false, true]) {
+    for (const shape of ['saved', 'legacy']) {
+      const label = `${tagged ? 'ce56a09-tagged' : '30489bf-untagged'}/${shape}`
+      const home = mkdtempSync(join(tmpdir(), `ds-bot-continuous-w7401-${tagged ? 'tagged' : 'untagged'}-${shape}-`))
+      t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+      const t0 = Date.now() - 10_000
+      const runId = `run_w7401_${tagged ? 'ce56a09' : '30489bf'}_${shape}`
+      const exchangeId = `ex-w7401-${tagged ? 'tagged' : 'untagged'}-${shape}`
+      const seed = seedState()
+      seed.bots.driver.continuous = legacyRun(runId, t0)
+      writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+
+      const h1 = await startHost(t, { home })
+      h1.rt.coordination.upsertDelivery('planner', {
+        fromId: 'driver',
+        fromName: 'Driver',
+        toId: 'planner',
+        role: 'request',
+        audience: 'user',
+        category: 'coordination',
+        exchangeId,
+        ...(tagged ? { continuousRunId: runId, continuousReservationId: `res-${exchangeId}` } : {}),
+        text: 'Interrupted migration request',
+      }, t0 + 1_000)
+      // SQLite recorded the charge, but state.json still has totalTurns=1 and no
+      // chargedExchanges — the crash landed between the two writes.
+      h1.rt.coordination.upsertContinuousExchange({
+        exchangeId,
+        botId: 'driver',
+        runId,
+        toBotId: 'planner',
+        toUser: true,
+        state: 'consumed',
+        charged: true,
+        stateSaved: shape === 'saved',
+        legacyIncluded: shape === 'legacy',
+      })
+      h1.rt.coordination.markDeliveryConsumed(exchangeId)
+      await h1.ctx.dispose()
+
+      const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+      const run = h2.rt.botOf('driver').continuous
+      assert.equal(run.totalTurns, 1, `${label}: interrupted charge must not double-count totalTurns`)
+      assert.equal(run.chargedExchanges?.includes(exchangeId), true, `${label}: charge identity must be restored`)
+      await h2.resumeFn()
+      await new Promise(resolve => setTimeout(resolve, 40))
+      assert.equal(h2.agentOf('planner').calls.length, 0, `${label}: consumed request must not replay`)
+      await h2.tool('delegate_work', {
+        to: 'Planner',
+        goal: 'Second legitimate delegation',
+        deliver_to: 'user',
+        task_category: 'coordination',
+      }, 'driver')
+      assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 2, `${label}: second delegation must be admitted`)
+      await h2.ctx.dispose()
+    }
+  }
+
+  // The migration itself must write legacy_included for both delivery shapes.
+  for (const tagged of [false, true]) {
+    const label = tagged ? 'ce56a09-tagged' : '30489bf-untagged'
+    const home = mkdtempSync(join(tmpdir(), `ds-bot-continuous-w7401-mig-${tagged ? 'tagged' : 'untagged'}-`))
+    t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+    const t0 = Date.now() - 10_000
+    const runId = `run_w7401_mig_${tagged ? 'ce56a09' : '30489bf'}`
+    const exchangeId = `ex-w7401-mig-${tagged ? 'tagged' : 'untagged'}`
+    const seed = seedState()
+    seed.bots.driver.continuous = legacyRun(runId, t0)
+    writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+
+    const h1 = await startHost(t, { home })
+    h1.rt.coordination.upsertDelivery('planner', {
+      fromId: 'driver',
+      fromName: 'Driver',
+      toId: 'planner',
+      role: 'request',
+      audience: 'user',
+      category: 'coordination',
+      exchangeId,
+      ...(tagged ? { continuousRunId: runId, continuousReservationId: `res-${exchangeId}` } : {}),
+      text: 'Migration write check',
+    }, t0 + 1_000)
+    await h1.ctx.dispose()
+
+    const h2 = await startHost(t, { home })
+    await h2.rt.continuousReconcileTick('driver')
+    const row = h2.rt.coordination.getContinuousExchange(exchangeId)
+    assert.equal(row?.charged, true, `${label}: migration must record the charge`)
+    assert.equal(row?.legacyIncluded, true, `${label}: migration must mark the exchange legacy-included`)
+    await h2.ctx.dispose()
+  }
+})
+
+test('52. W76-02: consumed deliver_to:user request frees its reservation slot for the next delegation during a held sender flush', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w7602-flush-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: 'Flush-held budget',
+    objective: 'Second delegation admitted while first flush is held',
+    acceptance: 'Done',
+    max_total_turns: 2,
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done' }],
+  }, 'driver')
+
+  let enteredFlush
+  const flushEntered = new Promise(resolve => { enteredFlush = resolve })
+  let releaseFlush
+  const flushGate = new Promise(resolve => { releaseFlush = resolve })
+  const origFlush = h1.ctx.sessions.flush
+  let holdOnce = true
+  h1.ctx.sessions.flush = async (...args) => {
+    if (holdOnce) {
+      holdOnce = false
+      enteredFlush()
+      await flushGate
+    }
+    return await origFlush(...args)
+  }
+
+  const firstDeleg = h1.tool('delegate_work', {
+    to: 'Planner',
+    goal: 'First request',
+    deliver_to: 'user',
+    task_category: 'coordination',
+  }, 'driver')
+  await flushEntered
+  const sentCall = h1.agentOf('planner').calls[0]
+  assert.ok(sentCall)
+
+  // Planner consumes the first request while the sender flush is still held.
+  h1.emit('planner', 'user/message', { source: sentCall.source, content: sentCall.content })
+
+  // The second delegation must still be admitted: the consumed exchange no longer
+  // occupies a reservation slot.
+  await h1.tool('delegate_work', {
+    to: 'Reviewer',
+    goal: 'Second request',
+    deliver_to: 'user',
+    task_category: 'review',
+  }, 'driver')
+  assert.equal(h1.rt.botOf('driver').continuous.totalTurns, 2)
+  assert.equal(h1.agentOf('reviewer').calls.length, 1)
+
+  releaseFlush()
+  await firstDeleg
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h1.rt.botOf('driver').continuous.totalTurns, 2, 'releasing the held flush must not double-charge')
+  assert.equal(h1.agentOf('planner').calls.length, 1)
+  await h1.ctx.dispose()
+})
+
+test('53. W53-02: legacy request older than retained pastContinuous history is held, not replayed; later normal chat replays', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w5302-truncated-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  const startRun = () => h1.tool('continuous_run', {
+    action: 'start',
+    title: 'Cycle run',
+    objective: 'Cycle run',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done' }],
+  }, 'driver')
+  const stopRun = () => h1.tool('continuous_run', { action: 'stop', reason: 'cycle' }, 'driver')
+  await startRun()
+  // An unread legacy deliver_to:user request from the first run's era.
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-expired-run-request',
+    text: 'Request from the expired run',
+  }, Date.now() - 120_000)
+  await stopRun()
+  // Six more runs push the first run outside the five retained pastContinuous entries.
+  for (let i = 0; i < 6; i += 1) {
+    await startRun()
+    await stopRun()
+  }
+  const bot = h1.rt.botOf('driver')
+  assert.equal((bot.pastContinuous?.length ?? 0) >= 5, true, 'pastContinuous must be at retention cap')
+  assert.equal(bot.pastContinuousTruncated === true || (bot.pastContinuous?.length ?? 0) >= 5, true)
+  // Positive control: a normal-chat request created after the sixth run.
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    category: 'coordination',
+    exchangeId: 'ex-post-truncation-chat',
+    text: 'Normal chat after truncation',
+  }, Date.now())
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.agentOf('planner').calls.length >= 1)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  const calls = h2.agentOf('planner').calls
+  assert.equal(calls.some(c => c.source?.exchangeId === 'ex-expired-run-request'), false, 'expired-run request must not wake Planner')
+  assert.equal(calls.some(c => c.source?.exchangeId === 'ex-post-truncation-chat'), true, 'post-truncation normal chat must replay')
+  assert.equal(h2.rt.coordination.listHeldDeliveries().some(d => d.exchangeId === 'ex-expired-run-request'), true, 'ambiguous expired-run request must be visibly held')
+  await h2.ctx.dispose()
+})
+
+test('54. W76-03: held ambiguous request withdraws live inbox copies and stays held against later receipts', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w7603-withdraw-'))
+  const tDraft = Date.now() - 120_000
+  const tDraftNormal = tDraft + 1_000
+  const tStart = tDraft + 5_000
+  const tPausedCont = tStart + 50_000
+  const rotatedEvents = Array.from({ length: 50 }, (_, idx) => ({
+    at: tStart + 15_000 + idx * 1_000,
+    kind: 'work_progress',
+    stageId: 'S1',
+    tool: 'bash',
+  }))
+  const seed = seedState()
+  seed.bots.driver.continuous = {
+    id: 'run_legacy_paused_65',
+    title: 'Paused 30489bf run with >50 events',
+    objective: 'Never wake paused continuous request or drop ambiguous draft request',
+    acceptance: 'Done',
+    status: 'paused',
+    gates: ['merge'],
+    notify: 'milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 65, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+    totalTurns: 1,
+    maxTotalTurns: 5,
+    maxReworksPerStage: 3,
+    stallTimeoutMs: 600_000,
+    maxRecoveryAttempts: 3,
+    recoveryAttempts: 0,
+    lastProgressAt: tPausedCont,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [],
+    revision: 70,
+    createdAt: tDraft,
+    updatedAt: tStart + 65_000,
+    events: rotatedEvents,
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const priorPart = {
+    id: 'planner-part-1',
+    status: 'idle',
+    session: { id: 'planner-part-1' },
+    inbox: {
+      nextStep: [],
+      nextTurn: [],
+      remove(id) {
+        for (const list of [this.nextStep, this.nextTurn]) {
+          const at = list.findIndex(message => message.id === id)
+          if (at !== -1) { list.splice(at, 1); return true }
+        }
+        return false
+      },
+    },
+  }
+
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-ambiguous-draft-normal',
+    receiptSessions: ['planner-part-1'],
+    text: 'Draft-phase normal chat request',
+  }, tDraftNormal)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [], liveAgents: [priorPart] })
+  // Live copies of the ambiguous request sit in Planner's current inbox and a prior part.
+  const liveSource = { kind: 'bot', form: 'relay', role: 'request', exchangeId: 'ex-ambiguous-draft-normal', senderSessionId: 'driver', senderName: 'Driver', audience: 'user' }
+  h2.agentOf('planner').inbox.nextTurn.push({ id: 'live-held-1', source: liveSource })
+  priorPart.inbox.nextTurn.push({ id: 'live-held-2', source: { ...liveSource } })
+  let flushes = 0
+  const origFlush = h2.ctx.sessions.flush
+  h2.ctx.sessions.flush = async (...args) => { flushes += 1; return origFlush(...args) }
+
+  await h2.resumeFn()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-ambiguous-draft-normal'), 'held')
+  assert.equal(h2.rt.coordination.listHeldDeliveries().some(d => d.exchangeId === 'ex-ambiguous-draft-normal'), true)
+  assert.equal(h2.agentOf('planner').inbox.nextTurn.length + h2.agentOf('planner').inbox.nextStep.length, 0, 'live inbox copies must be withdrawn')
+  assert.equal(priorPart.inbox.nextTurn.length + priorPart.inbox.nextStep.length, 0, 'prior part copies must be withdrawn')
+  assert.equal(flushes > 0, true, 'withdrawal must flush the Session')
+  assert.equal(h2.agentOf('planner').calls.length, 0)
+
+  // A later ordinary user/message receipt must not flip the held row to consumed.
+  h2.emit('planner', 'user/message', {
+    source: { kind: 'bot', role: 'request', exchangeId: 'ex-ambiguous-draft-normal', senderSessionId: 'driver' },
+    content: [{ type: 'text', text: '[Driver]\nlate receipt' }],
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-ambiguous-draft-normal'), 'held', 'held delivery must never become consumed')
+  await h2.ctx.dispose()
+})

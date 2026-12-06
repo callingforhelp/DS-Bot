@@ -297,8 +297,21 @@ export function touchContinuous(run, event, now = Date.now()) {
 export function archiveContinuousRun(bot) {
   const run = bot?.continuous
   if (run === undefined) return
+  if ((bot.pastContinuous?.length ?? 0) >= PAST_MAX) bot.pastContinuousTruncated = true
   bot.pastContinuous = [...(bot.pastContinuous ?? []), run].slice(-PAST_MAX)
   delete bot.continuous
+}
+
+// Once pastContinuous has overflowed, a queued legacy request older than every
+// retained run can no longer be proven to belong to an expired run — hold it.
+function isOutsideProvableRunHistory(bot, queuedAt) {
+  if (bot === undefined) return false
+  const truncated = bot.pastContinuousTruncated === true || (bot.pastContinuous?.length ?? 0) >= PAST_MAX
+  if (!truncated) return false
+  const allRuns = [bot.continuous, ...(bot.pastContinuous ?? [])].filter(r => r && validateContinuousRun(r).ok)
+  const createdTimes = allRuns.map(r => r.createdAt).filter(t => typeof t === 'number')
+  if (createdTimes.length === 0 || typeof queuedAt !== 'number') return true
+  return queuedAt < Math.min(...createdTimes)
 }
 
 function cleanGates(gates, action) {
@@ -1060,6 +1073,7 @@ export function install(rt, options = {}) {
       state: meta.state ?? 'enqueued',
       charged: meta.charged === true,
       stateSaved: meta.stateSaved === true,
+      legacyIncluded: meta.legacyIncluded === true,
     })
   }
 
@@ -1170,7 +1184,9 @@ export function install(rt, options = {}) {
       for (const r of unmigrated) {
         for (const w of r.openWorks ?? []) {
           if (typeof w?.exchangeId !== 'string' || w.exchangeId === '') continue
-          addChargedExchangeId(r, w.exchangeId)
+          if (addChargedExchangeId(r, w.exchangeId)) {
+            chargedAtRevision.set(`${r.id}\0${w.exchangeId}`, rt.state?.revision ?? 0)
+          }
           if (rt.coordination?.getContinuousExchange?.(w.exchangeId) === undefined) {
             persistExchangeRow(bot.id, r.id, w.exchangeId, {
               stageId: w.stageId ?? null,
@@ -1181,33 +1197,40 @@ export function install(rt, options = {}) {
               requestId: w.requestId,
               state: w.status === 'delivered' ? 'consumed' : 'enqueued',
               charged: true,
-              stateSaved: true,
+              stateSaved: false,
+              legacyIncluded: true,
             })
           }
         }
         for (const u of r.userDispatches ?? []) {
           if (typeof u?.exchangeId !== 'string' || u.exchangeId === '') continue
-          addChargedExchangeId(r, u.exchangeId)
+          if (addChargedExchangeId(r, u.exchangeId)) {
+            chargedAtRevision.set(`${r.id}\0${u.exchangeId}`, rt.state?.revision ?? 0)
+          }
           if (rt.coordination?.getContinuousExchange?.(u.exchangeId) === undefined) {
             persistExchangeRow(bot.id, r.id, u.exchangeId, {
               reservationId: u.reservationId,
               toUser: true,
               state: 'enqueued',
               charged: true,
-              stateSaved: true,
+              stateSaved: false,
+              legacyIncluded: true,
             })
           }
         }
         for (const item of r.reconciledReplayDispatches ?? []) {
           if (typeof item?.exchangeId !== 'string' || item.exchangeId === '') continue
-          addChargedExchangeId(r, item.exchangeId)
+          if (addChargedExchangeId(r, item.exchangeId)) {
+            chargedAtRevision.set(`${r.id}\0${item.exchangeId}`, rt.state?.revision ?? 0)
+          }
           if (rt.coordination?.getContinuousExchange?.(item.exchangeId) === undefined) {
             persistExchangeRow(bot.id, r.id, item.exchangeId, {
               reservationId: item.reservationId,
               toUser: false,
               state: 'enqueued',
               charged: true,
-              stateSaved: true,
+              stateSaved: false,
+              legacyIncluded: true,
             })
           }
         }
@@ -1247,13 +1270,16 @@ export function install(rt, options = {}) {
             state: d.status === 'consumed' ? 'consumed' : 'enqueued',
             charged: true,
             stateSaved: true,
+            legacyIncluded: true,
           })
           continue
         }
         const inPending = Array.isArray(targetRun.pendingDispatches) && targetRun.pendingDispatches.some(p => p?.exchangeId === d.exchangeId)
         const alreadyAccounted = isExchangeCharged(targetRun, d.exchangeId) || (!inPending && (targetRun.totalTurns ?? 0) > 0)
         if (alreadyAccounted) {
-          addChargedExchangeId(targetRun, d.exchangeId)
+          if (addChargedExchangeId(targetRun, d.exchangeId)) {
+            chargedAtRevision.set(`${targetRun.id}\0${d.exchangeId}`, rt.state?.revision ?? 0)
+          }
           if (args.audience === 'user' && d.status !== 'consumed' && runAllowsReplay(bot, targetRun)) {
             recordUserDispatch(targetRun, { reservationId: args.continuousReservationId, exchangeId: d.exchangeId })
           }
@@ -1264,7 +1290,8 @@ export function install(rt, options = {}) {
             workRef: args.workRef,
             state: d.status === 'consumed' ? 'consumed' : 'enqueued',
             charged: true,
-            stateSaved: true,
+            stateSaved: false,
+            legacyIncluded: true,
           })
           changed = true
         } else {
@@ -1281,41 +1308,55 @@ export function install(rt, options = {}) {
         }
         continue
       }
+      const queuedAt = d.createdAt ?? args.queuedAt
+      let matchedRun
+      let ambiguousRun
       if (args.audience === 'user' && unmigrated.length > 0) {
-        const queuedAt = d.createdAt ?? args.queuedAt
-        let matchedRun
-        let ambiguousRun
         for (const r of unmigrated) {
           const res = classifyLegacyUserDelivery(r, d, queuedAt)
           if (res.match) { matchedRun = r; break }
           if (res.ambiguous && ambiguousRun === undefined) ambiguousRun = r
         }
-        if (matchedRun !== undefined) {
-          addChargedExchangeId(matchedRun, d.exchangeId)
-          if (d.status !== 'consumed' && runAllowsReplay(bot, matchedRun)) {
-            recordUserDispatch(matchedRun, { exchangeId: d.exchangeId })
-          }
-          persistExchangeRow(bot.id, matchedRun.id, d.exchangeId, {
-            toBotId: args.toId,
-            toUser: true,
-            state: d.status === 'consumed' ? 'consumed' : 'enqueued',
-            charged: true,
-            stateSaved: true,
-          })
-          changed = true
-        } else if (ambiguousRun !== undefined && d.status !== 'consumed') {
-          rt.coordination?.markDeliveryHeld?.(d.exchangeId, 'legacy-ownership-unverified')
-          if (recordHeldLegacyDispatch(ambiguousRun, { exchangeId: d.exchangeId, toBotId: args.toId, at: queuedAt, reason: 'legacy-ownership-unverified' })) {
-            changed = true
-          }
-          rt.noteFailure?.({
-            level: 'warn',
-            source: 'delivery',
-            code: 'LEGACY_OWNERSHIP_UNVERIFIED',
-            text: 'Could not prove whether a legacy queued request predates or belongs to a continuous run. The delivery is held, not repeated.',
-            sessionId: rt.chatOf?.(args.toId),
-          })
+      }
+      if (matchedRun !== undefined) {
+        if (addChargedExchangeId(matchedRun, d.exchangeId)) {
+          chargedAtRevision.set(`${matchedRun.id}\0${d.exchangeId}`, rt.state?.revision ?? 0)
         }
+        if (d.status !== 'consumed' && runAllowsReplay(bot, matchedRun)) {
+          recordUserDispatch(matchedRun, { exchangeId: d.exchangeId })
+        }
+        persistExchangeRow(bot.id, matchedRun.id, d.exchangeId, {
+          toBotId: args.toId,
+          toUser: true,
+          state: d.status === 'consumed' ? 'consumed' : 'enqueued',
+          charged: true,
+          stateSaved: false,
+          legacyIncluded: true,
+        })
+        changed = true
+      } else if (ambiguousRun !== undefined && d.status !== 'consumed') {
+        rt.coordination?.markDeliveryHeld?.(d.exchangeId, 'legacy-ownership-unverified')
+        if (recordHeldLegacyDispatch(ambiguousRun, { exchangeId: d.exchangeId, toBotId: args.toId, at: queuedAt, reason: 'legacy-ownership-unverified' })) {
+          changed = true
+        }
+        rt.noteFailure?.({
+          level: 'warn',
+          source: 'delivery',
+          code: 'LEGACY_OWNERSHIP_UNVERIFIED',
+          text: 'Could not prove whether a legacy queued request predates or belongs to a continuous run. The delivery is held, not repeated.',
+          sessionId: rt.chatOf?.(args.toId),
+        })
+      } else if (d.status !== 'consumed' && rt.coordination?.deliveryStatus?.(d.exchangeId) !== 'held'
+        && isOutsideProvableRunHistory(bot, queuedAt)) {
+        rt.coordination?.markDeliveryHeld?.(d.exchangeId, 'legacy-ownership-unverified')
+        rt.noteFailure?.({
+          level: 'warn',
+          source: 'delivery',
+          code: 'LEGACY_OWNERSHIP_UNVERIFIED',
+          text: 'Could not verify whether this untagged legacy request belongs to an expired continuous run. The delivery is held, not repeated.',
+          sessionId: rt.chatOf?.(args.toId),
+        })
+        changed = true
       }
     }
     if (markDone || changed) {
@@ -1352,7 +1393,10 @@ export function install(rt, options = {}) {
       const dStatus = rt.coordination?.deliveryStatus?.(row.exchangeId)
       const isConsumed = row.state === 'consumed' || dStatus === 'consumed'
       if (!isExchangeCharged(run, row.exchangeId)) {
-        run.totalTurns = (run.totalTurns ?? 0) + 1
+        const alreadyCountedInTotal = row.legacyIncluded === true || row.stateSaved === true
+        if (!alreadyCountedInTotal) {
+          run.totalTurns = (run.totalTurns ?? 0) + 1
+        }
         recordChargedExchange(bot, run, row.exchangeId, { ...row, state: isConsumed ? 'consumed' : 'enqueued', stateSaved: false })
         if (isActiveLike(run.status)) {
           run.lastProgressAt = ts
@@ -1393,13 +1437,15 @@ export function install(rt, options = {}) {
             if (!stage.workRefs.includes(workRef)) stage.workRefs.push(workRef)
           }
         }
-        touchContinuous(run, {
-          kind: 'dispatch',
-          stageId: row.stageId ?? null,
-          toBotId: row.toBotId,
-          ...(row.toUser ? { toUser: true } : { ref: row.workRef ?? row.exchangeId }),
-          totalTurns: run.totalTurns,
-        }, ts)
+        if (!alreadyCountedInTotal) {
+          touchContinuous(run, {
+            kind: 'dispatch',
+            stageId: row.stageId ?? null,
+            toBotId: row.toBotId,
+            ...(row.toUser ? { toUser: true } : { ref: row.workRef ?? row.exchangeId }),
+            totalTurns: run.totalTurns,
+          }, ts)
+        }
         changed = true
       } else {
         if (isConsumed && Array.isArray(run.userDispatches)) {
@@ -1831,10 +1877,12 @@ export function install(rt, options = {}) {
     const otherReserved = new Set()
     for (const [resId, info] of botMap?.entries() ?? []) {
       if (resId === reservationId || info.runId !== run.id) continue
+      if (info.exchangeId !== undefined && isExchangeCharged(run, info.exchangeId)) continue
       otherReserved.add(info.exchangeId ?? resId)
     }
     for (const item of pending) {
       if (item.reservationId === reservationId) continue
+      if (item.exchangeId !== undefined && isExchangeCharged(run, item.exchangeId)) continue
       if ((item.runId === undefined || item.runId === run.id) && !open.some(w => w.exchangeId === item.exchangeId)) {
         otherReserved.add(item.exchangeId ?? item.reservationId)
       }
@@ -1917,7 +1965,19 @@ export function install(rt, options = {}) {
     const run = bot?.continuous
     if (runId === undefined && reservationId === undefined) {
       const matched = findMatchedRunForExchange(bot, args)
-      if (matched === undefined) return { ok: true }
+      if (matched === undefined) {
+        const queuedAt = typeof args?.queuedAt === 'number' ? args.queuedAt
+          : rt.coordination?.deliveryCreatedAt?.(exchangeId)
+        if ((args?.audience === 'user' || args?.role === 'request') && isOutsideProvableRunHistory(bot, queuedAt)) {
+          return {
+            ok: false,
+            hold: true,
+            reason: 'legacy-ownership-unverified',
+            message: 'Could not verify whether this untagged legacy request belongs to an expired continuous run. The delivery is held, not repeated.',
+          }
+        }
+        return { ok: true }
+      }
       if (!runAllowsReplay(bot, matched.run)) {
         return {
           ok: false,
@@ -2122,9 +2182,11 @@ export function install(rt, options = {}) {
     const alreadyReserved = (botMap?.get(token)?.runId === run.id) || pending.some(item => item.reservationId === token && (item.runId === undefined || item.runId === run.id))
     const reservedKeys = new Set()
     for (const [resId, info] of activeInflight) {
+      if (info.exchangeId !== undefined && isExchangeCharged(run, info.exchangeId)) continue
       reservedKeys.add(info.exchangeId ?? resId)
     }
     for (const item of pending) {
+      if (item.exchangeId !== undefined && isExchangeCharged(run, item.exchangeId)) continue
       if ((item.runId === undefined || item.runId === run.id) && !open.some(w => w.exchangeId === item.exchangeId)) reservedKeys.add(item.exchangeId)
     }
     if (!alreadyReserved && (run.totalTurns ?? 0) + reservedKeys.size >= (run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
