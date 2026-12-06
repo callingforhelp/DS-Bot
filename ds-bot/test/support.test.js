@@ -219,6 +219,22 @@ test('review cards refresh the draft and advance after rejection while retaining
   assert.equal((await s.support.admin('escalations', {}, actor)).items[0].support.status, 'rejected')
 })
 
+test('holding a customer question after buffered prose keeps the choices on finish', async t => {
+  const s = runtime(t)
+  const sent = []
+  s.rt.sendSupportReply = async (entry, text, question) => { sent.push({ text, question }) }
+  await s.begin('customer-A', 'unsafe')
+  s.support.capture('customer-A', 'Let me check that for you.')
+  assert.equal(await s.support.holdCard('customer-A', 'q:q-1', 'Pick one:\n1. Option A\n2. Option B'), true)
+  await s.support.finish('customer-A')
+  const card = s.rt.state.questions['staff-main']
+  assert.ok(card.detail.includes('1. Option A'))
+  await s.support.admin('decide', { id: card.supportDraft.id, action: 'approve', body: { expected_version: card.supportDraft.expected_version } }, { staff: true, actor: 'staff' })
+  assert.equal(sent.length, 1)
+  assert.ok(sent[0].text.includes('1. Option A'))
+  assert.deepEqual(sent[0].question, { sessionId: 'customer-A', id: 'q-1' })
+})
+
 test('routing-only triage cases do not break escalation list, cards or recovery', async t => {
   const s = runtime(t)
   await s.bank({ action: 'log', summary: 'plain routing case', routed_to: 'quote', reason: 'matched' }, { botId: 'main' })

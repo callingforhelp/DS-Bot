@@ -184,9 +184,19 @@ export function createSupport(rt, bank, options = {}) {
   const finish = sessionId => locked(sessionId, async () => {
     const state = stateOf(sessionId)
     if (!state || (!state.bodies.length && state.record.support.status !== 'collecting')) return
-    const { visible: draft, citations } = await verifyCitations(state, state.bodies.join('\n\n'), true)
+    const raw = state.bodies.join('\n\n')
     state.bodies = []
-    await update(state, entry => { entry.support.citations = citations; entry.support.draft = draft; return entry })
+    if (!raw && state.record.support.question) return
+    const { visible: draft, citations } = await verifyCitations(state, raw, true)
+    await update(state, entry => {
+      entry.support.citations = citations
+      if (entry.support.draft !== draft || entry.support.question) {
+        entry.support.draft = draft
+        entry.support.draft_version++
+        delete entry.support.question
+      }
+      return entry
+    })
     if (needsReplyReview(state)) {
       await update(state, entry => { entry.support.status = 'pending'; return entry })
       await syncCards()
@@ -204,6 +214,7 @@ export function createSupport(rt, bank, options = {}) {
     await addTriggers(state, supportRisk(text, state.policies, knowledge.config()))
     const { visible, citations } = await verifyCitations(state, text, false)
     if (!state.record.support.triggers.length) return false
+    state.bodies = []
     state.cards.set(id, text)
     await update(state, entry => {
       entry.support.draft = visible
