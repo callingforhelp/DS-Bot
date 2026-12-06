@@ -467,6 +467,50 @@ export function install(rt) {
     for (const old of evicted) settledNoticeIds.add(old)
     return 'unsaved'
   }
+  // A run-ID-less notice that could not be recorded is bound to the invocation it settles
+  // now, so a later replacement on the same child id is never settled by it. Persistence is
+  // retried on a timer, on the next notice and on stop; once the id is on disk the bound
+  // invocation, and only it, is settled (CM-9DCF-05).
+  const deferredNotices = new Map()
+  let sessionEventHandler
+  let noticeRetryTimer
+  let noticeRetryAttempts = 0
+  const retryDeferredNotices = () => {
+    for (const [key, entry] of [...deferredNotices]) {
+      if (settledNoticeIds.has(key)) {
+        deferredNotices.delete(key)
+        continue
+      }
+      settledNoticeIds.add(key)
+      if (!saveNoticeIds()) {
+        settledNoticeIds.delete(key)
+        continue
+      }
+      deferredNotices.delete(key)
+      try {
+        sessionEventHandler?.(entry.session, entry.event, { invocation: entry.invocation })
+      } catch (error) {
+        rt.warn?.('ds-bot: settling a deferred notice failed: %s', error)
+      }
+    }
+    if (deferredNotices.size === 0) noticeRetryAttempts = 0
+  }
+  const scheduleNoticeRetry = () => {
+    if (noticeRetryTimer !== undefined || deferredNotices.size === 0) return
+    const delay = Math.min(100 * 2 ** noticeRetryAttempts, 5000)
+    noticeRetryAttempts += 1
+    noticeRetryTimer = setTimeout(() => {
+      noticeRetryTimer = undefined
+      retryDeferredNotices()
+      scheduleNoticeRetry()
+    }, delay)
+    noticeRetryTimer?.unref?.()
+  }
+  ctx.effect(() => () => {
+    if (noticeRetryTimer !== undefined) clearTimeout(noticeRetryTimer)
+    noticeRetryTimer = undefined
+    retryDeferredNotices()
+  }, 'ds-bot: deferred settled notices')
   const seenSubagentChildren = new Set()
   const reusedSubagentChildren = new Set()
   const subagentInvocations = new Map()
@@ -1511,7 +1555,7 @@ export function install(rt) {
     list.push(source)
   })
 
-  ctx.on('session/event', (session, event) => {
+  sessionEventHandler = (session, event, bound) => {
     const id = session?.id
     if (id === undefined) return
     const reroutedRefusal = event.type === 'turn/end' ? rt.takeReroutedRefusal?.(id) : undefined
@@ -1706,7 +1750,18 @@ export function install(rt) {
         // Pure context notices (foreground handoff, silent notes, cancellations, stop
         // notices) inform the model without opening/claiming a turn or expecting a reply.
         if (source?.kind === SOURCE_KIND && (source.role === 'task-handoff' || source.silent === true || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped')) break
-        if ((source?.kind === 'subagent-settled' || source?.kind === 'agent-message') && noticeReplayed(id, source, event.data?.id ?? event.data?.messageId) === 'fresh') {
+        const noticeMessageId = event.data?.id ?? event.data?.messageId
+        if (bound === undefined && deferredNotices.size > 0) retryDeferredNotices()
+        const noticeState = bound !== undefined ? 'fresh' : noticeReplayed(id, source, noticeMessageId)
+        if (noticeState === 'unsaved' && source?.kind === 'subagent-settled' && typeof source.senderSessionId === 'string') {
+          const pendingInvocation = findSubagentInvocationForNotice(id, source.senderSessionId, undefined)
+          const deferKey = `${id}\u0000${noticeMessageId}`
+          if (pendingInvocation !== undefined && !deferredNotices.has(deferKey)) {
+            deferredNotices.set(deferKey, { session, event, invocation: pendingInvocation })
+            scheduleNoticeRetry()
+          }
+        }
+        if ((source?.kind === 'subagent-settled' || source?.kind === 'agent-message') && noticeState === 'fresh') {
           const childId = typeof source.senderSessionId === 'string' ? source.senderSessionId : undefined
           const suppressed = stoppedSubagentParents.has(id) || (childId !== undefined && stoppedSubagents.has(childId))
           let stopReason
@@ -1724,7 +1779,7 @@ export function install(rt) {
               ? source.runId
               : (typeof source.subagentRunId === 'string' && source.subagentRunId !== '' ? source.subagentRunId : undefined)
             settledReused = isSubagentChildReused(id, childId)
-            settledInvocation = findSubagentInvocationForNotice(id, childId, settledSubagentRunId)
+            settledInvocation = bound?.invocation ?? findSubagentInvocationForNotice(id, childId, settledSubagentRunId)
             const ambiguousReused = settledReused && settledSubagentRunId === undefined && settledInvocation === undefined
             unmatchedSettledRun = settledReused && settledSubagentRunId !== undefined && settledInvocation === undefined
             if (ambiguousReused) {
@@ -2519,7 +2574,8 @@ export function install(rt) {
         break
       }
     }
-  })
+  }
+  ctx.on('session/event', sessionEventHandler)
 
   // A subagent a Bot's turn delegates to is work handed on, like message_bot: each
   // run of the child hangs under the work the turn answers until its settlement
