@@ -1114,6 +1114,10 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
         else if (method === 'POST' && segments.length === 7 && ['submit', 'publish', 'retire', 'rollback'].includes(action)) operation = action
       } else if (collection === 'reindex' && method === 'POST' && segments.length === 4) operation = 'reindex'
       else if (collection === 'queue' && method === 'GET' && segments.length === 4) operation = 'queue'
+      else if (collection === 'summaries' && method === 'GET' && segments.length === 5) {
+        if (kind === 'daily') { operation = 'daily_summary'; args = { hours: url.searchParams.get('hours') ?? undefined } }
+        else if (kind === 'weekly') { operation = 'weekly_review'; args = { days: url.searchParams.get('days') ?? undefined } }
+      } else if (collection === 'schedules' && kind === 'ensure' && method === 'POST' && segments.length === 5) operation = 'ensure_schedules'
       else if (collection === 'escalations') {
         if (method === 'GET' && segments.length === 4) operation = 'escalations'
         else if (method === 'POST' && segments.length === 6 && ['approve', 'edit', 'reject', 'replace', 'close'].includes(itemId)) {

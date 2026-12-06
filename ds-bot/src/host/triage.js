@@ -702,6 +702,20 @@ export function triageBank(home, writable = () => {}, rt) {
   }
   call.idle = () => queue
   call.allCases = () => schedule(() => read('cases.jsonl', [], true))
+  call.pendingLessons = () => schedule(async () => {
+    const cases = await read('cases.jsonl', [], true)
+    const state = await read('rules.json', { rules: [], reviewed: 0 })
+    const rules = state.rules ?? []
+    return cases.filter(entry => hasPendingLessons(entry, rules)).map(entry => ({
+      case_id: entry.id,
+      created: entry.created ?? 0,
+      bot_id: entry.support?.bot_id ?? entry.handoff?.botId ?? null,
+      routed_to: entry.routed_to ?? null,
+      corrected_to: entry.misroute?.correct_route ?? entry.outcome?.correct_route ?? null,
+      lesson: entry.outcome?.lesson ?? entry.misroute?.lesson ?? entry.lesson ?? '',
+      status: 'private_pending_staff_review',
+    }))
+  })
   call.supportCases = () => schedule(async () => (await read('cases.jsonl', [], true)).filter(entry => entry.support))
   call.supportSave = (id, change) => schedule(async () => {
     writable()

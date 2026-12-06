@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createSupportKnowledge, supportError } from './support-knowledge.js'
+import { buildDailySummary, buildWeeklyReview, ensureSupportSchedules } from './support-summaries.js'
 
 export const SUPPORT_HOLDING = '您好，已收到您的需求，我们正在核实相关信息，已安排专人为您跟进，请稍候。'
 export const SUPPORT_KEYWORDS = {
@@ -386,6 +387,9 @@ export function createSupport(rt, bank, options = {}) {
     if (operation === 'get') return knowledge.get(args.kind, args.id)
     if (operation === 'escalations') return { items: await list(context) }
     if (operation === 'queue') return { items: await queue(context) }
+    if (operation === 'daily_summary') return buildDailySummary(bank, { hours: args.hours, canAccessBot: context.canAccessBot })
+    if (operation === 'weekly_review') return buildWeeklyReview(bank, { days: args.days, canAccessBot: context.canAccessBot })
+    if (operation === 'ensure_schedules') return ensureSupportSchedules(rt, { ...(args.body ?? {}), canAccessBot: context.canAccessBot })
     if (operation === 'decide') return decide(args.id, args.action, args.body ?? {}, context)
     return knowledge.save(args.kind, args.id, operation, args.body ?? {}, context.actor)
   }
