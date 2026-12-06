@@ -139,6 +139,8 @@ WeCom Customer Service (微信客服) is also available as an outbound-only poll
 
 For startup-only WeCom seeding, put `WECOM_CORP_ID`, `WECOM_KF_SECRET` and optional `WECOM_KF_OPEN_KFID` in the gitignored repository-root `.env`, or set `DSBOT_ENV_FILE` to another file. If no WeCom Customer Service connection exists, DS Bot imports one into its normal store and saves the secret through the DSH secret store; existing connections are never replaced. The seeded connection stays disabled and unbound until staff explicitly selects a restricted support Bot and enables it in Settings. Sign-in and settings changes never write back to `.env`.
 
+For a clean-checkout walkthrough and staging acceptance checks, see the [WeChat support setup handoff](docs/wechat-support-handoff.md).
+
 Messages only flow while your computer is awake and DS Bot is running. WeChat only supports private chat with the QR-paired account, not group chats; WeChat and QQ only allow replies within a platform time window after you send a message, and sending another message resumes it. WeChat, QQ and DingTalk do not have card buttons, so reply with the option number instead; for security, secret cards cannot be filled in from chat apps.
 
 ### Web search & DeepSeek services

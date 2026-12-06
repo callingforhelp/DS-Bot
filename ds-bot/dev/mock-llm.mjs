@@ -171,7 +171,7 @@ function decide(body) {
       && textOf(last?.content).includes('E2E_SPECIALIST_ASK_USER')) {
       return [tool('ask_user', { question: '请确认产品型号？', options: [{ label: '型号甲' }, { label: '型号乙' }] })]
     }
-    if (result && used?.name === 'ask_user' && textOf(result.content).includes('live customer IM origin')) {
+    if (result && used?.name === 'ask_user' && textOf(result.content).includes('no live customer channel for a card')) {
       return [text('请客户确认产品型号：型号甲还是型号乙？')]
     }
     const prompt = textOf(last?.content)
@@ -212,7 +212,7 @@ function decide(body) {
     }
     const latestContent = textOf(last?.content)
     const stepSummary = system.includes('# Customer service')
-      ? /STEP summary \(triage-part\.step\):[\s\S]*?Cylindrical surfaces are only a hole\/boss hint, not a hole count\./.exec(latestContent)?.[0]
+      ? /STEP summary \(attachment\.step\):[\s\S]*?Cylindrical surfaces are only a hole\/boss hint, not a hole count\./.exec(latestContent)?.[0]
       : undefined
     if (stepSummary) return [text(`您好，已收到 STEP 图纸摘要，我会按这些信息核对：\n${stepSummary}`)]
     const routedCase = JSON.stringify(messages).includes('E2E_ROUTED_CASE')

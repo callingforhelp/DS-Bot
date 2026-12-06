@@ -111,8 +111,9 @@ metadata-only audit and server-side Origin rejection remain in force.
 `support:admin` is a high-risk API-key scope requiring explicit confirmation.
 It grants only support administration, not chat, tasks, memory or customer API
 access. Ordinary read/message keys cannot administer support. `support:customer`
-is reserved for a later public API and grants no admin access. Pending-escalation
-listing/decisions also honor the key's Bot target authorization.
+grants access to the [website customer API](../wechat-support-handoff.md#4-set-up-staff-checks-and-schedules),
+not to staff operations. Pending-escalation listing/decisions also honor the
+key's Bot target authorization.
 
 | Method | `/v1/support/admin` suffix | Operation / JSON |
 |---|---|---|
