@@ -481,6 +481,35 @@ export function install(rt) {
         deferredNotices.delete(key)
         continue
       }
+      if (entry.pending !== undefined) continue
+      if (entry.failing === true) {
+        // A failure notice marks its owner failed. The notice is recorded only once that
+        // mark is saved: otherwise a reload would keep the id and lose the failure (W127-03).
+        // The notice file must be writable before anything settles (the ids already held are
+        // written as a probe): an unrecordable notice settles nothing.
+        if (!saveNoticeIds()) continue
+        const bound = { invocation: entry.invocation, continuousOwner: entry.continuousOwner, saves: [] }
+        try {
+          sessionEventHandler?.(entry.session, entry.event, bound)
+        } catch (error) {
+          rt.warn?.('ds-bot: settling a deferred notice failed: %s', error)
+        }
+        entry.pending = Promise.all(bound.saves).then((saved) => {
+          entry.pending = undefined
+          if (!saved.every(Boolean)) {
+            scheduleNoticeRetry()
+            return
+          }
+          settledNoticeIds.add(key)
+          if (!saveNoticeIds()) {
+            settledNoticeIds.delete(key)
+            scheduleNoticeRetry()
+            return
+          }
+          deferredNotices.delete(key)
+        })
+        continue
+      }
       settledNoticeIds.add(key)
       if (!saveNoticeIds()) {
         settledNoticeIds.delete(key)
@@ -1765,7 +1794,10 @@ export function install(rt) {
             // The owner is taken now, while it is the one this notice belongs to: a replacement
             // on the same child id must not be credited when the retry runs (W118-01).
             const { continuousOwner: pendingOwner } = resolveSubagentContinuousOwner(id, source.senderSessionId, pendingInvocation.subagentRunId)
-            deferredNotices.set(deferKey, { session, event, invocation: pendingInvocation, continuousOwner: pendingOwner })
+            const deferredStop = (typeof source.stopReason === 'string' && source.stopReason !== '' && source.stopReason !== 'completed')
+              ? source.stopReason
+              : noticeStopReason(source, event.data?.content)
+            deferredNotices.set(deferKey, { session, event, invocation: pendingInvocation, continuousOwner: pendingOwner, failing: deferredStop !== undefined })
             scheduleNoticeRetry()
           }
         }
@@ -1831,11 +1863,17 @@ export function install(rt) {
                   // whatever child now holds this id is not its (W118-01).
                   let marked = false
                   if (!(bound !== undefined && continuousOwner === undefined)) {
-                    marked = rt.continuousMarkSubagentFailed?.(botId, {
+                    const result = rt.continuousMarkSubagentFailed?.(botId, {
                       childId,
                       subagentRunId: effectiveSettledRunId,
-                      ...(bound !== undefined ? { runId: continuousOwner.runId, settlementId: continuousOwner.settlementId } : {}),
-                    }) === true
+                      ...(bound !== undefined ? { runId: continuousOwner.runId, settlementId: continuousOwner.settlementId, durable: true } : {}),
+                    })
+                    if (typeof result?.then === 'function') {
+                      bound?.saves?.push(result)
+                      marked = true
+                    } else {
+                      marked = result === true
+                    }
                   }
                   if (!marked && continuousOwner !== undefined) continuousOwner.failed = true
                 }

@@ -1192,6 +1192,9 @@ export function install(rt) {
           copy.revision += 1
           await writeFile(temp, JSON.stringify(copy), { encoding: 'utf8', flush: true })
           check()
+          // Anything deferred while the snapshot was being written is flushed now, in the
+          // same synchronous step as the comparison and the rename (CM-9DCF-05).
+          runBeforeSave()
           // No asynchronous operation may separate the final comparison, rename,
           // and in-memory publication. Otherwise a concurrent save can be lost.
           if (JSON.stringify(state) !== before) continue

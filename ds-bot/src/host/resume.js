@@ -557,13 +557,31 @@ export function install(rt) {
     if (!found.ok) return false
     const row = found.row
     if (row !== undefined && receiptKey !== undefined && (receiptKeyOf(row.args) !== receiptKey || (sessionId !== undefined && row.sessionId !== sessionId))) return true
-    rt.continuousMarkDispatchEnqueued?.(senderSessionId, { exchangeId })
-    rt.continuousRetireReplay?.(senderSessionId, undefined, undefined, exchangeId)
+    // Continuous accounting follows the sender, when one is known; the settlement does not.
+    if (senderSessionId !== undefined) {
+      rt.continuousMarkDispatchEnqueued?.(senderSessionId, { exchangeId })
+      rt.continuousRetireReplay?.(senderSessionId, undefined, undefined, exchangeId)
+    }
     forgetQueued(exchangeId, undefined, { consumed: true, expected: receiptKey === undefined ? undefined : { receiptKey, sessionId } })
     if (row === undefined || coord === undefined || rt.readOnly() !== undefined) return true
     const after = lookupRow(exchangeId)
     if (!after.ok) return false
     return after.row?.status !== 'queued' && after.row?.status !== 'enqueued'
+  }
+  // The one settlement operation: confirm the matching row durably, or journal the settlement
+  // (receipt key + recipient, already flushed) under `holdSid` and retry it. Live receipts,
+  // cold-history receipts and replayed obligations all end here (W99-03).
+  const settleOrHold = (holdSid, exchangeId, { receiptKey, sessionId, senderSessionId } = {}) => {
+    if (settleExchange(exchangeId, senderSessionId, { receiptKey, sessionId })) return true
+    addObligation(holdSid, undefined, {
+      exchangeId,
+      receiptKey,
+      flushed: true,
+      settle: { ...(senderSessionId !== undefined ? { senderSessionId } : {}), receiptKey, sessionId },
+    })
+    persistObligations().catch(error => rt.warn?.('ds-bot: noting the unfinished settlement failed: %s', error))
+    scheduleWithdrawalFlushRetry()
+    return false
   }
   // Settles every receipt whose owed Sessions have all flushed, before the journal drops it;
   // false while one of them could not be durably settled.
@@ -593,7 +611,7 @@ export function install(rt) {
           allSettled = false
           continue
         }
-        if (found.row !== undefined) {
+        if (found.row !== undefined && receiptKeyOf(found.row.args) === (group.settle.receiptKey ?? group.receiptKey)) {
           const parts = receiptParts(found.row.args, found.row.sessionId, resolveReplayTarget(found.row.sessionId, found.row.args)?.sessionId)
           if (![...group.sids].every(sid => parts.includes(sid))) {
             allSettled = false
@@ -621,8 +639,14 @@ export function install(rt) {
             addObligation(sid, undefined, {
               exchangeId: item.exchangeId,
               receiptKey: typeof item.receiptKey === 'string' ? item.receiptKey : undefined,
-              ...(typeof item.settle?.senderSessionId === 'string'
-                ? { settle: { senderSessionId: item.settle.senderSessionId, receiptKey: typeof item.settle.receiptKey === 'string' ? item.settle.receiptKey : undefined, sessionId: typeof item.settle.sessionId === 'string' ? item.settle.sessionId : undefined } }
+              // The sender only matters to Continuous accounting; the settlement itself is the
+              // receipt (key and recipient), kept whether or not a sender was recorded (W130-02).
+              ...(item.settle !== null && typeof item.settle === 'object'
+                ? { settle: {
+                    ...(typeof item.settle.senderSessionId === 'string' ? { senderSessionId: item.settle.senderSessionId } : {}),
+                    receiptKey: typeof item.settle.receiptKey === 'string' ? item.settle.receiptKey : undefined,
+                    sessionId: typeof item.settle.sessionId === 'string' ? item.settle.sessionId : undefined,
+                  } }
                 : {}),
             })
           }
@@ -721,8 +745,11 @@ export function install(rt) {
     }
     // A copy that is still queued after its removal is still runnable: nothing may flush
     // the Session as if it were gone (CM-9DCF-01).
+    // By receipt identity, not object identity: a replacement message is still a copy.
     const left = [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
-    for (const message of doomed) if (left.includes(message)) remaining = true
+    for (const message of left) {
+      if (items.some(item => !item.legacy && copyMatches(message, item)) || [...doomed].some(gone => gone === message || (gone?.id !== undefined && gone.id === message?.id))) remaining = true
+    }
     return { changed, unknown, remaining }
   }
   // One flush at a time per Session; the generation it covers is read at the moment it starts.
@@ -848,7 +875,7 @@ export function install(rt) {
         }
       }
       const left = [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])]
-      if (found.some(message => left.includes(message))) candidates.remaining = true
+      if (left.some(message => message?.source?.exchangeId === args.exchangeId && (message.source.role === undefined || receiptKeyOf(message.source) === receiptKeyOf(args)))) candidates.remaining = true
       if (found.length > 0 || withdrawalObligations.has(sid)) candidates.push(sid)
     }
     return candidates
@@ -872,6 +899,20 @@ export function install(rt) {
       journaled = false
       rt.warn?.('ds-bot: noting pending withdrawal flushes failed: %s', error)
     })
+    // The journal write was asynchronous: every owed queue is checked again, by receipt
+    // identity, before the first Session is flushed (CM-9DCF-01).
+    let blocked = false
+    for (const sid of new Set(sids)) {
+      const entry = withdrawalObligations.get(sid)
+      const live = liveAgentOf(sid)
+      if (entry === undefined || live === undefined) continue
+      const stripped = removeInboxCopies(live, [...entry.items.values()])
+      if (stripped.remaining || stripped.unknown) blocked = true
+    }
+    if (blocked) {
+      scheduleWithdrawalFlushRetry()
+      return { ok: false, failed: [...new Set(sids)].map(sid => ({ sid })), unrecorded: true }
+    }
     const failed = []
     for (const sid of new Set(sids)) {
       if (!await flushSession(sid)) failed.push({ sid })
@@ -940,15 +981,16 @@ export function install(rt) {
     }
     return out
   }
+  // `{ ok: false }` when the durable row cannot be read: that is not an absent row.
   const deliveryRowOf = (exchangeId) => {
     for (const [sid, list] of Object.entries(queued)) {
       const item = Array.isArray(list) ? list.find(entry => entry?.args?.exchangeId === exchangeId) : undefined
-      if (item !== undefined) return { sessionId: sid, args: item.args }
+      if (item !== undefined) return { ok: true, row: { sessionId: sid, args: item.args } }
     }
-    const status = coord?.deliveryStatus?.(exchangeId)
-    if (status === undefined || status === 'consumed') return undefined
-    const row = coord?.listAllDeliveries?.().find(entry => entry.exchangeId === exchangeId)
-    return row === undefined ? undefined : { sessionId: row.sessionId, args: row.args }
+    const found = lookupRow(exchangeId)
+    if (!found.ok) return found
+    if (found.row === undefined || found.row.status === 'consumed') return { ok: true, row: undefined }
+    return { ok: true, row: { sessionId: found.row.sessionId, args: found.row.args } }
   }
   // A Session read this exchange. Every copy of it still waiting in any receipt part, the
   // reading Session's own other queue included, is withdrawn through the durable pipeline
@@ -957,31 +999,33 @@ export function install(rt) {
   // (CM-9DCF-04).
   const noteReceipt = (consumerId, info, topLevel) => {
     const exchangeId = info.exchangeId
-    const row = deliveryRowOf(exchangeId)
-    const identity = row === undefined ? {} : { receiptKey: receiptKeyOf(row.args), sessionId: row.sessionId }
-    const settle = () => settleExchange(exchangeId, info.senderSessionId, identity)
+    const looked = deliveryRowOf(exchangeId)
+    if (!looked.ok) {
+      // The row cannot be read now: the receipt's own key and the reading Session are kept,
+      // and the recipient is established once it can be (W127-01).
+      settleOrHold(consumerId, exchangeId, { receiptKey: receiptKeyOf(info), senderSessionId: info.senderSessionId })
+      return
+    }
+    const row = looked.row
+    // Without a row the receipt still carries its key: the settlement never matches another
+    // delivery's row or reservation (W130-01).
+    const identity = row === undefined ? { receiptKey: receiptKeyOf(info) } : { receiptKey: receiptKeyOf(row.args), sessionId: row.sessionId }
     if (row !== undefined && !receiptMatches(info, row.args)) return
     if (row !== undefined && !receiptParts(row.args, row.sessionId, resolveReplayTarget(row.sessionId, row.args)?.sessionId).includes(consumerId)) return
     if (row === undefined && !topLevel) return
     if (row === undefined) {
-      settle()
+      settleOrHold(consumerId, exchangeId, { ...identity, senderSessionId: info.senderSessionId })
       return
     }
     const live = removeLiveCopies(row.args, row.sessionId, resolveReplayTarget(row.sessionId, row.args)?.sessionId)
     const sids = new Set(live)
     // Cleanup an earlier receipt left unfinished is still owed before the row can settle.
-    const key = receiptKeyOf(row.args)
+    const key = identity.receiptKey
     for (const [sid, entry] of withdrawalObligations) {
       for (const item of entry.items.values()) if (item.exchangeId === exchangeId && (item.receiptKey === undefined || item.receiptKey === key)) sids.add(sid)
     }
     if (sids.size === 0) {
-      if (!settle()) {
-        // The consumed write is not confirmed and no Session owes a flush: the settlement
-        // alone is journaled (already flushed) and tried again (W99-03).
-        addObligation(consumerId, undefined, { exchangeId, receiptKey: key, flushed: true, settle: { senderSessionId: info.senderSessionId, ...identity } })
-        persistObligations().catch(error => rt.warn?.('ds-bot: noting the unfinished settlement failed: %s', error))
-        scheduleWithdrawalFlushRetry()
-      }
+      settleOrHold(consumerId, exchangeId, { ...identity, senderSessionId: info.senderSessionId })
       return
     }
     // The settlement travels with the obligation until it is carried out: when the cleanup
@@ -995,7 +1039,7 @@ export function install(rt) {
         return
       }
       // An unconfirmed write leaves the settlement with the obligation, to be tried again.
-      if (settle()) detachSettle(exchangeId, key)
+      if (settleExchange(exchangeId, info.senderSessionId, identity)) detachSettle(exchangeId, key)
       else scheduleWithdrawalFlushRetry()
     }, error => rt.warn?.('ds-bot: withdrawing the other copies of a read message failed: %s', error))
   }
@@ -1332,7 +1376,8 @@ export function install(rt) {
         if ((await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)).unrecorded) return
         rt.continuousMarkDispatchEnqueued?.(args.fromId, { exchangeId: args.exchangeId })
         rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
-        forgetQueued(args.exchangeId, undefined, { consumed: true, expected: { receiptKey: receiptKeyOf(args), sessionId: dest ?? sessionId } })
+        // The same confirmed, journaled settlement a live receipt gets (W99-03).
+        settleOrHold(dest ?? sessionId, args.exchangeId, { receiptKey: receiptKeyOf(args), sessionId: dest ?? sessionId })
       }
       if (isTaken(args, sessionId, dest)) {
         await settleConsumed()

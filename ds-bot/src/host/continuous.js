@@ -2866,7 +2866,9 @@ export function install(rt, options = {}) {
   // With a `settlementId` (a retried notice carries the owner it was deferred with) only
   // that owner's record is marked: a replacement on the same child id is never matched by
   // its bare child id (W118-01).
-  function continuousMarkSubagentFailed(botId, { childId, subagentRunId, runId, settlementId } = {}) {
+  // `durable`: the returned promise settles true only once the state save holds the mark (a
+  // retried notice is recorded only after that, W127-03).
+  function continuousMarkSubagentFailed(botId, { childId, subagentRunId, runId, settlementId, durable = false } = {}) {
     let record
     if (typeof settlementId === 'string' && settlementId !== '') {
       const list = rt.botOf?.(botId)?.continuousSubagents
@@ -2877,6 +2879,10 @@ export function install(rt, options = {}) {
       record = continuousLookupSubagent(botId, { childId, subagentRunId })
     }
     if (record === undefined) return false
+    if (durable) {
+      record.failed = true
+      return Promise.resolve(rt.save?.({ required: true })).then(() => true, () => false)
+    }
     if (record.failed !== true) {
       record.failed = true
       void rt.save?.().catch(() => {})

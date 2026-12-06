@@ -819,11 +819,12 @@ export function install(rt) {
     return withTx((s) => {
       if (expected !== undefined && expected !== null) {
         const found = s.getDeliveryRow.get(exchangeId)
-        if (found !== undefined && found !== null) {
-          const row = deliveryRowOf(found)
-          if ((expected.receiptKey !== undefined && receiptKeyOf(row.args) !== expected.receiptKey)
-            || (expected.sessionId !== undefined && row.sessionId !== expected.sessionId)) return 0
-        }
+        // A missing delivery row cannot establish who owns a reservation under the same
+        // exchange id: nothing is consumed or charged (W130-01).
+        if (found === undefined || found === null) return 0
+        const row = deliveryRowOf(found)
+        if ((expected.receiptKey !== undefined && receiptKeyOf(row.args) !== expected.receiptKey)
+          || (expected.sessionId !== undefined && row.sessionId !== expected.sessionId)) return 0
       }
       const ts = Date.now()
       const info = s.markDeliveryConsumed.run(ts, exchangeId)
