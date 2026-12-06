@@ -243,11 +243,12 @@ test('holding a customer question after buffered prose keeps the choices on fini
 
 test('uncited policy question card is still held when preceded by cited prose', async t => {
   const s = runtime(t)
-  await s.support.admin('create', { kind: 'policy', id: 'warranty', body: { body: 'Standard warranty is 12 months.' } }, { staff: true, actor: 'staff' })
+  await s.support.admin('create', { kind: 'policy', id: 'warranty', body: { title: 'Warranty', text: 'Standard warranty is 12 months.', locale: 'en' } }, { staff: true, actor: 'staff' })
+  await s.support.admin('submit', { kind: 'policy', id: 'warranty' }, { staff: true, actor: 'staff' })
   await s.support.admin('publish', { kind: 'policy', id: 'warranty' }, { staff: true, actor: 'staff' })
   await s.begin('customer-A', 'warranty check')
   await s.support.search('customer-A', 'warranty')
-  s.support.capture('customer-A', 'Standard warranty is 12 months [warranty@1].')
+  s.support.capture('customer-A', 'Standard warranty is 12 months [warranty@3].')
   assert.equal(await s.support.holdCard('customer-A', 'q:q-2', 'Which warranty option do you prefer?\n1. Standard\n2. Extended'), true)
   const card = s.rt.state.questions['staff-main']
   assert.ok(card.detail.includes('Standard warranty is 12 months'))
