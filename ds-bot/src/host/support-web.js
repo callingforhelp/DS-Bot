@@ -218,11 +218,12 @@ export function createSupportWeb(rt) {
     return accessible
   }
 
-  const buildAttachments = async (sessionId, attachments) => {
-    if (attachments === undefined || attachments === null) return []
+  const buildAttachments = (attachments) => {
+    if (attachments === undefined || attachments === null) return { parts: [], files: [] }
     if (!Array.isArray(attachments)) throw supportError('attachments must be an array')
     if (attachments.length > MAX_ATTACHMENTS) throw supportError(`At most ${MAX_ATTACHMENTS} attachments per message`)
     const parts = []
+    const files = []
     for (const raw of attachments) {
       if (!raw || typeof raw !== 'object') throw supportError('Invalid attachment')
       const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 200) : 'attachment'
@@ -234,18 +235,14 @@ export function createSupportWeb(rt) {
       }
       const mediaType = typeof raw.media_type === 'string' ? raw.media_type.trim().toLowerCase() : 'application/octet-stream'
       if (IMAGE_TYPES.has(mediaType)) {
-        parts.push({ type: 'image', mediaType, data: data.toString('base64') })
+        parts.push({ type: 'image', mediaType, data: data.toString('base64'), name })
         continue
       }
       const step = summarizeStep(name, data)
       if (step) parts.push({ type: 'text', text: step })
-      if (typeof rt.uploadCustomerFile === 'function') {
-        const receiptId = await rt.uploadCustomerFile(sessionId, { name, mediaType, data })
-        if (receiptId) { parts.push({ type: 'file', receiptId }); continue }
-      }
-      if (!step) parts.push({ type: 'text', text: `[Attachment: ${name} (${mediaType}, ${data.length} bytes)]` })
+      files.push({ name, mediaType, bytes: data })
     }
-    return parts
+    return { parts, files }
   }
 
   const waitForReply = (botId, connId, chatKey, afterSeq, waitMs) => new Promise(resolve => {
@@ -276,14 +273,15 @@ export function createSupportWeb(rt) {
     const sessionId = await rt.customerPart(bot.id, connId, customerId)
     const content = []
     if (text.trim()) content.push({ type: 'text', text })
-    content.push(...await buildAttachments(sessionId, body.attachments))
-    if (!content.length) throw supportError('Message text or attachment is required')
+    const { parts: attachmentParts, files } = buildAttachments(body.attachments)
+    content.push(...attachmentParts)
+    if (!content.length && !files.length) throw supportError('Message text or attachment is required')
     const before = readOutbox(bot.id, connId, customerId)
     const afterSeq = before[before.length - 1]?.seq ?? 0
     const waitMs = Math.max(0, Math.min(MAX_WAIT_MS, Number(body.wait_ms) || 0))
     const waiting = waitMs > 0 ? waitForReply(bot.id, connId, customerId, afterSeq, waitMs) : null
     const requestId = `web:${randomUUID()}`
-    await rt.sendUser({ sessionId, content, requestId })
+    await rt.sendUser({ sessionId, content, ...(files.length ? { files } : {}), requestId })
     if (waiting) await waiting
     const messages = readOutbox(bot.id, connId, customerId).filter(item => item.seq > afterSeq)
     return {
