@@ -88,6 +88,7 @@ test('support daily summary, weekly review and schedule provisioning keep privat
   assert.equal(firstEnsure.status, 200)
   assert.equal(firstEnsure.body.available, true)
   assert.deepEqual(firstEnsure.body.created.map(c => c.title), [DAILY_SCHEDULE_TITLE, WEEKLY_SCHEDULE_TITLE])
+  assert.deepEqual(createdSchedules[1].when.weekdays, [1])
   assert.equal(firstEnsure.body.existing.length, 0)
 
   const secondEnsure = await call('/v1/support/admin/schedules/ensure', 'POST', { bot_id: 'b1', time_zone: 'Asia/Shanghai' })

@@ -53,6 +53,7 @@ export function isWebsiteCustomer(rt, sessionId) {
 
 export function createSupportWeb(rt) {
   const dir = join(rt.home, 'support-web')
+  const ownerOf = sessionId => rt.selfOf?.(sessionId) ?? ownerOf(sessionId)
   const locks = new Map()
   const waiters = new Map()
   const deliveredQuestions = new Set()
@@ -106,7 +107,7 @@ export function createSupportWeb(rt) {
     const result = []
     for (const [sessionId, question] of Object.entries(rt.state?.questions ?? {})) {
       if (!question || !rt.isCustomerPart?.(sessionId)) continue
-      if (rt.chatOwners?.get(sessionId) !== botId) continue
+      if (ownerOf(sessionId) !== botId) continue
       const id = rt.customerIdentityOf?.(sessionId)
       if (id?.connId !== connId || id?.chatKey !== chatKey) continue
       if (!deliveredQuestions.has(question.id)) continue
@@ -116,7 +117,7 @@ export function createSupportWeb(rt) {
   }
 
   const sendWebSupportReply = async (entry, text, question) => {
-    const botId = entry?.support?.bot_id ?? (entry?.support?.session_id ? rt.chatOwners?.get(entry.support.session_id) : undefined)
+    const botId = entry?.support?.bot_id ?? (entry?.support?.session_id ? ownerOf(entry.support.session_id) : undefined)
     if (!botId) throw supportError('Originating customer Bot is unavailable', 409)
     const saved = entry?.support?.origin
     const identity = rt.customerIdentityOf?.(entry?.support?.session_id)
@@ -158,7 +159,7 @@ export function createSupportWeb(rt) {
       const held = rt.support ? await rt.support.holdCard(sessionId, `q:${question.id}`, formatted) : false
       if (held) continue
       deliveredQuestions.add(question.id)
-      const botId = rt.chatOwners?.get(sessionId)
+      const botId = ownerOf(sessionId)
       if (!botId) continue
       await appendOutbox(botId, identity.connId, identity.chatKey, {
         text: stripSupportCitations(formatted),
@@ -321,7 +322,7 @@ export function createSupportWeb(rt) {
       if (question?.id !== questionId || !rt.isCustomerPart?.(sessionId)) continue
       const identity = rt.customerIdentityOf?.(sessionId)
       if (identity?.connId === connId && identity?.chatKey === customerId) {
-        const botId = rt.chatOwners?.get(sessionId)
+        const botId = ownerOf(sessionId)
         if (!botId || (principal?.canAccessBot && !principal.canAccessBot(botId))) throw supportError('Question not found', 404)
         match = { sessionId, question }
         break
