@@ -82,7 +82,10 @@ export async function dist(args, options = {}) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { code, signal } = await dist(['--publish', 'never', ...process.argv.slice(2)])
+  // A config file given with -c replaces electron-builder.yml, so the hooks that guard the
+  // metered-fork adapter patch are repeated on the command line: no dist build can skip them.
+  const hooks = ['--config.beforePack=./scripts/before-pack.mjs', '--config.afterPack=./scripts/after-pack.mjs']
+  const { code, signal } = await dist(['--publish', 'never', ...hooks, ...process.argv.slice(2)])
   if (signal !== null) process.kill(process.pid, signal)
   process.exitCode = code ?? 1
 }

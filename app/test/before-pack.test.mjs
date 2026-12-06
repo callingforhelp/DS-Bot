@@ -4,17 +4,46 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Arch } from 'electron-builder'
 import { archProblem, beforePack, officeRuntimeRequest } from '../scripts/before-pack.mjs'
+import { afterPack } from '../scripts/after-pack.mjs'
 import { runtimeTarget } from '../scripts/prepare-runtime.mjs'
 
 test('a build for the architecture of this Node goes on', async () => {
   assert.equal(archProblem({ target: 'arm64', platform: 'darwin', host: 'arm64' }), undefined)
   assert.equal(archProblem({ target: 'x64', platform: 'win32', host: 'x64' }), undefined)
   const asked = []
+  const verified = []
   const packager = { projectDir: 'app-dir', appInfo: { version: '0.0.0' } }
-  await beforePack({ arch: Arch[process.arch], electronPlatformName: process.platform, packager }, async (request) => { asked.push(request) })
+  await beforePack({ arch: Arch[process.arch], electronPlatformName: process.platform, packager }, async (request) => { asked.push(request) }, () => true, (options) => { verified.push(options.appDir) })
+  assert.deepEqual(verified, ['app-dir'])
   assert.equal(asked.length, 1)
   assert.equal(asked[0].target, runtimeTarget(process.platform, process.arch))
   assert.equal(asked[0].output, join('app-dir', 'build', 'runtime'))
+  await assert.rejects(
+    beforePack({ arch: Arch[process.arch], electronPlatformName: process.platform, packager }, async () => {}, () => false, () => {}),
+    /ui\/dist\/index\.html.*missing/,
+  )
+})
+
+test('a build whose adapter patch is not applied stops before packing', async () => {
+  const packager = { projectDir: 'app-dir', appInfo: { version: '0.0.0' } }
+  await assert.rejects(
+    beforePack({ arch: Arch[process.arch], electronPlatformName: process.platform, packager }, async () => {}, () => true, () => {
+      throw new Error('metered-adapter: Refusing to package an unpatched adapter.')
+    }),
+    /Refusing to package an unpatched adapter/,
+  )
+})
+
+test('electron-builder re-reads the packaged adapter before the build finishes', () => {
+  assert.match(readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8'), /^afterPack: \.\/scripts\/after-pack\.mjs$/m)
+  assert.equal(typeof afterPack, 'function')
+})
+
+test('the dist and pack lifecycles apply the pinned adapter patch first', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.scripts['patch:adapter'], 'node scripts/metered-adapter.mjs apply')
+  assert.match(pkg.scripts.predist, /^npm run patch:adapter && npm run build$/)
+  assert.match(pkg.scripts.prepack, /^npm run patch:adapter && npm run build$/)
 })
 
 test('a build for another architecture stops and says where to build it', async () => {

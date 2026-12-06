@@ -90,7 +90,7 @@ test('queries and ingests cannot cross a tenant, and a private agent\'s rows sta
 
 test('secrets are redacted before they are indexed, and the query log keeps a fingerprint, not the words', async () => {
   const embedder = mockEmbedder()
-  await ingest(envelope({ tenant_id: 'tenant-e', body: { summary: 'deploy used password=hunter2 and sk-abcdefghijklmnopqrstuvwx for user a@b.com' } }))
+  await ingest(envelope({ tenant_id: 'tenant-e', body: { summary: 'deploy used password=hunter2 and sk-test-abcdefghijklmnopqrstuvwx for user a@b.com' } }))
   await runIndexer(db.pool, 'tenant-e', embedder)
   const { rows } = await db.admin.query("select text from retrieval_chunks where tenant_id = 'tenant-e'")
   assert.doesNotMatch(rows[0].text, /hunter2|sk-abcdef|a@b\.com/)

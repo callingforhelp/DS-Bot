@@ -262,6 +262,25 @@ await step('admin calls everyone', () => send(roomNamed('研发群').id, '讨论
   return expect(answers.length >= 2, `expected at least two answers, got ${answers.length}`)
 })
 
+await step('group request returns once; mentions in the goal, result and receipt do not wake peers',
+  () => send(roomNamed('研发群').id, '@Chief route-contract: start'), () => {
+    const room = roomNamed('研发群')
+    const lines = room.log.slice(room.log.findLastIndex(line => line.who === 'User') + 1).filter(line => line.botId)
+    const routed = lines.filter(line => line.text.includes('route-contract:'))
+    return expect(JSON.stringify(routed.map(line => [line.who, line.route?.kind])) === JSON.stringify([
+      ['Chief', 'request'], ['Writer', 'result'], ['Chief', 'note'],
+    ]), `unexpected routing: ${routed.map(line => `${line.who}:${line.route?.kind}`)}`)
+      ?? expect(!lines.some(line => line.who === 'Coder') && !room.paused?.length, 'an FYI opened or parked another turn')
+  })
+
+await step('a private completion rejects a fresh acknowledgement delegation without waking the worker',
+  () => send(chief().id, '转告 Writer: route-contract: check backup'), async (_value, calls) => {
+    const messages = await api('exchange', { a: chief().id, b: botNamed('Writer').id })
+    const marked = messages.filter(entry => entry.text?.includes('route-contract:'))
+    return expect(calls.some(call => call.out?.some(block => block.name === 'delegate_work' && block.input?.goal === 'route-contract: acknowledgement')), 'the model never attempted the bounce')
+      ?? expect(marked.map(entry => entry.role).join(',') === 'request,reply', `unexpected private deliveries: ${marked.map(entry => entry.role)}`)
+  })
+
 await step('Chief posts to the group', () => send(chief().id, '群发 研发群: 今天下午开会'), () => {
   const log = roomNamed('研发群').log ?? []
   return expect(log.some(line => line.who === 'Chief' && line.text.includes('今天下午开会')), 'post missing from the group log')
@@ -319,29 +338,50 @@ await step('the big view survives the switch to an earlier part', async () => {
   } while (cursor)
 }, found => expect(found?.view?.children?.length === 4 && found.view.children.every(node => node.type === 'text' && node.text === 'x'.repeat(1900)), 'the earlier part lost the view blueprint'))
 
-// Work still under way (the mock steward reads 阶段未完 in the latest user message): the
-// part is condensed in place with DS Bot's checkpoint, not switched, and the condensed
-// messages stay searchable. Then work that reaches a stopping point switches again.
+// Ongoing work requests a checkpoint; if it still exceeds the check line, the
+// idle policy may also move on. The separate threshold controls exercise both cases.
 const writerParts = () => (botNamed('Writer').segments ?? []).length
+const workSession = botNamed('Writer').sessionId
 const partsBeforeWork = writerParts()
 const workMark = mockLog().length
+const workChecks = []
 for (const round of [1, 2, 3]) {
+  const session = botNamed('Writer').sessionId
+  const log = readFileSync(join(HOME, 'web.log'), 'utf8')
+  const mark = mockLog().length
   await step(`Writer keeps working ${round}`, () => send(botNamed('Writer').id, `长文 30 阶段未完 第${round}节`))
+  const delta = readFileSync(join(HOME, 'web.log'), 'utf8').slice(log.length)
+  const measures = [...delta.matchAll(/ds-bot: (\S+) condensed from (\d+) to (\d+) tokens \(check line (\d+), hard line (\d+)\)/g)]
+    .filter(m => m[1] === session).map(m => ({ before: Number(m[2]), after: Number(m[3]), check: Number(m[4]) }))
+  workChecks.push({ session, next: botNamed('Writer').sessionId, measures, calls: mockLog().slice(mark) })
 }
-await step('Writer condensed in place, not switched', () => api('state'), () => {
+await step('Writer checkpoints ongoing work with continuity', () => api('state'), () => {
   const calls = mockLog().slice(workMark)
+  const writer = botNamed('Writer')
+  const switched = writerParts() > partsBeforeWork
+  const observed = workChecks.flatMap(check => check.measures)
+  let problem
+  for (const check of workChecks) {
+    const changed = check.session !== check.next
+    const measure = check.measures.at(-1)
+    if ((changed || saidText(check.calls, /checkpoint 提示词/)) && !measure) problem = 'checkpoint measurement missing for work part'
+    else if (measure && (changed !== (measure.after >= measure.check))) problem = `post-checkpoint ${measure.after}, check ${measure.check}, switched ${changed}`
+  }
   return expect(saidText(calls, /"action":"compact"/), 'the steward did not say compact')
     ?? expect(saidText(calls, /checkpoint 提示词/), 'no checkpoint was written')
     ?? expect(!saidText(calls, /backend 提示词/), 'the backend\'s own summary ran for a Bot')
-    ?? expect(writerParts() === partsBeforeWork, `Writer switched (${partsBeforeWork} -> ${writerParts()} earlier parts)`)
+    ?? expect(observed.length > 0, 'no post-checkpoint measurement observed')
+    ?? problem
+    ?? expect(!switched || ((writer.segments ?? []).some(part => part.sessionId === workSession) && saidText(calls, /handoff 提示词/)), 'switch lost the previous part or handoff')
 })
 await step('Writer finds a condensed message', () => send(botNamed('Writer').id, '查记录 阶段未完 第1节'), (_value, calls) => expect(saidText(calls, /聊过 [1-9]\d* 条.*第1节/), 'read_own_chat lost the condensed message'))
+const partsBeforeWrap = writerParts()
 const wrapMark = mockLog().length
 for (const round of [1, 2, 3, 4]) {
   await step(`Writer wraps up ${round}`, () => send(botNamed('Writer').id, `长文 30 收尾 第${round}节`), round < 4 ? undefined : () => {
     const calls = mockLog().slice(wrapMark)
     return expect(saidText(calls, /"action":"switch"/), 'the steward did not say switch')
-      ?? expect(writerParts() > partsBeforeWork, 'Writer did not move on after the work was done')
+      ?? expect(writerParts() > partsBeforeWrap, 'Writer did not move on after the work was done')
   })
 }
 
@@ -374,6 +414,11 @@ await step('update Writer', () => api('update-bot', { id: botNamed('Writer').id,
 // The native realpath is the one DS Bot saves; on Windows the JS one keeps 8.3 short names.
 const project = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-smoke-folder-')))
 const folderOf = sessionId => readdirSync(join(HOME, 'sessions')).find(dir => existsSync(join(HOME, 'sessions', dir, sessionId)))
+const teamFolder = folderOf(botNamed('Coder').sessionId ?? botNamed('Coder').id)
+const chiefFolder = folderOf(chief().sessionId ?? chief().id)
+// The bench has no workspace config override: check its configured path, not just equality.
+const workspace = realpathSync.native(process.env.DS_BOT_WORKSPACE?.trim() || join(HOME, 'bot', 'workspace'))
+const workspaceKey = `--${workspace.replace(/[\\/:]+/g, '-').replace(/[^A-Za-z0-9._-]/g, char => `~${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`).replace(/^-+/, '').slice(0, 251) || 'root'}--`
 const coderParts = () => (botNamed('Coder').segments ?? []).length
 const partsBeforeFolder = coderParts()
 await step('Coder works in a folder of its own', () => api('update-bot', { id: botNamed('Coder').id, workDir: project }), () => {
@@ -386,7 +431,8 @@ await step('Coder answers from its folder', () => send(botNamed('Coder').id, '�
 await step('Coder goes back to the team workspace', () => api('update-bot', { id: botNamed('Coder').id, workDir: '' }), () => {
   const coder = botNamed('Coder')
   return expect(coder.workDir === undefined, 'folder not cleared')
-    ?? expect(folderOf(coder.sessionId)?.endsWith('-bot-workspace--'), `Coder's chat is under ${folderOf(coder.sessionId)}`)
+    ?? expect(teamFolder === workspaceKey && chiefFolder === workspaceKey, `configured=${workspaceKey}, Coder=${teamFolder}, Chief=${chiefFolder}`)
+    ?? expect(folderOf(coder.sessionId) === teamFolder, `Coder's chat is under ${folderOf(coder.sessionId)}, not ${teamFolder}`)
 })
 rmSync(project, { recursive: true, force: true })
 
@@ -453,6 +499,8 @@ await step('detached capabilities disappear from Chief', () => send(chief().id, 
 })
 
 await step('Chief runs a background task forked from its own chat and receives the report', async () => {
+  await send(chief().id, 'Remember this context marker: SMOKE_FORK_PRIOR_CONTEXT')
+  await settle()
   await send(chief().id, '调用 task_start {"title":"后台冒烟","brief":"检查上下文并回报"}')
   const deadline = Date.now() + 25_000
   let task
@@ -474,7 +522,8 @@ await step('Chief runs a background task forked from its own chat and receives t
   const fgReport = outputs.find(line => line.includes('已收到后台任务汇报'))
   return expect(
     task?.status === 'completed'
-      && inherited > 5
+      && inherited > 0
+      && taskLine.includes('inherited prior marker: true')
       && fgReport !== undefined
       && page?.sessionId === task.sessionId
       && swapBlocked === true,
@@ -482,7 +531,7 @@ await step('Chief runs a background task forked from its own chat and receives t
   )
 })
 
-await step('busy foreground auto-moves to background on new user message and reports back', async () => {
+await step('explicit move-to-background moves busy foreground into a task and reports back', async () => {
   const oldSid = chief().sessionId ?? chief().id
   const callsBefore = mockLog().length
   await send(chief().id, '慢活 4')
@@ -493,9 +542,10 @@ await step('busy foreground auto-moves to background on new user message and rep
     await sleep(100)
   }
   await sleep(300)
-  // User sends a new message while Chief is busy -> oldSid moves into bot.tasks[] as fg-handoff.
+  // User explicitly moves Chief's busy turn to background, then chats freely on the new foreground.
+  const moved = await api('bot-move-to-background', { botId: chief().id, sessionId: oldSid })
   await send(chief().id, '前台新问题')
-  const newSid = chief().sessionId ?? chief().id
+  const newSid = moved?.sessionId ?? (chief().sessionId ?? chief().id)
   const deadline = Date.now() + 25_000
   let movedTask
   while (Date.now() < deadline) {
@@ -506,18 +556,19 @@ await step('busy foreground auto-moves to background on new user message and rep
     await sleep(300)
   }
   await settle()
-  return { oldSid, newSid, movedTask }
-}, ({ oldSid, newSid, movedTask }, calls) => {
+  return { oldSid, newSid, moved, movedTask }
+}, ({ oldSid, newSid, moved, movedTask }, calls) => {
   const outputs = calls.flatMap(call => call.out ?? []).filter(block => block.type === 'text').map(block => block.text)
   const slowDone = outputs.find(line => line.includes('慢活已完成'))
   const fgReport = outputs.find(line => line.includes('已收到后台任务汇报') && line.includes('慢活已完成'))
   return expect(
-    newSid !== oldSid
+    moved?.moved === true
+      && newSid !== oldSid
       && movedTask?.origin === 'fg-handoff'
       && movedTask?.status === 'completed'
       && slowDone !== undefined
       && fgReport !== undefined,
-    `oldSid=${oldSid} newSid=${newSid} movedTask=${JSON.stringify(movedTask)} slowDone=${slowDone} fgReport=${fgReport}`,
+    `oldSid=${oldSid} newSid=${newSid} moved=${JSON.stringify(moved)} movedTask=${JSON.stringify(movedTask)} slowDone=${slowDone} fgReport=${fgReport}`,
   )
 })
 

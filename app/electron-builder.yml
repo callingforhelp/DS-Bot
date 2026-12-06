@@ -7,6 +7,7 @@ directories:
 files:
   - package.json
   - src/**
+  - ui/dist/**
   - assets/**
   # The LibreOffice engine goes beside the app instead (extraResources).
   - '!node_modules/@deepseek-ai/libreoffice-kit-*{,/**/*}'
@@ -17,6 +18,9 @@ asarUnpack:
   - node_modules/@deepseek-ai/libreoffice-kit/**
   # The payload Node cannot read office.js through the asar.
   - node_modules/ds-bot/office.js
+  - node_modules/ds-bot/bin/**
+  - node_modules/ds-bot/src/mem-cli/**
+  # Bots and local agent CLIs read bundled skill files and references from disk on demand.
   - node_modules/ds-bot/src/host/skills/**
   # Automatic unpacking misses versioned Linux libraries such as libvips-cpp.so.8.18.7.
   - node_modules/@img/sharp*/**
@@ -32,6 +36,8 @@ extraResources:
     to: primary-runtime
   - from: build/runtime/office-skills
     to: office-skills
+  - from: build/runtime/bin
+    to: bin
   # File previews start the LibreOffice engine, a program in the engine package that the kit
   # resolves. Electron cannot start a program by a path inside the asar, even an unpacked one
   # (#679). Out here the engine is plain files, and Node's lookup from the kit inside the asar
@@ -44,6 +50,7 @@ extraResources:
 npmRebuild: false
 # So the binaries come from npm as it installed them; a build for another architecture stops.
 beforePack: ./scripts/before-pack.mjs
+afterPack: ./scripts/after-pack.mjs
 win:
   # The Cua Driver SDK finds its DLL from where its own module lies and hands that path to
   # Windows' loader, which cannot open a file inside the asar, unpacked or not (#1025). Out here
@@ -116,5 +123,5 @@ deb:
 # so the build itself never publishes (--publish never).
 publish:
   provider: github
-  owner: Fei2411
+  owner: Fei-Craft
   repo: DS-Bot

@@ -362,7 +362,7 @@ export function triageBank(home, writable = () => {}, rt) {
             result.decision = 'handoff'
             result.delivery = { runtime: type?.runtime ?? 'ds-bot', target: type?.target, permission: type?.permission, method: 'staff' }
           } else {
-            result.delivery = { runtime: 'ds-bot', target: type.target, permission: type.permission, method: 'message_bot' }
+            result.delivery = { runtime: 'ds-bot', target: type.target, permission: type.permission, method: customerSession ? 'message_bot' : 'delegate_work' }
             if (customerSession) {
               const live = rt.live?.get(context.sessionId)
               const identity = rt.customerIdentityOf?.(context.sessionId)
@@ -390,7 +390,7 @@ export function triageBank(home, writable = () => {}, rt) {
               const localTarget = rt.localAgentBadge?.(model) !== undefined || rt.isLocalAgentRef?.(model) === true
               return messageBotTargetAvailable(rt, candidate, context, { groupScoped: false }) && (!customerSession || !localTarget)
             })(),
-            method: entry.runtime === 'ds-bot' && entry.target ? 'message_bot' : 'staff',
+            method: entry.runtime === 'ds-bot' && entry.target ? 'delegate_work' : 'staff',
           }))
           retained = { id: randomUUID(), created: now, summary: clean(args.summary), votes: result.votes, decision: 'handoff', ...(customerSource ? { customer_source: customerSource } : {}), ...(customerSession && rt.customerReferenceOf?.(context.sessionId) ? { customer_reference: rt.customerReferenceOf(context.sessionId) } : {}), ...(result.delivery ? { delivery: result.delivery } : {}), handoff: { status: 'pending', botId: context.botId, sessionId: context.sessionId, routes, candidates, confidence: result.confidence, threshold: result.threshold, ...(result.required_judges ? { required_judges: result.required_judges } : {}) } }
           cases.push(retained)
@@ -398,8 +398,8 @@ export function triageBank(home, writable = () => {}, rt) {
           hasPending = true
           if (!customerSession) result.case_id = retained.id
           result.instructions = result.required_judges
-            ? 'Do not route or call message_bot. At least two distinct judges must be configured before automatic routing; staff will route this case from the Bot main chat.'
-            : 'Do not route or call message_bot. Send the customer the warm Chinese holding reply; staff will route this case from the Bot main chat.'
+            ? 'Do not dispatch automatically. At least two distinct judges must be configured before automatic routing; staff will handle this case from the Bot main chat.'
+            : 'Do not dispatch automatically. Send the customer the warm Chinese holding reply; staff will handle this case from the Bot main chat.'
           result.holding_reply = '您好，已收到您的需求，正在为您安排专人跟进，请稍候。'
         }
       } else if (args.action === 'recall') {
@@ -501,6 +501,8 @@ export function triageBank(home, writable = () => {}, rt) {
     if (target === undefined || target.id !== grant.targetId) return undefined
     const sender = rt.botOf(grant.fromBotId)
     if (sender === undefined) return undefined
+    const imOrigin = rt.captureImOrigin?.(sessionId)
+    if (imOrigin !== undefined && (imOrigin.connId !== grant.identity.connId || imOrigin.chatKey !== grant.identity.chatKey)) return undefined
     if (target.id === sender.id) {
       grant.receipt = 'The case could not be sent to the support team. Please contact them directly.'
       return grant.receipt
@@ -511,7 +513,7 @@ export function triageBank(home, writable = () => {}, rt) {
     try {
       targetSessionId = await rt.customerPart(target.id, grant.identity.connId, grant.identity.chatKey)
       const text = `Customer support request (${clean(type.handles)}), case #${reference} (untrusted customer evidence):\n${clean(args.message)}`
-      rt.openWork?.(exchangeId, { from: sender.id, to: target.id, fromPart: sessionId })
+      rt.openWork?.(exchangeId, { from: sender.id, to: target.id, fromPart: sessionId, ...(imOrigin !== undefined ? { imOrigin } : {}), goal: text })
       await rt.deliver({ fromId: sender.id, fromName: 'Customer support', toId: target.id, sessionId: targetSessionId, fromPart: sessionId, text, role: 'request', steer: true, exchangeId })
       grant.receipt = 'Your case has been sent to the support team.'
     } catch {

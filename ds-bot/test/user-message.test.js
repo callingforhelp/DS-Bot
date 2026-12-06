@@ -32,10 +32,21 @@ const react = {
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
   useContext: ctx => ctx.value,
 }
+const clipboardWrites = []
 const load = (primitives) => {
   const module = { exports: {} }
   runInNewContext(bundle.outputFiles[0].text, {
     module, exports: module.exports,
+    navigator: {
+      clipboard: {
+        writeText: (value) => {
+          clipboardWrites.push(value)
+          return Promise.resolve()
+        },
+      },
+    },
+    setTimeout: () => 0,
+    atob: value => Buffer.from(value, 'base64').toString('binary'),
     require: (name) => {
       const platform = { react, 'react-dom': { createPortal: node => node }, '@deepseek-ai/dsh-client-ui-primitives': primitives }
       if (!(name in platform)) throw new Error(`no platform module ${name}`)
@@ -44,7 +55,7 @@ const load = (primitives) => {
   })
   return module.exports
 }
-// The DSH the tests pin (0.2.2-rc.1) and every release since 0.2.1-alpha.3: no projection.
+// The DSH the tests pin (0.2.2-rc.5) and every release since 0.2.1-alpha.3: no projection.
 const current = load({ MarkdownText: () => null, UserTextRun: ({ text }) => text })
 // A release before 0.2.1-alpha.3, which projected user text itself.
 const older = load({ MarkdownText: () => null, projectUserText: text => [`projected:${text}`] })
@@ -81,7 +92,7 @@ const hostProps = (content, { sessionId = 'room', data = {} } = {}) => {
     },
   }
 }
-const render = (exports, props) => { at = 0; return expand(exports.UserMessageCell(props), ['UserText', 'ProjectedContent', 'HostContent']) }
+const render = (exports, props) => { at = 0; return expand(exports.UserMessageCell(props), ['UserText', 'ProjectedContent', 'HostContent', 'Attachments']) }
 const fresh = () => { hooks = [] }
 
 test('the bubble mounts on a DSH with the old text projection or with a user-text registry', () => {
@@ -139,6 +150,47 @@ test('attachments, references and skills go to the host as it draws them itself'
   assert.match(words(find(tree, node => node.props?.className === 'bt-urefs')[0]), /Docs/)
 })
 
+test('audio file attachments become DS Bot voice players and leave the host factory', () => {
+  fresh()
+  const voice = { attachmentId: 'a1', name: 'voice-message-1.wav', bytes: 32044 }
+  const pdf = { attachmentId: 'f1', name: 'notes.pdf', bytes: 10 }
+  const { props, drawn } = hostProps([
+    { type: 'file', attachment: voice }, { type: 'file', attachment: pdf }, { type: 'text', text: 'spoken words' },
+  ])
+  const tree = render(current, props)
+  const { input } = drawn.find(item => item.name === 'conversation.chat.user.content')
+  assert.deepEqual(JSON.parse(JSON.stringify(input.content.attachments)), [{ type: 'file', file: pdf }], 'ordinary files still use the host file chip')
+  const players = find(tree, node => node.type?.name === 'VoiceAudio')
+  assert.equal(players.length, 1, 'the wav renders through DS Bot instead of the generic host chip')
+  assert.equal(players[0].props.file, voice)
+  assert.equal(players[0].props.sessionId, 'room')
+})
+
+test('the old projection path also renders audio attachments as voice players', () => {
+  fresh()
+  const voice = { attachmentId: 'a1', name: 'voice-message-1.wav', bytes: 32044 }
+  const { props } = hostProps([{ type: 'file', attachment: voice }, { type: 'text', text: 'spoken words' }])
+  const tree = render(older, props)
+  const players = find(tree, node => node.type?.name === 'VoiceAudio')
+  assert.equal(players.length, 1)
+  assert.equal(players[0].props.file, voice)
+})
+
+test('readAudioAttachment assembles file chunks and keeps the audio mime from the filename', async () => {
+  const bytes = Uint8Array.from([1, 2, 3, 4])
+  const calls = []
+  const callApi = async (endpoint, payload) => {
+    calls.push({ endpoint, payload })
+    return { name: 'voice-message-1.wav', mime: 'application/octet-stream', bytes: btoa(String.fromCharCode(...bytes)), size: bytes.length, version: 'v1', nextOffset: bytes.length, done: true }
+  }
+  const result = await current.readAudioAttachment(callApi, 's1', { attachmentId: 'a1', name: 'voice-message-1.wav', bytes: bytes.length })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].payload)), { sessionId: 's1', attachmentId: 'a1', offset: 0 })
+  assert.equal(result.mime, 'audio/wav')
+  assert.equal(result.parts.length, 1)
+  assert.deepEqual([...result.parts[0]], [...bytes])
+})
+
 test('text blocks join as the host joins them, and no facts are made up', () => {
   fresh()
   const { props, drawn } = hostProps([{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }])
@@ -146,6 +198,70 @@ test('text blocks join as the host joins them, and no facts are made up', () => 
   const { input } = drawn[0]
   assert.equal(input.content.text, 'ab')
   assert.deepEqual(JSON.parse(JSON.stringify(input.facts)), {})
+})
+
+test('a voice-only message is one bubble with the player and its transcript', () => {
+  fresh()
+  const voice = { attachmentId: 'voice-1', name: 'voice-message-1.wav', bytes: 1200 }
+  const { props, drawn } = hostProps([
+    { type: 'file', attachment: voice }, { type: 'text', text: 'the spoken words' },
+  ])
+  const tree = expand(render(current, props), ['VoiceAudio'])
+  assert.equal(drawn.some(item => item.name === 'conversation.chat.user.content'), false, 'a pure voice message does not split through the generic content factory')
+  const textFactory = drawn.find(item => item.name === 'conversation.user.text')
+  assert.ok(textFactory, 'the transcript still uses the host user-text rules')
+  assert.equal(textFactory.input.text, 'the spoken words')
+  const bubble = find(tree, node => node.props?.className === 'bt-voice-message')
+  assert.equal(bubble.length, 1, 'one unified voice bubble renders')
+  assert.equal(find(bubble, node => node.props?.className === 'bt-voice-clip').length, 1, 'the player lives inside that bubble')
+  assert.equal(find(bubble, node => node.props?.['data-text-interaction-source'] !== undefined).length, 1, 'the transcript remains quotable')
+  assert.equal(find(tree, node => node.props?.className === 'bt-voice-clip')[0].props['data-audio-state'], 'idle', 'audio bytes are not downloaded before the user plays them')
+})
+
+test('an audio-only voice message carries no empty transcript surface', () => {
+  fresh()
+  const voice = { attachmentId: 'voice-only', name: 'voice-message-only.wav', bytes: 1200 }
+  const { props } = hostProps([{ type: 'file', attachment: voice }])
+  const tree = expand(render(current, props), ['VoiceAudio'])
+  const bubble = find(tree, node => node.props?.className === 'bt-voice-message')
+  assert.equal(bubble.length, 1)
+  assert.equal(find(bubble, node => node.props?.className === 'bt-voice-clip').length, 1)
+  assert.equal(find(bubble, node => node.props?.className === 'bt-voice-transcript').length, 0)
+})
+
+test('a voice file leaves the host file lane and renders as an audio player beside the transcript', () => {
+  fresh()
+  const voice = { attachmentId: 'voice-1', name: 'voice-message-1.wav', bytes: 1200 }
+  const pdf = { attachmentId: 'pdf-1', name: 'notes.pdf', bytes: 10 }
+  const { props, drawn } = hostProps([
+    { type: 'file', attachment: voice }, { type: 'file', attachment: pdf }, { type: 'text', text: 'the spoken words' },
+  ])
+  const tree = expand(render(current, props), ['VoiceAudio'])
+  const { input } = drawn.find(item => item.name === 'conversation.chat.user.content')
+  assert.deepEqual(JSON.parse(JSON.stringify(input.content.attachments)), [{ type: 'file', file: pdf }], 'ordinary files still use the host attachment row')
+  assert.equal(input.content.text, 'the spoken words', 'the transcription stays canonical inside the same bubble')
+  const players = find(tree, node => node.props?.className === 'bt-voice-clip')
+  assert.equal(players.length, 1)
+  assert.equal(players[0].props['data-audio-state'], 'idle')
+})
+
+test('every common audio attachment filename is a player, while other files stay chips', () => {
+  for (const name of ['voice.wav', 'note.mp3', 'memo.m4a', 'sound.ogg', 'music.flac', 'compressed.weba']) {
+    fresh()
+    const file = { attachmentId: `a-${name}`, name, bytes: 4 }
+    const { props, drawn } = hostProps([{ type: 'file', attachment: file }, { type: 'text', text: 'x' }])
+    const tree = render(current, props)
+    assert.equal(drawn.some(item => item.name === 'conversation.chat.user.content'), false, `${name} should leave the generic file lane`)
+    assert.equal(find(tree, node => node.type?.name === 'VoiceAudio').length, 1, `${name} should render as audio`)
+  }
+  for (const videoName of ['clip.mp4', 'movie.webm']) {
+    fresh()
+    const video = { attachmentId: `video-${videoName}`, name: videoName, bytes: 4 }
+    const { props, drawn } = hostProps([{ type: 'file', attachment: video }, { type: 'text', text: 'x' }])
+    render(current, props)
+    const contentCall = drawn.find(item => item.name === 'conversation.chat.user.content')
+    assert.deepEqual(JSON.parse(JSON.stringify(contentCall.input.content.attachments)), [{ type: 'file', file: video }], `${videoName} is video or ambiguous, so it stays a file chip`)
+  }
 })
 
 test('the shell keeps the time, the copy of the whole text and the steering mark', () => {
@@ -223,4 +339,128 @@ test('an older DSH still draws the text through its projection, folded', () => {
   assert.match(words(tree), /projected:第 1 行/)
   assert.doesNotMatch(words(tree), /第 11 行/)
   assert.equal(find(tree, node => node.props?.['data-folded'] === true).length, 1)
+})
+
+test('API messages display via API · TokenName from apiVia and post-restart roster.api.tokens in both DSH modes', () => {
+  const expandVia = (mod, props) => {
+    at = 0
+    return expand(mod.UserMessageCell(props), ['UserText', 'ProjectedContent', 'HostContent', 'ViaTag'])
+  }
+  for (const [label, mod] of [['current', current], ['older', older]]) {
+    // 1. Live in-memory apiVia takes precedence over generic source.rpcId
+    fresh()
+    const liveRoster = {
+      ...roster,
+      apiVia: { room: { 7: 'Claude Code' } },
+      api: { tokens: [{ keyId: 'k1', name: 'Renamed Later' }] },
+    }
+    const live = hostProps([{ type: 'text', text: 'hi' }], {
+      data: { seq: 7, source: { kind: 'user', rpcId: 'api:k1:run_1' } },
+    })
+    let pickedValue
+    live.props.useRoster = (select) => {
+      pickedValue = select(liveRoster)
+      return pickedValue
+    }
+    const liveTree = expandVia(mod, live.props)
+    const liveVia = find(liveTree, node => node.props?.className === 'bt-uvia')
+    assert.equal(liveVia.length, 1, `${label}: live apiVia should render a via badge`)
+    assert.match(words(liveVia[0]), /Claude Code/, `${label}: live apiVia must not be shadowed by bare "api"`)
+    if (label === 'current') assert.equal(pickedValue, 'api:Claude Code', 'current mode selector must return primitive string for Object.is memoization')
+
+    // 2. Post-restart fallback: apiVia is empty, resolves token name via roster.api.tokens
+    fresh()
+    const restartRoster = {
+      ...roster,
+      apiVia: {},
+      api: { tokens: [{ keyId: 'k2', name: 'CI Pipeline' }] },
+    }
+    const restarted = hostProps([{ type: 'text', text: 'hi' }], {
+      data: { seq: 9, source: { kind: 'user', rpcId: 'api:k2:run_2' } },
+    })
+    restarted.props.useRoster = select => select(restartRoster)
+    const restartedTree = expandVia(mod, restarted.props)
+    const restartedVia = find(restartedTree, node => node.props?.className === 'bt-uvia')
+    assert.equal(restartedVia.length, 1, `${label}: post-restart fallback should render a via badge`)
+    assert.match(words(restartedVia[0]), /CI Pipeline/, `${label}: post-restart fallback should resolve token name from roster.api.tokens`)
+  }
+})
+
+test('plugin user-message Copy masks tokens, URL passwords, and PEM keys by default and follows reveal state', async () => {
+  const joinStr = (...parts) => parts.join('')
+  const token = joinStr('sk-', 'proj9876543210AbCdEfGhIjKlMnOpQr')
+  const urlPass = 'TopS3cretDbPass!'
+  const pemBegin = joinStr('-----BEGIN ', 'PRIVATE KEY-----')
+  const pemEnd = joinStr('-----END ', 'PRIVATE KEY-----')
+  const pemBody = 'MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSk'
+  const pem = `${pemBegin}\n${pemBody}\n${pemEnd}`
+  const text = `Use ${token} with https://admin:${urlPass}@db.example.com/app\n${pem}`
+
+  // 1. Current DSH (HostContent): CopyButton receives masked text and never writes raw secrets to clipboard.
+  fresh()
+  clipboardWrites.length = 0
+  const { props: currentProps } = hostProps([{ type: 'text', text }])
+  const currentTree = expand(
+    current.UserMessageCell(currentProps),
+    ['UserText', 'ProjectedContent', 'HostContent', 'CopyButton'],
+  )
+  const [currentCopyBtn] = find(currentTree, node => node.type === 'button' && node.props?.className === 'bt-tool')
+  assert.ok(currentCopyBtn, 'current mode renders Copy button')
+  currentCopyBtn.props.onClick()
+  assert.equal(clipboardWrites.length, 1)
+  const copiedCurrent = clipboardWrites[0]
+  assert.equal(copiedCurrent.includes(token), false, 'clipboard must never hold raw API token')
+  assert.equal(copiedCurrent.includes(urlPass), false, 'clipboard must never hold raw URL password')
+  assert.equal(copiedCurrent.includes(pemBody), false, 'clipboard must never hold raw PEM body')
+  assert.equal(copiedCurrent.includes('sk-proj9'), true, 'token prefix preserved')
+  assert.equal(copiedCurrent.includes('https://admin:'), true, 'URL scheme/user preserved')
+  assert.equal(copiedCurrent.includes('@db.example.com/app'), true, 'URL host/path preserved')
+  assert.equal(copiedCurrent.includes(pemBegin), true, 'PEM header preserved')
+
+  // 2. Folded long message in current DSH: Copy still masks secrets past the fold cut.
+  fresh()
+  clipboardWrites.length = 0
+  const foldedText = `${lines(20)}\n${text}`
+  const { props: foldedProps } = hostProps([{ type: 'text', text: foldedText }])
+  const foldedTree = expand(
+    current.UserMessageCell(foldedProps),
+    ['UserText', 'ProjectedContent', 'HostContent', 'CopyButton'],
+  )
+  const [foldedCopyBtn] = find(foldedTree, node => node.type === 'button' && node.props?.className === 'bt-tool')
+  foldedCopyBtn.props.onClick()
+  assert.equal(clipboardWrites[0].includes(token), false)
+  assert.equal(clipboardWrites[0].includes(urlPass), false)
+  assert.equal(clipboardWrites[0].includes(pemBody), false)
+
+  // 3. Legacy ProjectedContent mode: masks secrets in display & Copy, and revealing one secret updates only that secret in Copy.
+  fresh()
+  clipboardWrites.length = 0
+  const { props: olderProps } = hostProps([{ type: 'text', text }])
+  const renderOlder = () => {
+    at = 0
+    return expand(older.UserMessageCell(olderProps), ['UserText', 'ProjectedContent', 'HostContent', 'CopyButton'])
+  }
+  const maskedTree = renderOlder()
+  assert.equal(words(maskedTree).includes(token), false, 'older display masks token')
+  assert.equal(words(maskedTree).includes(urlPass), false, 'older display masks URL password')
+  assert.equal(words(maskedTree).includes(pemBody), false, 'older display masks PEM body')
+  const [olderCopyBefore] = find(maskedTree, node => node.type === 'button' && node.props?.className === 'bt-tool')
+  olderCopyBefore.props.onClick()
+  assert.equal(clipboardWrites[0].includes(token), false)
+  assert.equal(clipboardWrites[0].includes(urlPass), false)
+  assert.equal(clipboardWrites[0].includes(pemBody), false)
+
+  // Reveal only the first secret (the API token).
+  const toggles = find(maskedTree, node => node.type === 'button' && node.props?.className === 'dsb-secret-toggle')
+  assert.equal(toggles.length, 3, 'all 3 secrets have independent reveal toggles')
+  toggles[0].props.onClick({ stopPropagation() {} })
+  const revealedTree = renderOlder()
+  assert.equal(words(revealedTree).includes(token), true, 'revealed token displays verbatim')
+  assert.equal(words(revealedTree).includes(urlPass), false, 'unrevealed URL password stays masked')
+  assert.equal(words(revealedTree).includes(pemBody), false, 'unrevealed PEM stays masked')
+  const [olderCopyAfter] = find(revealedTree, node => node.type === 'button' && node.props?.className === 'bt-tool')
+  olderCopyAfter.props.onClick()
+  assert.equal(clipboardWrites[1].includes(token), true, 'Copy includes explicitly revealed token')
+  assert.equal(clipboardWrites[1].includes(urlPass), false, 'Copy keeps unrevealed URL password masked')
+  assert.equal(clipboardWrites[1].includes(pemBody), false, 'Copy keeps unrevealed PEM masked')
 })

@@ -1,8 +1,10 @@
 // The update of the app belongs to the window: while the window is hidden or minimized, the
 // card waits, and the answer the user gives when the window is back does the work itself.
 import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { before, test } from 'node:test'
-import { app, state } from './helpers/fake-electron.mjs'
+import { app, paths, state } from './helpers/fake-electron.mjs'
 import { state as hostState } from './helpers/fake-host-process.mjs'
 import { state as updaterState, updater } from './helpers/fake-updater.mjs'
 import { answerCard, handOff, startApp, trayMenu, waitFor, window, windowCards } from './helpers/app-harness.mjs'
@@ -13,7 +15,12 @@ await installHooks()
 // Exercise the Windows installer on every runner; macOS and Linux debs open a release page.
 Object.defineProperty(process, 'platform', { value: 'win32' })
 
-before(async () => { await startApp() })
+before(async () => {
+  // This build starts with automatic updates OFF, so opt in: this test is about the update card.
+  mkdirSync(paths.userData, { recursive: true })
+  writeFileSync(join(paths.userData, 'update-prefs.json'), JSON.stringify({ autoUpdate: true, prefsVersion: 2 }))
+  await startApp()
+})
 
 test('the update waits for the window and is installed when the window comes back', async () => {
   await waitFor(() => window() !== undefined, 'open the window')

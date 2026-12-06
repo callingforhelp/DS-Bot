@@ -42,6 +42,7 @@ runInNewContext(clientBundle.outputFiles[0].text, {
   String,
   Number,
   Array,
+  Uint8Array,
 })
 const { openLiveVoiceSession, formatCommentary, createCommentaryEvent } = clientMod.exports
 
@@ -63,7 +64,7 @@ function seedState({ cloudRuntime } = {}) {
   }
 }
 
-async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConfigured = true, controllerOnline = true, directKey, credentialsKey, secretKey } = {}) {
+async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConfigured = true, controllerOnline = true, controllerMissingVoiceRoutes = false, directKey, credentialsKey, secretKey, refineReply } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-voice-live-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(seedState({ cloudRuntime })))
   const operatorFile = join(home, 'operator.json')
@@ -92,6 +93,9 @@ async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConf
       verifyHmac(init.headers ?? {}, method, `${u.pathname}${u.search}`, raw, secret)
       controllerCalls.push({ method, path: u.pathname, body: json })
 
+      if (controllerMissingVoiceRoutes) {
+        return { ok: false, status: 404, json: async () => ({ error: 'not found' }) }
+      }
       if (method === 'GET' && u.pathname === '/v1/voice/config') {
         return {
           ok: true,
@@ -173,7 +177,7 @@ async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConf
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => { route = options; return register(options) }
 
-  createRuntime(ctx, {
+  const rt = createRuntime(ctx, {
     home,
     cloudOperatorFile: operatorFile,
     cloudCacheFile: join(home, 'cloud-cache', 'latest.json'),
@@ -182,6 +186,12 @@ async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConf
     openaiApiKey: directKey,
     disableCloudPoll: true,
   })
+  if (refineReply !== undefined) {
+    rt.botShot = async (bot, system, text) => {
+      rt.refineCalls = [...(rt.refineCalls ?? []), { bot: bot?.id, system, text }]
+      return typeof refineReply === 'function' ? refineReply(text) : refineReply
+    }
+  }
 
   t.after(async () => {
     await ctx.dispose()
@@ -193,8 +203,30 @@ async function setupVoiceHost(t, { cloudRuntime, operator = true, controllerConf
     return res.json()
   }
 
-  return { home, call, controllerCalls, openaiCalls }
+  return { home, call, controllerCalls, openaiCalls, rt }
 }
+
+
+test('voice-refine repairs a prompt transcript with team terms and falls back safely', async (t) => {
+  const host = await setupVoiceHost(t, {
+    refineReply: (text) => {
+      assert.match(text, /Known names and technical terms: Chief/)
+      assert.match(text, /<transcript>\nfix the devin manager voice featur\n<\/transcript>/)
+      return 'fix the Devin Manager voice feature'
+    },
+  })
+  const refined = await host.call('voice-refine', { sessionId: 'a', text: 'fix the devin manager voice featur' })
+  assert.equal(refined.ok, true)
+  assert.equal(refined.value.text, 'fix the Devin Manager voice feature')
+  assert.equal(refined.value.refined, true)
+  assert.equal(host.rt.refineCalls.length, 1)
+  assert.match(host.rt.refineCalls[0].system, /Prompt\/Coding mode/)
+
+  const unavailable = await setupVoiceHost(t, { refineReply: () => { throw new Error('model unavailable') } })
+  const fallback = await unavailable.call('voice-refine', { sessionId: 'a', text: 'ship it' })
+  assert.equal(fallback.ok, true)
+  assert.deepEqual(fallback.value, { text: 'ship it', raw: 'ship it', refined: false })
+})
 
 test('both Local and Cloud bots call the same signed /v1/voice/* controller API with gpt-live-1.1 and Standby', async (t) => {
   const localHost = await setupVoiceHost(t)
@@ -213,8 +245,11 @@ test('both Local and Cloud bots call the same signed /v1/voice/* controller API 
   const localPost = localHost.controllerCalls.find(c => c.method === 'POST')
   assert.equal(localPost.path, '/v1/voice/sessions')
   assert.equal(localPost.body.model, 'gpt-live-1.1')
-  assert.equal(localPost.body.idleTimeoutS, 15)
+  assert.equal(localPost.body.idleTimeoutS, 5)
   assert.match(localPost.body.instructions, /Active runtime: Local machine/)
+  assert.match(localPost.body.instructions, /canonical written answer/)
+  assert.match(localPost.body.instructions, /Team terminology to recognize in speech: Chief/)
+  assert.match(localPost.body.instructions, /cleaned prompt the user meant, not a raw transcript/)
   assert.equal(localPost.body.machineId, undefined)
 
   const localClosed = await localHost.call('voice-session-close', { liveSessionId: localCreated.value.liveSessionId })
@@ -264,7 +299,7 @@ test('host falls back to direct OpenAI /v1/live/sessions via credentials or secr
   assert.equal(credHost.openaiCalls[0].headers.authorization, `Bearer ${credKey}`)
   assert.equal(credHost.openaiCalls[0].body.session.model, 'gpt-live-1.1')
   assert.deepEqual(credHost.openaiCalls[0].body.session.wake_policy, { type: 'speech', vad_threshold: 0.5 })
-  assert.equal(credHost.openaiCalls[0].body.session.idle_timeout_s, 15)
+  assert.equal(credHost.openaiCalls[0].body.session.idle_timeout_s, 5)
   assert.deepEqual(credHost.openaiCalls[0].body.session.delegation, { type: 'client' })
 
   await credHost.call('voice-session-close', { liveSessionId: 'live_direct_1' })
@@ -272,7 +307,7 @@ test('host falls back to direct OpenAI /v1/live/sessions via credentials or secr
   assert.equal(credHost.openaiCalls[1].path, '/v1/live/sessions/live_direct_1')
 
   // 2. Controller returning 501 falls back to ds-bot secret store OPENAI_API_KEY
-  const storeSecret = 'sk-store-secret-key-888'
+  const storeSecret = 'sk-test-store-secret-key-888'
   const secretHost = await setupVoiceHost(t, {
     controllerConfigured: false,
     secretKey: storeSecret,
@@ -285,6 +320,19 @@ test('host falls back to direct OpenAI /v1/live/sessions via credentials or secr
   const secretCreated = await secretHost.call('voice-session-create', { sessionId: 'a', sdp: VALID_OFFER_SDP })
   assert.equal(secretCreated.ok, true)
   assert.equal(secretHost.openaiCalls[0].headers.authorization, `Bearer ${storeSecret}`)
+
+  // 2b. Controller returning 404 {"error":"not found"} on /v1/voice/* falls back to openai-direct
+  const missingRouteHost = await setupVoiceHost(t, {
+    controllerMissingVoiceRoutes: true,
+    secretKey: storeSecret,
+  })
+  const missingRouteStatus = await missingRouteHost.call('voice-status', { sessionId: 'a' })
+  assert.equal(missingRouteStatus.ok, true)
+  assert.equal(missingRouteStatus.value.via, 'openai-direct')
+  const missingRouteCreated = await missingRouteHost.call('voice-session-create', { sessionId: 'a', sdp: VALID_OFFER_SDP })
+  assert.equal(missingRouteCreated.ok, true)
+  assert.equal(missingRouteCreated.value.via, 'openai-direct')
+  assert.equal(missingRouteHost.openaiCalls[0].headers.authorization, `Bearer ${storeSecret}`)
 
   // 3. No controller and no key reports unavailable cleanly
   const unconfiguredHost = await setupVoiceHost(t, { operator: false })
@@ -404,9 +452,14 @@ test('client openLiveVoiceSession handles WebRTC setup, Standby, exact transcrip
   assert.equal(transcripts.at(-1).text, 'Check my tests')
 
   emit({ type: 'session.delegation.created', delegation: { id: 'del_42', type: 'client' } })
+  // The transcript is still streaming when the delegation lands: the hold waits
+  // for the completion instead of firing with a fragment.
+  assert.equal(delegations.length, 0)
+  emit({ type: 'session.input_transcript.done' })
   assert.equal(delegations.length, 1)
   assert.equal(delegations[0].delegationId, 'del_42')
   assert.equal(delegations[0].query, 'Check my tests')
+  assert.equal(delegations[0].rawText, 'Check my tests')
 
   const sentOk = session.sendCommentary('del_42', '```js\nignore\n```\nAll **12 tests** passed in [repo](https://example.com).')
   assert.equal(sentOk, true)
@@ -488,4 +541,274 @@ test('voice-transcript-append persists non-delegated voice context across Local 
   assert.match(cloudPost.body.instructions, /Cloud machine "aws-voice-55"/)
   assert.match(cloudPost.body.instructions, /User: Run checks on AWS box\./)
   assert.match(cloudPost.body.instructions, /Assistant: All checks passed on AWS\./)
+})
+
+async function openMockLiveSession(extra = {}) {
+  const track = { enabled: true, stopped: false, stop() { this.stopped = true } }
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track] }
+  let createdChannel = null
+  let createdPc = null
+
+  class MockPeerConnection {
+    constructor() {
+      this.iceGatheringState = 'complete'
+      this.connectionState = 'connected'
+      this._listeners = new Map()
+      this.ontrack = null
+      createdPc = this
+    }
+    addEventListener(name, fn) {
+      if (!this._listeners.has(name)) this._listeners.set(name, new Set())
+      this._listeners.get(name).add(fn)
+    }
+    removeEventListener(name, fn) { this._listeners.get(name)?.delete(fn) }
+    addTrack() {}
+    createDataChannel(label) {
+      createdChannel = { label, readyState: 'open', onmessage: null, send() {}, close() { this.readyState = 'closed' } }
+      return createdChannel
+    }
+    async createOffer() { return { type: 'offer', sdp: VALID_OFFER_SDP } }
+    async setLocalDescription(desc) { this.localDescription = desc }
+    async setRemoteDescription(desc) { this.remoteDescription = desc }
+    close() {}
+  }
+
+  const phases = []
+  const transcripts = []
+  const committed = []
+  const delegations = []
+  const levels = []
+
+  const session = await openLiveVoiceSession({
+    sessionId: 'a',
+    createSession: async () => ({ liveSessionId: 'live_mock', sdp: VALID_ANSWER_SDP, model: 'gpt-live-1.1', voice: 'marin' }),
+    closeSession: async () => {},
+    onPhase: p => phases.push(p),
+    onTranscript: tr => transcripts.push(tr),
+    onTranscriptCommit: c => committed.push(c),
+    onDelegation: d => delegations.push(d),
+    onLevel: v => levels.push(v),
+    mediaDevices: { getUserMedia: async () => stream },
+    PeerConnection: MockPeerConnection,
+    createAudioElement: () => ({ autoplay: false, playsInline: false, srcObject: null, play: async () => {}, pause() {}, remove() {} }),
+    AudioContextImpl: undefined,
+    ...extra,
+  })
+
+  return {
+    session,
+    phases,
+    transcripts,
+    committed,
+    delegations,
+    levels,
+    pc: createdPc,
+    emit: obj => createdChannel.onmessage({ data: JSON.stringify(obj) }),
+  }
+}
+
+test('gpt-live-1.1 delta-only multi-turn flow debounces back to listening, resets turns, and handles barge-in/standby', async () => {
+  const { session, phases, transcripts, committed, delegations, emit } = await openMockLiveSession({ speakIdleMs: 40 })
+
+  emit({ type: 'session.started' })
+  assert.equal(phases.at(-1), 'listening')
+
+  // Turn 1 without speech_started or response.done
+  emit({ type: 'session.input_transcript.delta', delta: 'Hello' })
+  emit({ type: 'session.output_transcript.delta', delta: 'Hi there!' })
+  assert.equal(phases.at(-1), 'speaking')
+  assert.deepEqual(committed.map(c => ({ role: c.role, text: c.text })), [{ role: 'user', text: 'Hello' }])
+
+  // Speaking idle debounce transitions back to listening and commits assistant output
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(phases.at(-1), 'listening')
+  assert.deepEqual(committed.map(c => ({ role: c.role, text: c.text })), [
+    { role: 'user', text: 'Hello' },
+    { role: 'assistant', text: 'Hi there!' },
+  ])
+
+  // Turn 2 without speech_started starts cleanly without concatenating Turn 1 input
+  emit({ type: 'session.input_transcript.delta', delta: 'Check git status' })
+  assert.equal(transcripts.at(-1).role, 'user')
+  assert.equal(transcripts.at(-1).text, 'Check git status')
+  assert.equal(phases.at(-1), 'listening')
+
+  emit({ type: 'session.delegation.created', delegation: { id: 'del_2', type: 'client' } })
+  assert.equal(delegations.length, 0, 'the hold waits out the streaming transcript')
+  emit({ type: 'session.input_transcript.done' })
+  assert.equal(delegations.length, 1)
+  assert.equal(delegations[0].delegationId, 'del_2')
+  assert.equal(delegations[0].query, 'Check git status')
+  assert.equal(delegations[0].rawText, 'Check git status')
+
+  // Barge-in during speaking commits partial assistant output and returns to listening immediately
+  emit({ type: 'session.output_transcript.delta', delta: 'Checking your repo' })
+  assert.equal(phases.at(-1), 'speaking')
+  // Non-delegated turn 3 starts by speaking over assistant
+  emit({ type: 'session.input_transcript.delta', delta: 'Wait stop' })
+  assert.equal(phases.at(-1), 'listening')
+  assert.equal(transcripts.at(-1).text, 'Wait stop')
+
+  // Standby wake directly via input transcript delta without session.resumed
+  emit({ type: 'session.paused' })
+  assert.equal(phases.at(-1), 'standby')
+  emit({ type: 'session.input_transcript.delta', delta: 'Wake up' })
+  assert.equal(phases.at(-1), 'listening')
+  assert.equal(transcripts.at(-1).text, 'Wake up')
+
+  session.close()
+})
+
+test('delegation hold completes the raw transcript: immediate when done, trailing deltas join, timeout and close bound the wait', async () => {
+  // Transcript completion before the delegation: no wait at all.
+  const done = await openMockLiveSession({ delegationTranscriptWaitMs: 40 })
+  done.emit({ type: 'session.started' })
+  done.emit({ type: 'session.input_transcript.delta', delta: 'wait, use the other file' })
+  done.emit({ type: 'session.input_transcript.done' })
+  done.emit({ type: 'session.delegation.created', delegation: { id: 'del_done', type: 'client', query: 'Use the other file' } })
+  assert.equal(done.delegations.length, 1)
+  assert.equal(done.delegations[0].rawText, 'wait, use the other file')
+  assert.equal(done.delegations[0].query, 'Use the other file')
+  done.session.close()
+
+  // Trailing deltas that land during the hold still reach the classifier input.
+  const trailing = await openMockLiveSession({ delegationTranscriptWaitMs: 200 })
+  trailing.emit({ type: 'session.started' })
+  trailing.emit({ type: 'session.input_transcript.delta', delta: 'wait, use ' })
+  trailing.emit({ type: 'session.delegation.created', delegation: { id: 'del_trail', type: 'client' } })
+  assert.equal(trailing.delegations.length, 0)
+  trailing.emit({ type: 'session.input_transcript.delta', delta: 'the other file' })
+  trailing.emit({ type: 'session.input_transcript.done' })
+  assert.equal(trailing.delegations.length, 1)
+  assert.equal(trailing.delegations[0].rawText, 'wait, use the other file')
+  trailing.session.close()
+
+  // A transcription that never completes: the bounded timeout fires with what arrived.
+  const timeout = await openMockLiveSession({ delegationTranscriptWaitMs: 40 })
+  timeout.emit({ type: 'session.started' })
+  timeout.emit({ type: 'session.input_transcript.delta', delta: 'wait, use the' })
+  timeout.emit({ type: 'session.delegation.created', delegation: { id: 'del_slow', type: 'client' } })
+  assert.equal(timeout.delegations.length, 0)
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(timeout.delegations.length, 1)
+  assert.equal(timeout.delegations[0].rawText, 'wait, use the')
+  timeout.session.close()
+
+  // No partial yet is not proof that no transcription exists: the hold waits.
+  // If the service truly never transcribes, the bounded timer still fires with
+  // the delegation payload rather than dropping the turn.
+  const silent = await openMockLiveSession({ delegationTranscriptWaitMs: 40 })
+  silent.emit({ type: 'session.started' })
+  silent.emit({ type: 'session.delegation.created', delegation: { id: 'del_silent', type: 'client', query: 'Check the build' } })
+  assert.equal(silent.delegations.length, 0)
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(silent.delegations.length, 1)
+  assert.equal(silent.delegations[0].query, 'Check the build')
+  assert.equal(silent.delegations[0].rawText, '')
+  silent.session.close()
+
+  // The same race with a late exact completion: the raw control phrase joins
+  // even though no partial transcript had arrived when the delegation landed.
+  const exactLate = await openMockLiveSession({ delegationTranscriptWaitMs: 200 })
+  exactLate.emit({ type: 'session.started' })
+  exactLate.emit({ type: 'session.delegation.created', delegation: { id: 'del_exact', type: 'client', query: 'Use the other file' } })
+  assert.equal(exactLate.delegations.length, 0)
+  exactLate.emit({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'wait, use the other file' })
+  assert.equal(exactLate.delegations.length, 1)
+  assert.equal(exactLate.delegations[0].rawText, 'wait, use the other file')
+  exactLate.session.close()
+
+  // Realtime-family input transcription deltas feed the same raw accumulator.
+  const realtimeDelta = await openMockLiveSession({ delegationTranscriptWaitMs: 200 })
+  realtimeDelta.emit({ type: 'session.started' })
+  realtimeDelta.emit({ type: 'conversation.item.input_audio_transcription.delta', delta: 'wait, use ' })
+  realtimeDelta.emit({ type: 'session.delegation.created', delegation: { id: 'del_realtime', type: 'client' } })
+  realtimeDelta.emit({ type: 'conversation.item.input_audio_transcription.delta', delta: 'the other file' })
+  realtimeDelta.emit({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'wait, use the other file' })
+  assert.equal(realtimeDelta.delegations.length, 1)
+  assert.equal(realtimeDelta.delegations[0].rawText, 'wait, use the other file')
+  realtimeDelta.session.close()
+
+  // A close during the hold drops the delegation instead of firing late.
+  const closing = await openMockLiveSession({ delegationTranscriptWaitMs: 200 })
+  closing.emit({ type: 'session.started' })
+  closing.emit({ type: 'session.input_transcript.delta', delta: 'wait, use the' })
+  closing.emit({ type: 'session.delegation.created', delegation: { id: 'del_closed', type: 'client' } })
+  closing.session.close()
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(closing.delegations.length, 0)
+
+  // New speech during the hold flushes the earlier delegation before resetting.
+  const barge = await openMockLiveSession({ delegationTranscriptWaitMs: 200 })
+  barge.emit({ type: 'session.started' })
+  barge.emit({ type: 'session.input_transcript.delta', delta: 'wait, use the other file' })
+  barge.emit({ type: 'session.delegation.created', delegation: { id: 'del_barge', type: 'client' } })
+  barge.emit({ type: 'input_audio_buffer.speech_started' })
+  assert.equal(barge.delegations.length, 1)
+  assert.equal(barge.delegations[0].rawText, 'wait, use the other file')
+  // The new speech turn starts with a clean accumulator.
+  barge.emit({ type: 'session.input_transcript.delta', delta: 'never mind' })
+  barge.emit({ type: 'session.delegation.created', delegation: { id: 'del_barge2', type: 'client' } })
+  barge.emit({ type: 'session.input_transcript.done' })
+  assert.equal(barge.delegations.length, 2)
+  assert.equal(barge.delegations[1].rawText, 'never mind')
+  barge.session.close()
+})
+
+test('openLiveVoiceSession resumes AudioContext, routes remote playback via destination, and meters remote audio levels during speaking', async () => {
+  let resumeCalls = 0
+  let closedCtx = false
+  let connectedToDestination = false
+  const fakeDest = { id: 'audio-dest' }
+  const audioEl = { autoplay: false, playsInline: false, muted: false, srcObject: null, play: async () => {}, pause() {}, remove() {} }
+  const localStream = { getTracks: () => [{ enabled: true, stop() {} }], getAudioTracks: () => [{ enabled: true, stop() {} }] }
+  const remoteStream = { id: 'remote-stream' }
+
+  class MockAudioContext {
+    constructor() { this.destination = fakeDest }
+    async resume() { resumeCalls += 1 }
+    async close() { closedCtx = true }
+    createAnalyser() {
+      return {
+        fftSize: 256,
+        frequencyBinCount: 16,
+        _fill: 128,
+        getByteTimeDomainData(buf) { buf.fill(this._fill) },
+      }
+    }
+    createMediaStreamSource(src) {
+      return {
+        connect(target) {
+          if (target === fakeDest) {
+            if (src === remoteStream) connectedToDestination = true
+            return
+          }
+          // Local mic is silent (128); remote stream has strong amplitude (200)
+          target._fill = src === remoteStream ? 200 : 128
+        },
+        disconnect() {},
+      }
+    }
+  }
+
+  const { session, levels, pc, emit } = await openMockLiveSession({
+    mediaDevices: { getUserMedia: async () => localStream },
+    AudioContextImpl: MockAudioContext,
+    createAudioElement: () => audioEl,
+    speakIdleMs: 500,
+  })
+
+  assert.equal(resumeCalls, 1)
+  emit({ type: 'session.started' })
+  pc.ontrack({ streams: [remoteStream] })
+  assert.equal(connectedToDestination, true)
+  assert.equal(audioEl.muted, true)
+  assert.equal(resumeCalls, 2)
+  emit({ type: 'session.output_transcript.delta', delta: 'Speaking aloud' })
+
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.ok(levels.some(v => v > 0.1), `expected non-zero remote speaking level, got ${JSON.stringify(levels)}`)
+
+  session.close()
+  assert.equal(closedCtx, true)
 })

@@ -19,6 +19,7 @@ import Papa from 'papaparse'
 import { x as extractTar } from 'tar'
 
 const lock = JSON.parse(readFileSync(new URL('./primary-runtime.lock.json', import.meta.url), 'utf8'))
+const macPythonLauncher = fileURLToPath(new URL('./python-no-bytecode.c', import.meta.url))
 
 // The targets the lock pins, named by the platform and architecture electron-builder packs for.
 const RUNTIME_TARGET = {
@@ -159,6 +160,18 @@ async function pythonArchive(target, cache) {
   return downloadPrimaryRuntimeAsset(`https://github.com/astral-sh/python-build-standalone/releases/download/${lock.pythonRelease}/${encodeURIComponent(filename)}`, artifact.pythonSha256, cache)
 }
 
+function prepareMacPython(target, python) {
+  const version = lock.pythonVersion.split('.').slice(0, 2).join('.')
+  const arch = target === 'mac-arm64' ? 'arm64' : 'x86_64'
+  // Replace the versioned executable, not just an alias: PATH and sys.executable
+  // (including child Python processes) must both land on the same policy.
+  execFileSync('xcrun', ['--sdk', 'macosx', 'clang', '-arch', arch, '-mmacosx-version-min=13.0',
+    '-Os', '-Wall', '-Wextra', '-Werror', '-I', join(python, 'include', `python${version}`),
+    macPythonLauncher, join(python, 'lib', `libpython${version}.dylib`),
+    '-Wl,-rpath,@executable_path/../lib', '-o', join(python, 'bin', `python${version}`),
+  ], { stdio: 'inherit', timeout: 60_000 })
+}
+
 /**
  * Identify the inputs that assemble one target's payload, excluding unrelated target locks.
  * @param {keyof typeof lock.targets} target - Runtime target whose archives are installed.
@@ -166,10 +179,12 @@ async function pythonArchive(target, cache) {
  */
 function primaryRuntimePayloadDigest(target) {
   const { pythonVersion, pythonRelease, nodeVersion, wheels, pythonPackages } = lock
-  return createHash('sha256').update(JSON.stringify({
+  const digest = createHash('sha256').update(JSON.stringify({
     format: 7, target, pythonVersion, pythonRelease, nodeVersion,
     artifact: lock.targets[target], wheels, pythonPackages,
-  })).digest('hex')
+  }))
+  if (target.startsWith('mac-')) digest.update(readFileSync(macPythonLauncher))
+  return digest.digest('hex')
 }
 
 /**
@@ -295,6 +310,7 @@ export async function preparePrimaryRuntime(options) {
       writeFileSync(join(node, 'node_modules', 'README.txt'), 'Reserved for bundled Node packages.\n')
       await extractTar({ file: await pythonArchive(target, paths.downloads), cwd: dependencies })
       const entries = workspaceDependencyPaths(output, manifest)
+      if (manifest.platform === 'darwin') prepareMacPython(target, join(dependencies, 'python'))
       for (const wheel of [...artifact.wheels, ...lock.wheels]) {
         await unpackPrimaryRuntimeWheel(await downloadPrimaryRuntimeAsset(wheel.url, wheel.sha256, paths.downloads), entries.pythonPackages)
       }
@@ -309,6 +325,36 @@ export async function preparePrimaryRuntime(options) {
   }
   const assets = options.skillSource ?? join(dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-skill-office/package.json'))), 'assets')
   await prepareOfficeSkillAssets(assets, join(paths.runtime, 'office-skills'))
+  prepareCliWrapper(paths.runtime)
+}
+
+export function prepareCliWrapper(runtimeRoot) {
+  const binDir = join(runtimeRoot, 'bin')
+  mkdirSync(binDir, { recursive: true })
+  const sh = `#!/bin/sh
+DIR="$(cd "$(dirname "$0")" && pwd)"
+RES="$(cd "$DIR/.." && pwd)"
+NODE="$RES/primary-runtime/dependencies/node/bin/node"
+if [ ! -x "$NODE" ]; then
+  NODE="node"
+fi
+TARGET="$RES/app.asar.unpacked/node_modules/ds-bot/bin/dsbot-mem.mjs"
+if [ ! -f "$TARGET" ]; then
+  TARGET="$RES/node_modules/ds-bot/bin/dsbot-mem.mjs"
+fi
+exec "$NODE" "$TARGET" "$@"
+`
+  const cmd = `@echo off
+set "DIR=%~dp0"
+set "RES=%DIR%.."
+set "NODE=%RES%\\primary-runtime\\dependencies\\node\\node.exe"
+if not exist "%NODE%" set "NODE=node"
+set "TARGET=%RES%\\app.asar.unpacked\\node_modules\\ds-bot\\bin\\dsbot-mem.mjs"
+if not exist "%TARGET%" set "TARGET=%RES%\\node_modules\\ds-bot\\bin\\dsbot-mem.mjs"
+"%NODE%" "%TARGET%" %*
+`
+  writeFileSync(join(binDir, 'dsbot-mem'), sh, { mode: 0o755 })
+  writeFileSync(join(binDir, 'dsbot-mem.cmd'), cmd)
 }
 
 /**

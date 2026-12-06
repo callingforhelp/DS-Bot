@@ -51,6 +51,21 @@ async function startMock(t, extraEnv = {}) {
   })
 }
 
+test('code-mode smoke calls run_code only when offered and reports its result', async t => {
+  const url = await startMock(t)
+  const messages = [{ role: 'user', content: '代码模式烟测' }]
+  const off = await call(url, messages)
+  assert.equal(off.text, 'Code-mode is off.')
+  assert.deepEqual(off.tools, [])
+  const on = await call(url, messages, ['read', 'bash', 'run_code'])
+  assert.deepEqual(on.tools.map(tool => tool.name), ['run_code'])
+  fold(messages, on)
+  messages.at(-1).content[0].content = 'CODE_MODE_OK'
+  assert.equal((await call(url, messages, ['run_code'])).text, 'Code-mode ok: CODE_MODE_OK')
+  messages.at(-1).content[0].is_error = true
+  assert.equal((await call(url, messages, ['run_code'])).text, 'Code-mode failed: CODE_MODE_OK')
+})
+
 // "长任务 N [K]" adds about K×1000 characters per step, defaulting to 4. A missing K once
 // parsed as NaN, so every step after the opener silently sent no text block.
 test('长任务 writes text on every step when the step size is left out', async (t) => {
@@ -82,9 +97,9 @@ test('长任务 writes text on every step when the step size is left out', async
 // so the bench can watch a Bot wait for work it handed on.
 test('a Bot message hands work on with 转告 and takes its time with 慢慢做', async (t) => {
   const url = await startMock(t)
-  const tools = ['list_bots', 'message_bot']
-  const handed = await call(url, [{ role: 'user', content: '[Message from Chief]\n转告 Coder: 慢慢做 1' }], tools)
-  assert.deepEqual(handed.tools.map(used => used.name), ['message_bot'])
+  const tools = ['list_bots', 'delegate_work']
+  const handed = await call(url, [{ role: 'user', content: '[Work #W1 from Chief]\n转告 Coder: 慢慢做 1' }], tools)
+  assert.deepEqual(handed.tools.map(used => used.name), ['delegate_work'])
   const started = Date.now()
   const slow = await call(url, [{ role: 'user', content: '[Message from Writer]\n慢慢做 1' }], tools)
   assert.ok(Date.now() - started >= 1000)
@@ -113,4 +128,27 @@ test('mock triage E2E judges agree or disagree and recognize a command after a s
 
   const stale = await call(url, [{ role: 'user', content: 'New in its own chat with the user, oldest first:\nUser: 分诊测试 {"action":"vote","summary":"DISAGREE","routes":["quote","order_status"]}\nChief: 已处理。\nUser: Staff message\n' }], ['triage_cases'])
   assert.deepEqual(stale.tools, [])
+})
+
+test('mock-llm strips conversation-layer memory blocks and reads latest group Members line across turns', async (t) => {
+  const url = await startMock(t)
+
+  // Conversation-layer own/team memory snapshot merged ahead of a user command must not trigger list_bots.
+  const greeting = await call(url, [{
+    role: 'user',
+    content: [
+      { type: 'text', text: '## Your memory (MEMORY.md)\n(nothing saved yet)\n\n## Team memory, shared by every Bot (team/MEMORY.md)\n(nothing saved yet)' },
+      { type: 'text', text: '[Bot team setup]\nGreet the user.' },
+    ],
+  }], ['list_bots'])
+  assert.equal(greeting.tools.length, 0)
+  assert.match(greeting.text, /Where should I start\?/)
+
+  // On turn 2 of a group session where unchanged Members boilerplate is omitted, admin role still resolves from turn 1.
+  const groupAdmin = await call(url, [
+    { role: 'user', content: '[Group chat "Dev"]\nMembers: the user, Writer, Coder and you (admin).\n\nThis round so far:\nUser: 大家好' },
+    { role: 'assistant', content: '大家好！' },
+    { role: 'user', content: '[Group chat "Dev"]\n\nThis round so far:\nUser: 记住 产物放 out 目录' },
+  ], ['bot_remember', 'list_bots'])
+  assert.deepEqual(groupAdmin.tools.map(used => used.name), ['bot_remember'])
 })

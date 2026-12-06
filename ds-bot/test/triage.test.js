@@ -129,6 +129,7 @@ test('customer routing uses isolated specialist sessions and rejects control arg
     return targetSessions.get(key)
   }
   s.rt.openWork = (id, value) => openedWorks.push({ id, ...value })
+  s.rt.captureImOrigin = sessionId => ({ ...s.rt.customerIdentityOf(sessionId), binding: 'customer-binding' })
   s.rt.dropWork = id => droppedWorks.push(id)
   s.rt.deliver = async value => {
     if (value.fromPart === 'customer-C') throw new Error('delivery failed')
@@ -170,6 +171,9 @@ test('customer routing uses isolated specialist sessions and rejects control arg
     assert.equal(await s.rt.dispatchCustomerRoute(sessionId, { to: 'triage_test_quote', message: `Please help ${sessionId}` }), sessionId === 'customer-C'
       ? 'The case could not be sent to the support team. Please contact them directly.'
       : 'Your case has been sent to the support team.')
+    const delivered = deliveries.length
+    await s.rt.dispatchCustomerRoute(sessionId, { to: 'triage_test_quote', message: 'Duplicate must not send again' })
+    assert.equal(deliveries.length, delivered)
     s.replies([new Error('judge offline'), new Error('judge offline')])
     const reVote = await s.call({ action: 'vote', summary: `Re-vote ${sessionId}`, routes: ['triage_test_quote', 'triage_test_after_sales'] }, sessionId)
     assert.equal(reVote.decision, 'handoff')
@@ -185,7 +189,17 @@ test('customer routing uses isolated specialist sessions and rejects control arg
   assert.match(deliveries[0].text, /quotations/)
   assert.doesNotMatch(JSON.stringify(deliveries), /STAFF_SENTINEL|model-id|private staff context/)
   assert.equal(openedWorks.length, 3)
+  assert.deepEqual(openedWorks.map(work => work.imOrigin), identities.map(([, identity]) => ({ ...identity, binding: 'customer-binding' })))
   assert.deepEqual(droppedWorks, [openedWorks[2].id])
+  s.replies([
+    { route: 'triage_test_quote', confidence: 0.95, reason: 'Request needs a quotation' },
+    { route: 'triage_test_quote', confidence: 0.9, reason: 'The customer asks for pricing' },
+  ])
+  await s.call({ action: 'vote', summary: 'quotation request', routes: ['triage_test_quote', 'triage_test_after_sales'] }, 'customer-A')
+  s.rt.captureImOrigin = () => ({ connId: 'staff-connection', chatKey: 'staff-chat' })
+  assert.equal(await s.rt.dispatchCustomerRoute('customer-A', { to: 'triage_test_quote', message: 'Must not inherit staff origin' }), undefined)
+  assert.equal(openedWorks.length, 3)
+  assert.equal(deliveries.length, 2)
 })
 
 test('new customer votes revoke unused grants even when preparation or validation fails', async (t) => {
@@ -241,7 +255,7 @@ test('staff votes may route to a local specialist while customer votes hand off'
   const staff = await s.call({ action: 'vote', summary: 'Staff request', routes }, 'staff')
   assert.equal(staff.decision, 'route')
   assert.equal(staff.delivery.target, target.name)
-  assert.equal(staff.delivery.method, 'message_bot')
+  assert.equal(staff.delivery.method, 'delegate_work')
 
   const sessionId = 'customer-local'
   s.customer(sessionId, { connId: 'conn-local', chatKey: 'chat-local' })
@@ -359,7 +373,7 @@ test('staff group votes hand off outside targets but keep main-chat destinations
   const member = await s.call({ action: 'vote', summary: 'Group member request', routes }, sessionId)
   assert.equal(member.decision, 'route')
   assert.equal(member.delivery.target, 'Group member')
-  assert.equal(member.delivery.method, 'message_bot')
+  assert.equal(member.delivery.method, 'delegate_work')
 })
 
 test('triage judge config validates refs and thresholds and persists atomically', async (t) => {
@@ -483,7 +497,7 @@ test('registry voting delivers only configured DS Bot targets and hands off Devi
   await s.call({ action: 'types', type_action: 'edit', type: 'quote', target: 'Sales' })
   result = await call()
   assert.equal(result.decision, 'route')
-  assert.deepEqual(result.delivery, { runtime: 'ds-bot', target: 'Sales', permission: 'restricted', method: 'message_bot' })
+  assert.deepEqual(result.delivery, { runtime: 'ds-bot', target: 'Sales', permission: 'restricted', method: 'delegate_work' })
   await s.call({ action: 'types', type_action: 'edit', type: 'quote', runtime: 'devin', target: 'bot-test' })
   result = await call()
   assert.equal(result.decision, 'handoff')

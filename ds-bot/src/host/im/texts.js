@@ -1,6 +1,10 @@
 export function imTexts(values = {}) {
   return {
     en: {
+      backgrounded: 'Moved the current turn to the background. Send a new message whenever you are ready.',
+      backgroundGroupOnly: 'Moving a turn to the background is only available in a Bot private chat.',
+      backgroundFailed: 'Could not move the current turn to the background right now.',
+      steerUsage: 'Write a message after /steer.',
       requested: 'A connection request was sent to DS Bot; allow it in Settings → IM on the computer.',
       unbound: 'This IM bot is not bound to a Bot yet; pick one in DS Bot Settings → IM.',
       unboundGroup: 'This group is not bound yet; pick a group or a Bot for it in DS Bot Settings → IM.',
@@ -26,6 +30,10 @@ export function imTexts(values = {}) {
       reject: 'Reject',
     },
     zh: {
+      backgrounded: '已将当前工作转到后台，现在可以继续发新消息。',
+      backgroundGroupOnly: '转到后台仅支持 Bot 私聊。',
+      backgroundFailed: '当前暂时无法将这一轮转到后台。',
+      steerUsage: '请在 /steer 后写要插话的内容。',
       requested: '已向 DS Bot 发出连接请求，请在电脑上的 DS Bot 设置 → IM 里允许。',
       unbound: '这个 IM 机器人还没绑定 Bot，请在 DS Bot 设置 → IM 里选一个。',
       unboundGroup: '这个群还没绑定，请在 DS Bot 设置 → IM 里给它选一个群或 Bot。',
@@ -51,6 +59,10 @@ export function imTexts(values = {}) {
       reject: '拒绝',
     },
     'zh-TW': {
+      backgrounded: '已將目前工作轉到背景，現在可以繼續發新訊息。',
+      backgroundGroupOnly: '轉到背景僅支援 Bot 私聊。',
+      backgroundFailed: '目前暫時無法將這一輪轉到背景。',
+      steerUsage: '請在 /steer 後寫要插話的內容。',
       requested: '已向 DS Bot 發出連線請求，請在電腦上的 DS Bot 設定 → IM 裡允許。',
       unbound: '這個 IM 機器人還沒綁定 Bot，請在 DS Bot 設定 → IM 裡選一個。',
       unboundGroup: '這個群還沒綁定，請在 DS Bot 設定 → IM 裡給它選一個群或 Bot。',
@@ -76,6 +88,10 @@ export function imTexts(values = {}) {
       reject: '拒絕',
     },
     ja: {
+      backgrounded: '現在の作業をバックグラウンドへ移動しました。新しいメッセージを送れます。',
+      backgroundGroupOnly: 'バックグラウンドへの移動は Bot との個別チャットでのみ使えます。',
+      backgroundFailed: '今は現在のターンをバックグラウンドへ移動できません。',
+      steerUsage: '/steer の後にメッセージを入力してください。',
       requested: 'DS Bot に接続リクエストを送信しました。PC の DS Bot 設定 → IM で許可してください。',
       unbound: 'この IM ボットはまだ Bot に紐付けられていません。DS Bot 設定 → IM で選択してください。',
       unboundGroup: 'このグループはまだ紐付けられていません。DS Bot 設定 → IM でグループまたは Bot を選択してください。',
@@ -101,6 +117,10 @@ export function imTexts(values = {}) {
       reject: '拒否',
     },
     ko: {
+      backgrounded: '현재 작업을 백그라운드로 옮겼습니다. 새 메시지를 보낼 수 있습니다.',
+      backgroundGroupOnly: '백그라운드로 옮기기는 Bot 개인 채팅에서만 사용할 수 있습니다.',
+      backgroundFailed: '지금은 현재 턴을 백그라운드로 옮길 수 없습니다.',
+      steerUsage: '/steer 뒤에 보낼 메시지를 입력해 주세요.',
       requested: 'DS Bot에 연결 요청을 보냈습니다. 컴퓨터의 DS Bot 설정 → IM에서 허용해 주세요.',
       unbound: '이 IM 봇은 아직 Bot에 연결되지 않았습니다. DS Bot 설정 → IM에서 선택해 주세요.',
       unboundGroup: '이 그룹은 아직 연결되지 않았습니다. DS Bot 설정 → IM에서 그룹이나 Bot을 선택해 주세요.',
@@ -126,6 +146,10 @@ export function imTexts(values = {}) {
       reject: '거부',
     },
     es: {
+      backgrounded: 'El turno actual pasó a segundo plano. Puedes enviar un nuevo mensaje cuando quieras.',
+      backgroundGroupOnly: 'Pasar un turno a segundo plano solo está disponible en un chat privado con un Bot.',
+      backgroundFailed: 'No se pudo pasar el turno actual a segundo plano ahora mismo.',
+      steerUsage: 'Escribe un mensaje después de /steer.',
       requested: 'Se envió una solicitud de conexión a DS Bot; permítela en Ajustes → IM en el ordenador.',
       unbound: 'Este bot de IM aún no está vinculado a un Bot; elige uno en Ajustes de DS Bot → IM.',
       unboundGroup: 'Este grupo aún no está vinculado; elige un grupo o un Bot en Ajustes de DS Bot → IM.',
@@ -151,6 +175,10 @@ export function imTexts(values = {}) {
       reject: 'Rechazar',
     },
     fr: {
+      backgrounded: 'Le tour en cours a été déplacé en arrière-plan. Vous pouvez envoyer un nouveau message.',
+      backgroundGroupOnly: 'Le déplacement en arrière-plan n’est disponible que dans une discussion privée avec un Bot.',
+      backgroundFailed: 'Impossible de déplacer le tour en cours en arrière-plan pour le moment.',
+      steerUsage: 'Écrivez un message après /steer.',
       requested: 'Une demande de connexion a été envoyée à DS Bot ; autorisez-la dans Paramètres → IM sur l’ordinateur.',
       unbound: 'Ce bot IM n’est pas encore lié à un Bot ; choisissez-en un dans Paramètres DS Bot → IM.',
       unboundGroup: 'Ce groupe n’est pas encore lié ; choisissez un groupe ou un Bot dans Paramètres DS Bot → IM.',
@@ -176,6 +204,10 @@ export function imTexts(values = {}) {
       reject: 'Refuser',
     },
     de: {
+      backgrounded: 'Der aktuelle Durchlauf wurde in den Hintergrund verschoben. Du kannst jetzt eine neue Nachricht senden.',
+      backgroundGroupOnly: 'Das Verschieben in den Hintergrund ist nur im Einzelchat mit einem Bot verfügbar.',
+      backgroundFailed: 'Der aktuelle Durchlauf kann gerade nicht in den Hintergrund verschoben werden.',
+      steerUsage: 'Schreibe eine Nachricht nach /steer.',
       requested: 'Eine Verbindungsanfrage wurde an DS Bot gesendet; erlaube sie am Computer unter Einstellungen → IM.',
       unbound: 'Dieser IM-Bot ist noch keinem Bot zugewiesen; wähle einen in den DS Bot-Einstellungen → IM.',
       unboundGroup: 'Diese Gruppe ist noch nicht zugewiesen; wähle eine Gruppe oder einen Bot in den DS Bot-Einstellungen → IM.',

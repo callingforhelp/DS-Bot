@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { SIDE_MARKER } from '../src/host/side.js'
 import { fakeContext } from './fake-ctx.js'
+import { captureStreamListeners } from './listener-owner.js'
 
 const user = text => ({ role: 'user', content: [{ type: 'text', text }] })
 const assistant = (...blocks) => ({ role: 'assistant', content: blocks })
@@ -174,6 +175,7 @@ async function setup({ state = team(), scripts = [], gate = false, messages, seq
   let route
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => { route = options; return register(options) }
+  const streamListener = captureStreamListeners(ctx)
   const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
   let notices = 0
   const saved = rt.stateSaved
@@ -189,7 +191,7 @@ async function setup({ state = team(), scripts = [], gate = false, messages, seq
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { home, ctx, rt, session, sessions, header, toolHistory, requests, resolved, gates, call: callEndpoint, notices: () => notices, stop: stopRuntime }
+  return { home, ctx, rt, streamListener, session, sessions, header, toolHistory, requests, resolved, gates, call: callEndpoint, notices: () => notices, stop: stopRuntime }
 }
 
 const chatsOf = (rt, botId = 'b1') => rt.sideView?.()[botId] ?? []
@@ -281,7 +283,7 @@ test('a side question answers from a snapshot and writes nothing into the sessio
   const file = chatsFile(env.home)
   assert.equal(file.length, 1)
   assert.equal(file[0].entries[0].status, 'done')
-  const meter = env.ctx.listeners.get('llm/stream').at(-1)
+  const meter = env.streamListener('usage')
   for (const options of requests) {
     for await (const chunk of meter(options, async function* () {
       yield { type: 'usage', usage: { inputTokens: 12, outputTokens: 3 } }

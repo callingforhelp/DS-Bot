@@ -122,6 +122,7 @@ async function start({ fail = {}, services = {}, home: reuse, state: seed = TEAM
     sessionController: {
       create: async (options) => {
         if (fail.create) throw errorOf(fail.create)
+        await fail.beforeCreate?.()
         const sessionId = `s${created.length + 1}`
         created.push(options)
         cwds.set(sessionId, options.cwd ?? team)
@@ -203,8 +204,9 @@ const moveWriter = async (host, input, step = 2) => {
 }
 
 test('a move that fails while the plugin unloads hands its input back to the part it left', async (t) => {
-  // The first flush writes the fresh part's handoff; the second moves the input.
-  const fail = { flush: 2 }
+  // Flush 1 checkpoints the parked input on the old part, flush 2 writes the fresh
+  // part's handoff, and flush 3 moves the input.
+  const fail = { flush: 3 }
   const host = await start({ fail, services })
   t.after(host.stop)
   host.agentOf('b').inbox.nextTurn.push(said('h1', 'waiting input', 'e-held'))
@@ -255,6 +257,24 @@ test('a move that never started keeps carry and one pause note in the inbox; a r
   assert.deepEqual(host.state().switching, {})
 })
 
+test('forwarded input with a routing admission is checked again before delivery', async (t) => {
+  const host = await start({ services })
+  t.after(host.stop)
+  const routed = said('m1', 'held bot work', 'e-routed')
+  routed.source.routing = { key: 'routing-key', sender: 'a', recipient: 'b', task: 'task-1', hops: 1 }
+  const dropped = []
+  host.rt.botResponse = {
+    ...host.rt.botResponse,
+    permitted: () => ({ allow: false, reason: 'revoked' }),
+  }
+  host.rt.dropWork = (exchangeId) => dropped.push(exchangeId)
+  await moveWriter(host, [routed])
+  await until(() => host.state().bots.b.sessionId === 's1' && host.state().switching?.b === undefined)
+  const forwarded = host.agentOf('s1').calls.filter(([kind]) => kind === 'followup' || kind === 'inject').map(([, message]) => text(message))
+  assert.equal(forwarded.includes('held bot work'), false)
+  assert.deepEqual(dropped, ['e-routed'])
+})
+
 test('an ordinary failure during the move is still a warning, not the unload note', async (t) => {
   const fail = { create: new Error('disk full'), flush: new Error('disk full') }
   const host = await start({ fail, services })
@@ -290,7 +310,7 @@ test('an ordinary failure in the move that never started wakes the part at once'
 })
 
 test('a marked earlier part hands its kept input on after a restart, once, and is archived', async (t) => {
-  const fail = { flush: 2 }
+  const fail = { flush: 3 }
   const host = await start({ fail, services })
   host.agentOf('b').inbox.nextTurn.push(said('h1', 'waiting input', 'e-held'))
   await moveWriter(host, [said('m1', 'Now build it', 'e-carry')])
@@ -360,6 +380,54 @@ test('an earlier part is stopped only after its tasks moved to the fresh part', 
   assert.deepEqual(order, [['move', 'b', 's1'], ['archive', 'b']])
 })
 
+test('a part switch carries a reminder arriving from a pruned task', async (t) => {
+  const reminder = { id: 'reminder', status: 'active', target: { kind: 'session', sessionId: 'pruned' } }
+  const editStarted = Promise.withResolvers()
+  const releaseEdit = Promise.withResolvers()
+  const editFinished = Promise.withResolvers()
+  const schedule = {
+    catalog: async () => reminder.status === 'ended' ? [] : [{ ...reminder }],
+    edit: async ({ patch }) => {
+      if (patch.target.sessionId === 'b') {
+        editStarted.resolve()
+        await releaseEdit.promise
+      }
+      reminder.target = patch.target
+      if (patch.target.sessionId === 'b') editFinished.resolve()
+    },
+  }
+  const host = await start({ services: { ...services, schedule } })
+  t.after(async () => { releaseEdit.resolve(); await host.stop() })
+  const switchMoveStarted = Promise.withResolvers()
+  const moveSchedules = host.rt.moveSchedules
+  host.rt.moveSchedules = (from, ...args) => {
+    if (from === 'b') switchMoveStarted.resolve()
+    return moveSchedules(from, ...args)
+  }
+  const archive = host.ctx.workspaceRegistry.archiveSession
+  host.ctx.workspaceRegistry.archiveSession = async (id, options) => {
+    if (id === 'b' && options?.stopActivity) {
+      await editFinished.promise
+      if (reminder.target.sessionId === id) reminder.status = 'ended'
+    }
+    return archive(id, options)
+  }
+  host.rt.state.retiredTasks = [{ botId: 'b', sessionIds: ['pruned'] }]
+  const retirement = host.rt.retireTasks()
+  await editStarted.promise
+  await moveWriter(host, [])
+  await switchMoveStarted.promise
+  await new Promise(resolve => setImmediate(resolve))
+  releaseEdit.resolve()
+
+  await retirement
+  await until(() => host.archived.some(([id]) => id === 'b'))
+  await host.rt.retireTasks()
+  assert.equal(reminder.status, 'active')
+  assert.equal(reminder.target.sessionId, 's1')
+  assert.ok(host.archived.some(([id]) => id === 'pruned'))
+})
+
 test('a failed task move leaves the earlier part unarchived and marked for retry', async (t) => {
   const host = await start({ services })
   t.after(host.stop)
@@ -374,6 +442,26 @@ test('a failed task move leaves the earlier part unarchived and marked for retry
   await host.rt.heldBack()
   assert.deepEqual(host.archived, [['b', { stopActivity: true }]])
   assert.deepEqual(host.state().switching, {})
+})
+
+test('a switch stops an earlier part when deleting a copied legacy reminder fails', async (t) => {
+  const reminder = { id: 'reminder', kind: 'every', title: 'Check in', prompt: 'Check', everySeconds: 3600 }
+  const copies = []
+  const schedule = {
+    list: async ({ sessionId }) => sessionId === 'b' ? [reminder] : [],
+    create: async (sessionId, request) => {
+      copies.push({ sessionId, request })
+      return { id: 'copy' }
+    },
+    delete: async () => { throw new Error('Temporary deletion failure') },
+  }
+  const host = await start({ services: { ...services, schedule } })
+  t.after(host.stop)
+  await moveWriter(host, [])
+  await until(() => host.state().bots.b.sessionId === 's1' && Object.keys(host.state().switching).length === 0)
+  assert.deepEqual(host.archived, [['b', { stopActivity: true }]])
+  assert.deepEqual(copies, [{ sessionId: 's1', request: { title: 'Check in', prompt: 'Check', every_seconds: 3600 } }])
+  assert.equal(host.state().legacyScheduleMoves, undefined)
 })
 
 test('unmarked earlier parts are never resolved by the restart pass', async (t) => {
@@ -590,4 +678,54 @@ test('a configured small output limit is an ordinary cutoff, including reasoning
   }
   assert.equal(host.state().bots.b.sessionId, 'b')
   assert.deepEqual(host.created, [])
+})
+
+test('in-flight Bot part switch keeps exact unread result, scoped task approvals and held input independent', async t => {
+  const seed = structuredClone(TEAM)
+  seed.rooms.r = { id: 'r', name: 'Group', sessionId: 'relay', members: ['b'], sessions: { b: 'group-b' }, createdAt: 1 }
+  const resultNotice = 'f'.repeat(24)
+  seed.bots.b.tasks = [
+    { id: 'own-task', title: 'Identical task', sessionId: 'own-worker', status: 'running', startedAt: 1 },
+    { id: 'group-task', title: 'Identical task', sessionId: 'group-worker', roomId: 'r', status: 'running', startedAt: 2 },
+    { id: 'result', title: 'Exact result', sessionId: 'result-worker', status: 'completed', startedAt: 3, endedAt: 4, resultNotice, resultUnread: true, needsFollowUp: true },
+  ]
+  let entered, resume
+  const creating = new Promise(resolve => { entered = resolve })
+  const paused = new Promise(resolve => { resume = resolve })
+  const host = await start({ state: seed, services, fail: { beforeCreate: () => { entered(); return paused } } })
+  t.after(host.stop)
+  const guard = new AbortController()
+  try {
+    const ask = host.ctx.listeners.get('approval/request')[0]
+    const request = id => ask({ agent: host.agentOf(id), toolName: 'synthetic-no-operation', reason: 'Fixture only', signal: guard.signal }, () => assert.fail('expected native approval'))
+    const own = request('own-worker')
+    const group = request('group-worker')
+    await until(() => host.rt.approvalsView().length === 2)
+    const ownCard = host.rt.approvalsView().find(c => c.taskId === 'own-task')
+    const groupCard = host.rt.approvalsView().find(c => c.taskId === 'group-task')
+    assert.ok(ownCard && groupCard && ownCard.id !== groupCard.id)
+    await moveWriter(host, [said('in-flight-input', 'keep this once', 'e-in-flight')])
+    await creating
+    assert.equal(host.state().bots.b.sessionId, 'b')
+    assert.equal((await host.call('bot-task-opened', { botId: 'b', taskId: 'result', roomId: 'r', resultNotice })).ok, false)
+    assert.equal((await host.call('bot-task-opened', { botId: 'b', taskId: 'result', resultNotice: 'stale' })).ok, false)
+    assert.equal(host.rt.botOf('b').tasks.find(task => task.id === 'result').resultUnread, true)
+    assert.equal((await host.call('bot-task-opened', { botId: 'b', taskId: 'result', resultNotice })).ok, true)
+    assert.equal(host.rt.botOf('b').tasks.find(task => task.id === 'result').needsFollowUp, true)
+    assert.equal((await host.call('approval-answer', { id: ownCard.id, taskId: groupCard.taskId, choice: 'allow' })).ok, true)
+    assert.equal(await own, 'allowed-once')
+    assert.deepEqual(host.rt.approvalsView().map(c => c.taskId), ['group-task'])
+    resume()
+    await until(() => host.state().bots.b.sessionId === 's1' && host.state().switching?.b === undefined)
+    const delivered = host.agentOf('s1').calls.filter(([, message]) => message.source?.exchangeId === 'e-in-flight')
+    assert.equal(delivered.length, 1)
+    assert.deepEqual(host.rt.approvalsView().map(c => c.id), [groupCard.id])
+    assert.equal(host.state().bots.b.tasks.find(task => task.id === 'result').resultUnread, false)
+    assert.deepEqual(host.state().artifacts ?? {}, {})
+    guard.abort()
+    assert.equal(await group, 'cancelled')
+  } finally {
+    resume()
+    guard.abort()
+  }
 })

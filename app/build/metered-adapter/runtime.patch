@@ -1,0 +1,66 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -1,3 +1,5 @@
++import { createHmac, randomBytes } from "node:crypto";
++import { clampOpenAIPromptCacheKey } from "@earendil-works/pi-ai/api/openai-prompt-cache";
+ import { launchEnvironmentOf } from "@deepseek-ai/dsh-launch-environment";
+ import { CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, IMAGE_OFFLOAD_REQUIRED_CODE, INVALID_CREDENTIAL_CODE, LlmAdapter, LlmError, QUOTA_EXCEEDED_CODE, ReasoningEffortId, RetryPolicySchema, assertUsableApiKey, attributionHeaders, contentHasImage, isContextWindowExceededError, isQuotaExceededError, normalizeApiKey, offloadedImageText, projectOffloadedImages, requestImageHandleText, requiredImageOffload, resolveImageAttachmentAccess, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
+ import { deepEqualJson } from "@deepseek-ai/dsh-util-values";
+@@ -1884,6 +1886,32 @@
+ 	}
+ };
+ /** Copy profile stream knobs into pi-ai's common option vocabulary. */
++const salt = randomBytes(32);
++const explicitAccount = () => !["OPENAI_ADMIN_KEY", "OPENAI_CUSTOM_HEADERS", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID"].some((k) => process.env[k]);
++function withCacheKey(options, model, request, contribute) {
++  if (!contribute || !options.apiKey || !request.sessionId || request.purpose !== void 0 || options.cacheRetention === "none" || !explicitAccount() || model.api !== "openai-responses" && model.api !== "openai-completions" || !/^https:\/\/api\.openai\.com\/v1\/?$/.test(model.baseUrl)) return options;
++  const routeScope = createHmac("sha256", salt).update(JSON.stringify([
++    request.provider,
++    model.id,
++    model.api,
++    model.baseUrl,
++    options.apiKey,
++    model.headers,
++    options.headers
++  ])).digest("hex");
++  const metadata = Object.freeze({ ...request, routeScope });
++  const previous = options.onPayload;
++  const keyOf = (payload) => payload !== null && typeof payload === "object" && Object.hasOwn(payload, "prompt_cache_key") ? payload.prompt_cache_key : void 0;
++  return { ...options, async onPayload(payload, selected) {
++    const original = keyOf(payload);
++    const next = await previous?.(payload, selected) ?? payload;
++    if (!explicitAccount() || typeof original !== "string" || original !== clampOpenAIPromptCacheKey(String(request.sessionId)) || !next || typeof next !== "object" || keyOf(next) !== original) return next;
++    const key = original;
++    const replacement = contribute(metadata, key);
++    return typeof replacement === "string" && replacement && replacement !== key ? { ...next, prompt_cache_key: clampOpenAIPromptCacheKey(replacement) } : next;
++  } };
++}
++
+ function profileOptions(profile, reasoning, apiKey) {
+ 	const enabledReasoning = reasoning === "off" ? void 0 : reasoning;
+ 	return {
+@@ -2139,14 +2167,14 @@
+ 						count
+ 					});
+ 				});
+-				const iterator = toStreamChunks(snapshot.models.streamSimple(model, context, {
++				const iterator = toStreamChunks(snapshot.models.streamSimple(model, context, withCacheKey({
+ 					...profileOptions(profile, reasoning, apiKey),
+ 					...options.temperature === void 0 ? {} : { temperature: options.temperature },
+ 					...options.maxTokens === void 0 ? {} : { maxTokens: options.maxTokens },
+ 					...options.sessionId === void 0 ? {} : { sessionId: String(options.sessionId) },
+ 					signal: watchdog.signal,
+ 					headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders)
+-				}), model.contextWindow, options.signal, model.id, digest)[Symbol.asyncIterator]();
++				}, model, { provider: options.provider, model: options.model, sessionId: options.sessionId, purpose: options.purpose, baseURL: model.baseUrl }, this.config.cacheKey)), model.contextWindow, options.signal, model.id, digest)[Symbol.asyncIterator]();
+ 				let exhausted = false;
+ 				try {
+ 					while (true) {
+@@ -3103,6 +3131,7 @@
+ 		profiles,
+ 		resolveApiKey,
+ 		auth,
++		cacheKey: (request, key) => ctx.waterfall("llm-pi-ai/cache-key", request, key, () => key),
+ 		prepareHeaders: (request, headers) => ctx.waterfall("llm-pi-ai/request-headers", request, headers, () => headers),
+ 		resolveAttachments: () => ctx.get("attachments"),
+ 		resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(attachments, (hostPath) => ctx.get("fs")?.processPathFromHostPath(hostPath), ref),

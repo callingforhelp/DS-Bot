@@ -88,15 +88,25 @@ export async function openCapture() {
   } catch (error) {
     throw captureError(error?.name === 'NotAllowedError' ? 'blocked' : 'failed', error)
   }
-  const audio = new AudioContext()
-  const analyser = audio.createAnalyser()
-  analyser.fftSize = 512
-  audio.createMediaStreamSource(stream).connect(analyser)
-  const frame = new Float32Array(analyser.fftSize)
-  const recorder = new MediaRecorder(stream)
+  let audio = null
+  let analyser
+  let frame
+  let recorder
   const chunks = []
-  recorder.ondataavailable = (event) => { if (event.data.size > 0) chunks.push(event.data) }
-  recorder.start()
+  try {
+    audio = new AudioContext()
+    analyser = audio.createAnalyser()
+    analyser.fftSize = 512
+    audio.createMediaStreamSource(stream).connect(analyser)
+    frame = new Float32Array(analyser.fftSize)
+    recorder = new MediaRecorder(stream)
+    recorder.ondataavailable = (event) => { if (event.data.size > 0) chunks.push(event.data) }
+    recorder.start()
+  } catch (error) {
+    stream.getTracks().forEach(track => track.stop())
+    void audio?.close().catch(() => {})
+    throw error
+  }
   let closed = false
   const close = () => {
     if (closed) return
@@ -151,6 +161,20 @@ export function closingReplyText(chat, turn) {
   if (closing === undefined) return undefined
   if (closing === null) return ''
   return (closing.blocks ?? []).filter(block => block.kind === 'text' && block.text.trim() !== '').map(block => block.text).join('\n\n')
+}
+
+// The durable prompt rpc identity of one admitted user input, read from the
+// chat view's materialized nodes. undefined until that input enters a turn.
+export function turnForRequest(chat, requestId) {
+  if (typeof requestId !== 'string' || requestId === '') return undefined
+  for (const key of chat?.order ?? []) {
+    const node = chat?.nodes?.get?.(key)
+    const source = node?.data?.source
+    if (source?.kind !== 'user' || source.rpcId !== requestId) continue
+    const location = node?.location
+    if ((location?.kind === 'turn' || location?.kind === 'step') && Number.isInteger(location.turn?.turn)) return location.turn.turn
+  }
+  return undefined
 }
 
 // Voice activity on the loudness of each animation frame: speech starts above

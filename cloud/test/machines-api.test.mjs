@@ -18,7 +18,7 @@ const principals = {
   alice: { secret: 'alice-secret-at-least-32-chars-long!', tenants: ['t1'], scopes: ['read-only'], role: 'user' },
   bob: { secret: 'bob-secret-at-least-32-chars-long-!!', tenants: ['t2'], scopes: ['read-only'], role: 'user' },
   acme: { secret: 'acme-secret-at-least-32-chars-long!', tenants: ['acme', 'acme-prod'], scopes: ['read-only'], role: 'user' },
-  worker: { secret: 'worker-secret-at-least-32-chars-long', tenants: ['t1', 't2'], scopes: [], role: 'worker' },
+  worker: { secret: 'test-worker-secret-at-least-32-chars-long', tenants: ['t1', 't2'], scopes: [], role: 'worker' },
 }
 
 let db

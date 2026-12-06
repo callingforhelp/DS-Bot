@@ -40,7 +40,7 @@ const until = async (check, label, ms = 4000) => {
   }
 }
 
-async function bootBot(t, { provider, model, contextWindow, defaultMaxTokens, onTurn, stewardAction }) {
+async function bootBot(t, { provider, model, contextWindow, defaultMaxTokens, onTurn, stewardAction, config = {} }) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-1409-'))
   const root = new Context()
   await mountAgentLoopTestDependencies(root)
@@ -161,7 +161,7 @@ async function bootBot(t, { provider, model, contextWindow, defaultMaxTokens, on
   }))
 
   const warnings = []
-  const rt = createRuntime(root, { home })
+  const rt = createRuntime(root, { home, ...config })
   rt.warn = (...args) => warnings.push(args.join(' '))
   await rt.load()
   const { agent } = await agents.create({
@@ -193,30 +193,35 @@ async function bootBot(t, { provider, model, contextWindow, defaultMaxTokens, on
 }
 
 test('a post-compaction TokenMeter overestimate calibrated down by real usage does not block checkContext past lines.check', async (t) => {
-  // DeepSeek 1M window + 256K reserve -> check line capped at DEFAULT_CHECK_TOKENS (380,000), check/4 = 95,000.
+  // DeepSeek 1M window + 256K reserve -> usable 792,576, check line 634,060 (0.8 * usable), check/4 = 158,515.
   const usages = [
-    { inputTokens: 1105, cacheReadTokens: 185_000, outputTokens: 874 }, // T1
-    { inputTokens: 1105, cacheReadTokens: 390_000, outputTokens: 874 }, // T2 crosses 380K -> compact leaves ~337K overestimate
+    { inputTokens: 1105, cacheReadTokens: 310_000, outputTokens: 874 }, // T1
+    { inputTokens: 1105, cacheReadTokens: 645_000, outputTokens: 874 }, // T2 crosses 634K -> compact leaves ~585K overestimate
     { inputTokens: 1105, cacheReadTokens: 100_000, outputTokens: 874 }, // T3 real usage drops to ~102K
-    { inputTokens: 1105, cacheReadTokens: 390_000, outputTokens: 874 }, // T4 grows back past 380K (< 337K + 95K = 432K)
+    { inputTokens: 1105, cacheReadTokens: 645_000, outputTokens: 874 }, // T4 grows back past 634K (< 585K + 158K = 743K)
   ]
   const { rt, agents, calls, warnings, runTurn, tokenMeter, agent } = await bootBot(t, {
     provider: 'deepseek-official',
     model: 'deepseek-flash',
     contextWindow: 1_048_576,
     defaultMaxTokens: 256_000,
+    // This case exercises the ratio-based line, not the default 380K ceiling.
+    config: { checkTokens: 1_048_576 },
     stewardAction: n => (n === 1 ? 'compact' : 'switch'),
     onTurn: step => ({ usage: usages[step - 1] }),
   })
 
-  // Large CJK turns make CHARS_PER_TOKEN=4 undercount removed content so immediate post-compact totalTokens stays ~337K.
+  assert.equal((await rt.contextRuntime.linesForSession(agent.session)).check, 634_060)
+
+  // Large CJK turns make CHARS_PER_TOKEN=4 undercount removed content so immediate post-compact totalTokens stays ~585K.
   await runTurn('你'.repeat(200_000))
   await runTurn('好'.repeat(20_000))
   await until(() => calls.some(c => c.kind === 'checkpoint'), 'initial checkpoint')
+  await until(() => rt.contextRuntime.partBaseOf('m1') > 500_000, 'checkpoint committed and part base set')
   assert.equal(rt.chatOf('m1'), 'm1')
-  assert.ok(tokenMeter.measure(agent.session).totalTokens > 300_000)
+  assert.ok(tokenMeter.measure(agent.session).totalTokens > 500_000)
 
-  // Next turn reports true compacted usage (~102K), then conversation grows past 380K again.
+  // Next turn reports true compacted usage (~102K), then conversation grows past 634K again.
   await runTurn('continue after checkpoint')
   await until(() => tokenMeter.measure(agent.session).totalTokens < 150_000, 'recalibrated usage')
 
