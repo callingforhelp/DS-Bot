@@ -3,6 +3,8 @@
 //
 // Turn tracking: which turns were triggered by another Bot, and what they said.
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { HANDOFF_ACK, isSilentTurnText, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS } from './constants.js'
@@ -419,9 +421,28 @@ export function install(rt) {
   const subagentContinuousOwners = new Map()
   const SUBAGENT_OWNERS_MAX = 500
   // A run-ID-less settlement notice cannot be told from the next one by its content; its
-  // message id can. A replay of the same message (a restored inbox, a repeated event) must
-  // settle its invocation once, not again against a later one (CM-9DCF-05).
+  // message id can. A replay of the same message (a restored inbox, a repeated event, a
+  // reload) must settle its invocation once, not again against a later one (CM-9DCF-05).
+  // The ids are kept in a small file so a reload does not forget them.
+  const noticeFile = join(rt.home, 'settled-notices.json')
   const settledNoticeIds = new Set()
+  try {
+    const saved = JSON.parse(readFileSync(noticeFile, 'utf8'))
+    if (Array.isArray(saved)) for (const key of saved) if (typeof key === 'string' && key !== '') settledNoticeIds.add(key)
+  } catch {
+    // No file, or an unreadable one: no notice has been settled yet.
+  }
+  const saveNoticeIds = () => {
+    if (rt.readOnly?.() !== undefined) return
+    try {
+      mkdirSync(rt.home, { recursive: true })
+      const temp = `${noticeFile}.${process.pid}.tmp`
+      writeFileSync(temp, JSON.stringify([...settledNoticeIds]), 'utf8')
+      renameSync(temp, noticeFile)
+    } catch (error) {
+      rt.warn?.('ds-bot: noting settled notices failed: %s', error)
+    }
+  }
   const noticeReplayed = (parentId, source, messageId) => {
     if (source?.kind !== 'subagent-settled' || typeof messageId !== 'string' || messageId === '') return false
     if ((typeof source.runId === 'string' && source.runId !== '') || (typeof source.subagentRunId === 'string' && source.subagentRunId !== '')) return false
@@ -429,6 +450,7 @@ export function install(rt) {
     if (settledNoticeIds.has(key)) return true
     settledNoticeIds.add(key)
     while (settledNoticeIds.size > SUBAGENT_OWNERS_MAX) settledNoticeIds.delete(settledNoticeIds.values().next().value)
+    saveNoticeIds()
     return false
   }
   const seenSubagentChildren = new Set()

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -73,7 +73,7 @@ const seedState = () => ({
   revision: 0,
 })
 
-async function startHost(t, { home: existingHome, sessionEvents, captureResume = false, liveAgents } = {}) {
+async function startHost(t, { home: existingHome, sessionEvents, captureResume = false, liveAgents, failResolve } = {}) {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-continuous-'))
   if (existingHome === undefined) {
     writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
@@ -118,7 +118,10 @@ async function startHost(t, { home: existingHome, sessionEvents, captureResume =
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
     sessionController: {
       create: async () => ({ sessionId: 's1' }),
-      resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
+      resolveAgent: async (sessionId) => {
+        if (failResolve?.(sessionId) === true) throw new Error('session temporarily unavailable')
+        return { agent: agentOf(sessionId) }
+      },
       selectModel: async () => {},
       ...(sessionEvents ? { inspect: async sid => ({ events: sessionEvents(sid) ?? [] }) } : {}),
     },
@@ -4515,4 +4518,226 @@ test('62. CM-9DCF-05: a replayed run-ID-less subagent notice is settled once, by
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(settled, 1, 'the replay of the same notice message must not settle the subagent a second time')
   await h.ctx.dispose()
+})
+
+// ---- #W102 design pass (CM-9DCF-02..05, W99-01..03) -------------------------------------
+const w102PlainHome = (t, prefix) => {
+  const home = mkdtempSync(join(tmpdir(), prefix))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  return home
+}
+const w102Consumed = exchangeId => sid => (sid === 'planner'
+  ? [{ type: 'user/message', data: { source: w83Src(exchangeId) } }]
+  : [])
+const w102Copies = (agent, exchangeId) => [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(m => m.source?.exchangeId === exchangeId).length
+
+test('63. CM-9DCF-02: a restored stale copy is removed before the startup retry flushes its Session', async (t) => {
+  const { home, queuedAt } = w83HeldHome(t, 'ds-bot-continuous-cm9dcf02b-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-cm02b'), queuedAt)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  w83TwoParts(h2, 'ex-cm02b')
+  let failed = 0
+  h2.ctx.sessions.flush = async () => { failed += 1; throw new Error('disk full') }
+  await h2.resumeFn()
+  await h2.waitUntil(() => failed >= 2)
+  await h2.ctx.dispose()
+
+  // The restarted Session reloads its last persisted inbox, consumed message included.
+  const h3 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const { current, prior } = w83TwoParts(h3, 'ex-cm02b')
+  const agents = { planner: current, 'planner-part-1': prior }
+  const seen = []
+  h3.ctx.sessions.flush = async (session) => { seen.push({ id: session?.id, copies: w102Copies(agents[session?.id], 'ex-cm02b') }) }
+  await h3.resumeFn()
+  await h3.waitUntil(() => seen.some(s => s.id === 'planner-part-1'))
+  assert.ok(seen.some(s => s.id === 'planner-part-1'), 'the prior part must be flushed at startup')
+  assert.deepEqual(seen.filter(s => s.copies > 0), [], 'no flush may persist an inbox that still holds the withdrawn message')
+  await h3.ctx.dispose()
+})
+
+test('64. W99-01: an older flush finishing cannot clear a newer withdrawal on the same Session', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w9901-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-a'), Date.now() - 10_000)
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-b'), Date.now() - 9_000)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: w102Consumed('ex-a') })
+  const { current, prior } = w83TwoParts(h2, 'ex-a')
+  current.inbox.nextTurn.push({ id: 'cur-ex-b', source: w83Src('ex-b') })
+  prior.inbox.nextTurn.push({ id: 'old-ex-b', source: w83Src('ex-b') })
+  const flushCalls = []
+  let mode = 'fail'
+  let olderTaken = false
+  let olderStarted
+  const started = new Promise(resolve => { olderStarted = resolve })
+  let releaseOlder
+  const gate = new Promise(resolve => { releaseOlder = resolve })
+  h2.ctx.sessions.flush = async (session) => {
+    flushCalls.push({ id: session?.id, mode })
+    if (mode === 'fail') throw new Error('disk full')
+    if (mode === 'older' && session?.id === 'planner-part-1') {
+      if (!olderTaken) {
+        olderTaken = true
+        olderStarted()
+        await gate
+        return
+      }
+      throw new Error('the newer flush fails')
+    }
+  }
+  await h2.resumeFn()
+  await h2.waitUntil(() => flushCalls.some(c => c.id === 'planner-part-1'))
+  assert.ok(flushCalls.some(c => c.id === 'planner-part-1'), 'the first withdrawal must try its flush')
+
+  mode = 'older'
+  const older = h2.rt.flushPendingWithdrawals()
+  await started
+  // While the older flush is in flight the recipient reads b; its other copy is withdrawn, and that flush fails.
+  h2.emit('planner', 'user/message', { source: w83Src('ex-b'), content: [{ type: 'text', text: 'b' }] })
+  assert.equal(w102Copies(prior, 'ex-b'), 0, 'the sibling copy of b is withdrawn')
+  releaseOlder()
+  await older
+  await h2.waitUntil(() => flushCalls.filter(c => c.mode === 'older' && c.id === 'planner-part-1').length >= 2)
+
+  mode = 'ok'
+  const before = flushCalls.length
+  const ok = await h2.rt.flushPendingWithdrawals()
+  assert.equal(ok, true)
+  assert.ok(flushCalls.slice(before).some(c => c.id === 'planner-part-1'), 'the newer withdrawal of b must still be pending after the older flush succeeded')
+  await h2.ctx.dispose()
+})
+
+test('65. W99-02: a Session that cannot be resolved keeps its retry record and reports failure', async (t) => {
+  const { home, queuedAt } = w83HeldHome(t, 'ds-bot-continuous-w9902-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-w9902'), queuedAt)
+  await h1.ctx.dispose()
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  w83TwoParts(h2, 'ex-w9902')
+  let failed = 0
+  h2.ctx.sessions.flush = async () => { failed += 1; throw new Error('disk full') }
+  await h2.resumeFn()
+  await h2.waitUntil(() => failed >= 2)
+  await h2.ctx.dispose()
+  const journal = join(home, 'withdrawal-flushes.json')
+  assert.equal(existsSync(journal), true, 'the failed flushes are on record')
+
+  let unavailable = true
+  const h3 = await startHost(t, { home, failResolve: () => unavailable })
+  const flushed = []
+  h3.ctx.sessions.flush = async (session) => { flushed.push(session?.id) }
+  assert.equal(await h3.rt.flushPendingWithdrawals(), false, 'an unresolved Session is not a successful flush')
+  assert.equal(existsSync(journal), true, 'the retry record must survive an unresolved Session')
+  assert.deepEqual(flushed, [], 'nothing was flushed')
+  unavailable = false
+  assert.equal(await h3.rt.flushPendingWithdrawals(), true)
+  assert.ok(flushed.includes('planner'), 'the Session is flushed once it resolves')
+  await h3.ctx.dispose()
+})
+
+test('66. W99-03: a failed flush with an unwritable retry journal leaves the delivery row unsettled', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w9903-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-w9903'), Date.now() - 10_000)
+  await h1.ctx.dispose()
+  // A directory where the journal file belongs: every journal write fails.
+  mkdirSync(join(home, 'withdrawal-flushes.json'))
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: w102Consumed('ex-w9903') })
+  const { prior } = w83TwoParts(h2, 'ex-w9903')
+  let attempts = 0
+  h2.ctx.sessions.flush = async () => { attempts += 1; throw new Error('disk full') }
+  await h2.resumeFn()
+  await h2.waitUntil(() => attempts >= 1)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.ok(attempts >= 1, 'the withdrawal flush was attempted')
+  assert.equal(w102Copies(prior, 'ex-w9903'), 0, 'the live copy is withdrawn')
+  const status = h2.rt.coordination.deliveryStatus('ex-w9903')
+  assert.notEqual(status, 'consumed', 'with no durable record of the cleanup the row must not be marked consumed')
+  assert.notEqual(status, undefined, 'the delivery row must survive so a restart can retry the cleanup')
+  await h2.ctx.dispose()
+})
+
+test('67. CM-9DCF-03: a live receipt in one part withdraws the sibling part copy', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-cm9dcf03l-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-cm03l'), Date.now() - 10_000)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const { current, prior } = w83TwoParts(h2, 'ex-cm03l')
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.rt.coordination.deliveryStatus('ex-cm03l') !== undefined)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(w102Copies(prior, 'ex-cm03l'), 1, 'recovery leaves the unread copies in place')
+  // After the startup scan the current part reads its copy.
+  current.inbox.nextTurn.length = 0
+  h2.emit('planner', 'user/message', { source: w83Src('ex-cm03l'), content: [{ type: 'text', text: 'x' }] })
+  await h2.waitUntil(() => w102Copies(prior, 'ex-cm03l') === 0)
+  assert.equal(w102Copies(prior, 'ex-cm03l'), 0, 'the prior part must not keep a copy the other part consumed')
+  await h2.waitUntil(() => h2.rt.coordination.deliveryStatus('ex-cm03l') === 'consumed')
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-cm03l'), 'consumed')
+  await h2.ctx.dispose()
+})
+
+test('68. CM-9DCF-04: a receipt inside a joined message stops the duplicate enqueue', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-cm9dcf04j-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-cm04j', { receiptSessions: undefined }), Date.now() - 10_000)
+  await h1.ctx.dispose()
+
+  let h2
+  let emitted = false
+  h2 = await startHost(t, {
+    home,
+    captureResume: true,
+    sessionEvents: () => {
+      if (!emitted && h2 !== undefined) {
+        emitted = true
+        // One message, one turn: another exchange is the trigger and ex-cm04j joined it.
+        h2.emit('planner', 'user/message', {
+          source: w83Src('ex-cm04-trigger', { joined: [{ info: { exchangeId: 'ex-cm04j', senderSessionId: 'driver', role: 'request' } }] }),
+          content: [{ type: 'text', text: 'x' }],
+        })
+      }
+      return []
+    },
+  })
+  await h2.resumeFn()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(emitted, true, 'the history read must have run')
+  assert.equal(h2.agentOf('planner').calls.filter(c => c.source?.exchangeId === 'ex-cm04j').length, 0, 'the joined request was read and must not be enqueued again')
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-cm04j'), 'consumed')
+  await h2.ctx.dispose()
+})
+
+test('69. CM-9DCF-05: a reload keeps the settled notice ids, so a replayed notice cannot clear a replacement helper', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-cm9dcf05r-')
+  const sub = () => ({ id: 'sub-cm05r', status: 'running', session: { id: 'sub-cm05r', header: { origin: 'subagent', parentSession: 'driver' } } })
+  const startSub = (h, runId) => { for (const fn of h.ctx.listeners.get('subagent/start') ?? []) fn.call({ session: { id: 'driver' } }, { id: 'sub-cm05r', runId }) }
+  const notice = {
+    id: 'notice-cm05r',
+    source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'sub-cm05r', stopReason: 'completed', summary: 'Background subagent sub-cm05r finished.' },
+    content: [{ type: 'text', text: 'Background subagent sub-cm05r finished.' }],
+  }
+  const h1 = await startHost(t, { home, liveAgents: [sub()] })
+  startSub(h1, undefined)
+  h1.emit('driver', 'user/message', notice)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h1.rt.hasSubagents('driver'), false, 'helper 1 settled')
+  await h1.rt.save({ required: true })
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, liveAgents: [sub()] })
+  startSub(h2, undefined)
+  assert.equal(h2.rt.hasSubagents('driver'), true, 'the replacement helper runs')
+  h2.emit('driver', 'user/message', notice)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h2.rt.hasSubagents('driver'), true, 'the replayed notice of helper 1 must not clear the replacement')
+  await h2.ctx.dispose()
 })

@@ -486,97 +486,198 @@ export function install(rt) {
   // post-receipt cleanup) must not trigger the discard listener to erase their
   // durable delivery rows.
   const withdrawingInboxMessages = new Set()
-  // Sessions whose inbox withdrawal is not yet known to be on disk, by Session id. The ids
-  // are also kept in a small file, written before the flush starts, so a crash between
-  // removing a copy and flushing it is still retried at the next start (CM-9DCF-02).
-  // A value is the Session to flush, or undefined when only the id survived a restart.
+  // Withdrawal obligations. A message withdrawn from a Session's inbox is only gone once a
+  // flush that STARTED after its removal succeeds. Each obligation names the exchange (not
+  // just the Session) and carries a generation, so
+  //  - after a restart, which restores the last persisted inbox, the stale copy is removed
+  //    again before that Session is flushed (CM-9DCF-02);
+  //  - an older flush finishing never acknowledges a newer withdrawal (W99-01);
+  //  - a Session that cannot be resolved, or whose flush fails, stays owed (W99-02).
+  // They are journaled to a small file before the first flush is awaited; a journal that
+  // cannot be written is reported to the caller, which then must not settle the delivery
+  // row (W99-03).
   const pendingFlushFile = join(home, 'withdrawal-flushes.json')
-  const pendingWithdrawalFlushes = new Map()
+  /** @type {Map<string, {session?: any, items: Map<string, {exchangeId?: string, receiptKey?: string, legacy?: boolean, gen: number}>}>} */
+  const withdrawalObligations = new Map()
+  let obligationGen = 0
+  const obligationKey = item => `${item.exchangeId ?? ''}\u0000${item.receiptKey ?? ''}${item.legacy ? '\u0000legacy' : ''}`
+  const addObligation = (sid, session, item) => {
+    const entry = withdrawalObligations.get(sid) ?? { items: new Map() }
+    if (session !== undefined) entry.session = session
+    obligationGen += 1
+    entry.items.set(obligationKey(item), { ...item, gen: obligationGen })
+    withdrawalObligations.set(sid, entry)
+  }
   try {
     const saved = JSON.parse(readFileSync(pendingFlushFile, 'utf8'))
-    if (Array.isArray(saved)) for (const sid of saved) if (typeof sid === 'string' && sid !== '') pendingWithdrawalFlushes.set(sid, undefined)
+    if (Array.isArray(saved)) {
+      // An older file listed only Session ids: flush them, with nothing known to remove.
+      for (const sid of saved) if (typeof sid === 'string' && sid !== '') addObligation(sid, undefined, { legacy: true })
+    } else if (saved && typeof saved === 'object' && saved.sessions && typeof saved.sessions === 'object') {
+      for (const [sid, items] of Object.entries(saved.sessions)) {
+        if (typeof sid !== 'string' || sid === '' || !Array.isArray(items)) continue
+        if (items.length === 0) addObligation(sid, undefined, { legacy: true })
+        for (const item of items) {
+          if (typeof item?.exchangeId === 'string' && item.exchangeId !== '') addObligation(sid, undefined, { exchangeId: item.exchangeId, receiptKey: typeof item.receiptKey === 'string' ? item.receiptKey : undefined })
+          else addObligation(sid, undefined, { legacy: true })
+        }
+      }
+    }
   } catch {
     // No file, or an unreadable one: there is nothing to retry.
   }
-  let pendingFlushWrite = Promise.resolve()
-  const persistPendingFlushes = () => {
-    if (stopped || rt.readOnly() !== undefined) return pendingFlushWrite
-    const ids = [...pendingWithdrawalFlushes.keys()]
-    pendingFlushWrite = pendingFlushWrite.then(async () => {
-      if (ids.length === 0) {
-        await unlink(pendingFlushFile).catch(() => {})
+  let journalWrite = Promise.resolve()
+  // Resolves once the journal matches what is owed now; rejects when it cannot be written,
+  // and a later write still goes ahead.
+  const persistObligations = () => {
+    if (stopped || rt.readOnly() !== undefined) return Promise.resolve()
+    const sessions = {}
+    for (const [sid, entry] of withdrawalObligations) {
+      sessions[sid] = [...entry.items.values()].map(item => (item.legacy ? { legacy: true } : { exchangeId: item.exchangeId, receiptKey: item.receiptKey }))
+    }
+    const empty = withdrawalObligations.size === 0
+    const run = journalWrite.then(async () => {
+      if (empty) {
+        await unlink(pendingFlushFile).catch((error) => { if (error?.code !== 'ENOENT') throw error })
         return
       }
       const temp = `${pendingFlushFile}.${process.pid}.tmp`
       await mkdir(home, { recursive: true })
       try {
-        await writeFile(temp, JSON.stringify(ids), 'utf8')
+        await writeFile(temp, JSON.stringify({ version: 2, sessions }), 'utf8')
         await replaceFile(temp, pendingFlushFile)
       } catch (error) {
         await unlink(temp).catch(() => {})
         throw error
       }
-    }).catch(error => rt.warn?.('ds-bot: noting pending withdrawal flushes failed: %s', error))
-    return pendingFlushWrite
+    })
+    journalWrite = run.catch(() => {})
+    return run
   }
   let withdrawalFlushTimer
-  const sessionForFlush = async (sid, known) => {
-    if (known !== undefined) return known
+  let withdrawalRetryAttempts = 0
+  const liveAgentOf = (sid) => {
     const registry = ctx.get?.('agents') ?? ctx.agents
-    return registry?.get?.(sid)?.session ?? (await rt.resolveAgent(sid).catch(() => undefined))?.session
+    return registry?.get?.(sid)
   }
-  const flushPendingWithdrawals = async () => {
-    if (stopped || rt.readOnly() !== undefined || pendingWithdrawalFlushes.size === 0) return true
-    let allOk = true
-    for (const [sid, known] of Array.from(pendingWithdrawalFlushes.entries())) {
+  const copyMatches = (message, item) => {
+    const source = message?.source
+    if (source?.exchangeId !== item.exchangeId) return false
+    return source.role === undefined || item.receiptKey === undefined || receiptKeyOf(source) === item.receiptKey
+  }
+  const removeInboxCopies = (agent, items) => {
+    let changed = false
+    for (const message of [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]) {
+      if (!items.some(item => !item.legacy && copyMatches(message, item))) continue
+      if (message?.id !== undefined) withdrawingInboxMessages.add(message.id)
       try {
-        const session = await sessionForFlush(sid, known)
-        if (session !== undefined) await ctx.sessions?.flush?.(session)
-        pendingWithdrawalFlushes.delete(sid)
-      } catch (error) {
-        allOk = false
-        rt.warn?.('ds-bot: retrying withdrawal flush for %s failed: %s', sid, error)
+        if (agent.inbox?.remove?.(message.id)) changed = true
+      } finally {
+        if (message?.id !== undefined) withdrawingInboxMessages.delete(message.id)
       }
     }
-    await persistPendingFlushes()
-    if (!allOk && !stopped && withdrawalFlushTimer === undefined) {
-      withdrawalFlushTimer = setTimeout(() => {
-        withdrawalFlushTimer = undefined
-        void flushPendingWithdrawals()
-      }, 100)
-      withdrawalFlushTimer?.unref?.()
-    }
-    return allOk
+    return changed
   }
-  const scheduleWithdrawalFlushRetry = () => {
-    if (stopped || rt.readOnly() !== undefined || pendingWithdrawalFlushes.size === 0 || withdrawalFlushTimer !== undefined) return
+  // One flush at a time per Session; the generation it covers is read at the moment it starts.
+  const flushChains = new Map()
+  const flushOnce = async (sid) => {
+    const entry = withdrawalObligations.get(sid)
+    if (entry === undefined) return true
+    let agent
+    try {
+      agent = liveAgentOf(sid) ?? await rt.resolveAgent(sid)
+    } catch (error) {
+      rt.warn?.('ds-bot: resolving %s to flush its withdrawn messages failed: %s', sid, error)
+      return false
+    }
+    const session = agent?.session ?? entry.session
+    if (session === undefined) {
+      rt.warn?.('ds-bot: %s is not available to flush its withdrawn messages yet', sid)
+      return false
+    }
+    // A restored inbox holds what was already read or withdrawn: take it out again first.
+    removeInboxCopies(agent, [...entry.items.values()])
+    const coveredThrough = obligationGen
+    try {
+      await ctx.sessions?.flush?.(session)
+    } catch (error) {
+      rt.warn?.('ds-bot: flushing withdrawn messages for %s failed: %s', sid, error)
+      return false
+    }
+    const current = withdrawalObligations.get(sid)
+    if (current !== undefined) {
+      for (const [key, item] of current.items) if (item.gen <= coveredThrough) current.items.delete(key)
+      if (current.items.size === 0) withdrawalObligations.delete(sid)
+    }
+    return true
+  }
+  const flushSession = (sid) => {
+    const run = (flushChains.get(sid) ?? Promise.resolve()).then(() => flushOnce(sid))
+    flushChains.set(sid, run.catch(() => {}))
+    return run
+  }
+  const flushPendingWithdrawals = async () => {
+    if (stopped || rt.readOnly() !== undefined || withdrawalObligations.size === 0) return true
+    let allOk = true
+    for (const sid of Array.from(withdrawalObligations.keys())) {
+      if (!await flushSession(sid)) allOk = false
+    }
+    await persistObligations().catch(error => rt.warn?.('ds-bot: noting pending withdrawal flushes failed: %s', error))
+    if (allOk && withdrawalObligations.size === 0) withdrawalRetryAttempts = 0
+    else scheduleWithdrawalFlushRetry()
+    return allOk && withdrawalObligations.size === 0
+  }
+  function scheduleWithdrawalFlushRetry() {
+    if (stopped || rt.readOnly() !== undefined || withdrawalObligations.size === 0 || withdrawalFlushTimer !== undefined) return
+    const delay = Math.min(100 * 2 ** withdrawalRetryAttempts, 5000)
+    withdrawalRetryAttempts += 1
     withdrawalFlushTimer = setTimeout(() => {
       withdrawalFlushTimer = undefined
       void flushPendingWithdrawals()
-    }, 100)
+    }, delay)
     withdrawalFlushTimer?.unref?.()
   }
-  // Every live copy is already removed when this runs, so one slow or failing flush
-  // cannot leave a copy in a later part for its Session to run (CM-9DCF-01). Each target
-  // is noted durably before its flush is awaited.
-  const flushWithdrawnSessions = async (candidates, what) => {
-    const targets = candidates.filter(c => (c.changed || pendingWithdrawalFlushes.has(c.sid)) && c.session !== undefined)
-    if (targets.length === 0) return []
-    for (const c of targets) pendingWithdrawalFlushes.set(c.sid, c.session)
-    await persistPendingFlushes()
-    const failed = []
-    for (const c of targets) {
-      try {
-        await ctx.sessions?.flush?.(c.session)
-        pendingWithdrawalFlushes.delete(c.sid)
-      } catch (error) {
-        failed.push({ sid: c.sid, error })
-        rt.warn?.('ds-bot: flushing %s for %s failed: %s', what, c.sid, error)
+  // Removes every live copy of one exchange from its receipt parts, all before any await
+  // (CM-9DCF-01), and records what each Session is now owed. Synchronous.
+  const removeLiveCopies = (args, sessionId, dest, resolvedAgent, { skip } = {}) => {
+    const candidates = []
+    const item = { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args) }
+    for (const sid of receiptParts(args, sessionId, dest)) {
+      if (skip !== undefined && sid === skip) continue
+      const live = (sid === dest ? resolvedAgent : undefined) ?? liveAgentOf(sid)
+      let changed = false
+      for (const message of [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])]) {
+        const source = message?.source
+        if (source?.exchangeId !== args.exchangeId) continue
+        if (source.role !== undefined && receiptKeyOf(source) !== receiptKeyOf(args)) continue
+        if (message?.id !== undefined) withdrawingInboxMessages.add(message.id)
+        try {
+          if (live.inbox?.remove?.(message.id)) changed = true
+        } finally {
+          if (message?.id !== undefined) withdrawingInboxMessages.delete(message.id)
+        }
       }
+      if (changed) addObligation(sid, live?.session, item)
+      if (changed || withdrawalObligations.has(sid)) candidates.push(sid)
     }
-    await persistPendingFlushes()
+    return candidates
+  }
+  // Journals the obligations, then flushes each owed Session. `unrecorded` means a flush
+  // failed AND the journal could not be written: nothing durable says cleanup is owed.
+  const settleWithdrawals = async (sids) => {
+    if (sids.length === 0) return { ok: true, failed: [], unrecorded: false }
+    let journaled = true
+    await persistObligations().catch((error) => {
+      journaled = false
+      rt.warn?.('ds-bot: noting pending withdrawal flushes failed: %s', error)
+    })
+    const failed = []
+    for (const sid of new Set(sids)) {
+      if (!await flushSession(sid)) failed.push({ sid })
+    }
+    await persistObligations().catch(() => { journaled = journaled && failed.length === 0 })
     if (failed.length > 0) scheduleWithdrawalFlushRetry()
-    return failed
+    return { ok: failed.length === 0, failed, unrecorded: failed.length > 0 && !journaled }
   }
   rt.flushPendingWithdrawals = flushPendingWithdrawals
 
@@ -601,18 +702,62 @@ export function install(rt) {
   // picked up. A turn that ends, or still runs, before one starts here outlived the
   // last run: only DS Bot restarted (the plugin reloaded) and DSH went on.
   let firstTurn = (Object.keys(interrupted.turns).length > 0 || coord?.hadInitialReadFailure?.() === true) ? new Map() : undefined
+  const receiptSourcesOf = (source) => {
+    const out = []
+    if (source?.kind === SOURCE_KIND && source.exchangeId) out.push(source)
+    if (Array.isArray(source?.joined)) {
+      for (const item of source.joined) {
+        const info = item?.info
+        if (info?.exchangeId && !out.some(seen => seen.exchangeId === info.exchangeId)) out.push(info)
+      }
+    }
+    return out
+  }
+  const deliveryRowOf = (exchangeId) => {
+    for (const [sid, list] of Object.entries(queued)) {
+      const item = Array.isArray(list) ? list.find(entry => entry?.args?.exchangeId === exchangeId) : undefined
+      if (item !== undefined) return { sessionId: sid, args: item.args }
+    }
+    const status = coord?.deliveryStatus?.(exchangeId)
+    if (status === undefined || status === 'consumed') return undefined
+    const row = coord?.listAllDeliveries?.().find(entry => entry.exchangeId === exchangeId)
+    return row === undefined ? undefined : { sessionId: row.sessionId, args: row.args }
+  }
+  // A Session read this exchange. Its other receipt parts may still hold an unread copy the
+  // delivery row would call done: withdraw those through the durable pipeline first, and
+  // only settle the row when cleanup is recorded (CM-9DCF-03, W99-03).
+  const noteReceipt = (consumerId, info) => {
+    const exchangeId = info.exchangeId
+    const settle = () => {
+      rt.continuousMarkDispatchEnqueued?.(info.senderSessionId, { exchangeId })
+      rt.continuousRetireReplay?.(info.senderSessionId, undefined, undefined, exchangeId)
+      forgetQueued(exchangeId, undefined, { consumed: true })
+    }
+    const row = deliveryRowOf(exchangeId)
+    const sids = row === undefined ? [] : removeLiveCopies(row.args, row.sessionId, resolveReplayTarget(row.sessionId, row.args)?.sessionId, undefined, { skip: consumerId })
+    if (sids.length === 0) {
+      settle()
+      return
+    }
+    settleWithdrawals(sids).then((settled) => {
+      if (!settled.unrecorded) settle()
+    }, error => rt.warn?.('ds-bot: withdrawing the other copies of a read message failed: %s', error))
+  }
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
     if ((event.type === 'turn/start' || event.type === 'turn/end') && firstTurn?.has(id) === false) {
       firstTurn.set(id, { type: event.type, turn: event.data?.turn, reason: event.data?.reason })
     }
-    if (event.type === 'user/message' && event.data?.source?.kind === SOURCE_KIND && event.data.source.exchangeId) {
-      rt.workNoteTaken?.(session, event.data.source)
-      taken?.add(event.data.source.exchangeId)
-      rt.continuousMarkDispatchEnqueued?.(event.data.source.senderSessionId, { exchangeId: event.data.source.exchangeId })
-      rt.continuousRetireReplay?.(event.data.source.senderSessionId, undefined, undefined, event.data.source.exchangeId)
-      forgetQueued(event.data.source.exchangeId, undefined, { consumed: true })
+    if (event.type === 'user/message') {
+      const source = event.data?.source
+      // What the history reader counts as a receipt: the message's own exchange and every
+      // exchange that joined it (CM-9DCF-04). All are taken before anything awaits.
+      for (const info of receiptSourcesOf(source)) {
+        if (info === source) rt.workNoteTaken?.(session, source)
+        taken?.add(info.exchangeId)
+        noteReceipt(id, info)
+      }
     }
     if (event.type === 'turn/end') {
       // A stopped task has already left the active index. Only a turn cut by
@@ -766,10 +911,10 @@ export function install(rt) {
   // Do not resume a historical Session just to remove an inbox message. A live
   // agent may already own it; withdraw precisely that request, not its result.
   async function withdrawClosedRequest(args, sessionId, dest, resolvedAgent) {
-    const registry = ctx.get?.('agents') ?? ctx.agents
     const candidates = []
+    const item = { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args) }
     for (const sid of receiptParts(args, sessionId, dest)) {
-      const agent = (sid === dest ? resolvedAgent : undefined) ?? registry?.get?.(sid)
+      const agent = (sid === dest ? resolvedAgent : undefined) ?? liveAgentOf(sid)
       let changed = false
       for (const message of [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]) {
         const source = message?.source
@@ -781,9 +926,11 @@ export function install(rt) {
           if (message?.id !== undefined) withdrawingInboxMessages.delete(message.id)
         }
       }
-      candidates.push({ sid, session: agent?.session, changed })
+      if (changed) addObligation(sid, agent?.session, item)
+      if (changed || withdrawalObligations.has(sid)) candidates.push(sid)
     }
-    await flushWithdrawnSessions(candidates, 'withdrawn closed request')
+    const settled = await settleWithdrawals(candidates)
+    if (settled.unrecorded) return
     // Closing the replay must not erase evidence for a run's still-unaccounted wake.
     // The Continuous Mode reconciler decides whether to charge its pending reservation.
     const status = coord?.deliveryStatus?.(args.exchangeId)
@@ -797,26 +944,7 @@ export function install(rt) {
   // A held, dropped, or already-consumed replay must also leave every live inbox
   // copy, or the Session would still run a message the durable row says is done/held.
   async function withdrawLiveDeliveryCopies(args, sessionId, dest, resolvedAgent) {
-    const registry = ctx.get?.('agents') ?? ctx.agents
-    const candidates = []
-    for (const sid of receiptParts(args, sessionId, dest)) {
-      const live = (sid === dest ? resolvedAgent : undefined) ?? registry?.get?.(sid)
-      let changed = false
-      for (const message of [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])]) {
-        const source = message?.source
-        if (source?.exchangeId !== args.exchangeId) continue
-        if (source.role !== undefined && receiptKeyOf(source) !== receiptKeyOf(args)) continue
-        if (message?.id !== undefined) withdrawingInboxMessages.add(message.id)
-        try {
-          if (live.inbox?.remove?.(message.id)) changed = true
-        } finally {
-          if (message?.id !== undefined) withdrawingInboxMessages.delete(message.id)
-        }
-      }
-      candidates.push({ sid, session: live?.session, changed })
-    }
-    const failed = await flushWithdrawnSessions(candidates, 'withdrawn inbox copy')
-    return { ok: failed.length === 0, failed }
+    return settleWithdrawals(removeLiveCopies(args, sessionId, dest, resolvedAgent))
   }
 
   // A hard stop keeps the inbox, which the Session runs once it wakes; only what DSH
@@ -832,7 +960,8 @@ export function install(rt) {
         if (args?.exchangeId !== undefined) {
           // Withdraw every live copy first: the durable row must not be forgotten while a
           // Session could still run one (CM-9DCF-03).
-          await withdrawLiveDeliveryCopies(args, sessionId, resolveReplayTarget(sessionId, args)?.sessionId)
+          // With no durable record that cleanup is still owed, the row stays (W99-03).
+          if ((await withdrawLiveDeliveryCopies(args, sessionId, resolveReplayTarget(sessionId, args)?.sessionId)).unrecorded) continue
           forgetQueued(args.exchangeId, undefined, { consumed: taken?.has(args.exchangeId) === true })
         }
         continue
@@ -847,7 +976,7 @@ export function install(rt) {
         continue
       }
       if (target === undefined) {
-        await withdrawLiveDeliveryCopies(args, sessionId, undefined)
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, undefined)).unrecorded) continue
         forgetQueued(args.exchangeId)
         rt.noteFailure?.({
           level: 'warn',
@@ -868,7 +997,7 @@ export function install(rt) {
         || (args.role === 'answer' && workState !== 'open')
       )
       if (isSilent || cancelled || staleWorkState) {
-        await withdrawLiveDeliveryCopies(args, sessionId, target.sessionId)
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, target.sessionId)).unrecorded) continue
         forgetQueued(args.exchangeId, args.routing?.key)
         continue
       }
@@ -892,7 +1021,7 @@ export function install(rt) {
         continue
       }
       if (target === undefined) {
-        await withdrawLiveDeliveryCopies(args, sessionId, undefined)
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, undefined)).unrecorded) continue
         forgetQueued(args.exchangeId)
         continue
       }
@@ -915,8 +1044,8 @@ export function install(rt) {
         if (!stopped && rt.readOnly() === undefined) {
           coord?.markDeliveryHeld?.(args.exchangeId, check?.reason ?? 'legacy-ownership-unverified')
         }
-        await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)
-        dropQueuedOnly()
+        const withdrawn = await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)
+        if (!withdrawn.unrecorded) dropQueuedOnly()
         active.add(dest)
         rt.noteFailure?.({
           level: 'warn',
@@ -931,7 +1060,7 @@ export function install(rt) {
           await holdUnverifiedContinuous(check)
           return
         }
-        await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)).unrecorded) return
         forgetQueued(args.exchangeId, args.routing?.key)
         void rt.continuousReleaseDispatch?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
         if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
@@ -944,7 +1073,7 @@ export function install(rt) {
       // durable row and the taken set are the cheap checks, repeated at enqueue time.
       const consumedNow = () => taken?.has(args.exchangeId) === true || coord?.deliveryStatus?.(args.exchangeId) === 'consumed'
       const settleConsumed = async () => {
-        await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)).unrecorded) return
         rt.continuousMarkDispatchEnqueued?.(args.fromId, { exchangeId: args.exchangeId })
         rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
         forgetQueued(args.exchangeId, undefined, { consumed: true })
@@ -1030,7 +1159,7 @@ export function install(rt) {
             await holdUnverifiedContinuous(error.continuousCheck)
             continue
           }
-          await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)
+          if ((await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)).unrecorded) continue
           forgetQueued(args.exchangeId, args.routing?.key)
           void rt.continuousReleaseDispatch?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
           if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
@@ -1048,7 +1177,7 @@ export function install(rt) {
         continue
       }
       if (authorizedResend.passive === true) {
-        await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)).unrecorded) continue
         forgetQueued(args.exchangeId, args.routing?.key)
       }
       const preDeliverCheck = rt.continuousVerifyReplay?.(replayArgs)
@@ -1263,7 +1392,7 @@ export function install(rt) {
       // A positive receipt in any part settles the obligation even if another
       // history cannot be read, and withdraws any stale live inbox copies.
       if (histories.some(history => history.status === 'ok' && history.events.some(ev => eventMatchesReceipt(ev, deliverArgs)))) {
-        await withdrawLiveDeliveryCopies(deliverArgs, payload.sessionId, dest, agent)
+        if ((await withdrawLiveDeliveryCopies(deliverArgs, payload.sessionId, dest, agent)).unrecorded) continue
         coord.markObligation(obl.id, 'settled')
         continue
       }
@@ -2366,7 +2495,7 @@ export function install(rt) {
             }
             firstTurn = undefined
             taken = undefined
-            if (rt.readOnly() === undefined && ((coord?.listHeldDeliveries?.().length ?? 0) > 0 || pendingWithdrawalFlushes.size > 0)) {
+            if (rt.readOnly() === undefined && ((coord?.listHeldDeliveries?.().length ?? 0) > 0 || withdrawalObligations.size > 0)) {
               await sweepHeldDeliveries()
             }
             const hasWork = (coord?.listTerminalMarkers?.().length ?? 0) > 0
@@ -2396,7 +2525,7 @@ export function install(rt) {
       clearTimeout(orphanTimer)
       clearTimeout(withdrawalFlushTimer)
       withdrawalFlushTimer = undefined
-      return writing.then(() => pendingFlushWrite)
+      return writing.then(() => journalWrite)
     }
   }, 'ds-bot: resume interrupted turns')
 }
