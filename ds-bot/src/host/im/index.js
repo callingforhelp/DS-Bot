@@ -965,8 +965,8 @@ export function install(rt) {
     const openQuestion = () => {
       const card = state.questions[question.sessionId]
       if (card?.id !== question.id || !rt.isCustomerPart?.(question.sessionId)) return undefined
-      const where = cardOrigin(question.sessionId, card)
-      return where?.conn.id === saved.connId && where.chatKey === saved.chatKey ? card : undefined
+      const where = card.imOrigin === undefined ? rt.customerIdentityOf?.(question.sessionId) : originFromSaved(card.imOrigin)
+      return (where?.conn?.id ?? where?.connId) === saved.connId && where?.chatKey === saved.chatKey ? card : undefined
     }
     const card = question && openQuestion()
     if (question && !card) throw new Error('The original customer question is no longer open')
