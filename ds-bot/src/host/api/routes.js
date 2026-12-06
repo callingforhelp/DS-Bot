@@ -1066,10 +1066,41 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
     if (resource === 'support') {
       if (segments[2] !== 'admin') {
         requireScope(principal, 'support:customer')
-        throw httpError(404, 'api/not-found', 'Public support API is reserved for a later release')
+        if (!rt.supportWeb) throw httpError(503, 'api/unavailable', 'Customer support API is not initialized')
+        const collection = segments[2]
+        if (collection === 'messages' && segments.length === 3) {
+          if (method === 'POST') {
+            const body = await readJsonBody(req)
+            const result = await rt.supportWeb.sendMessage(principal, body)
+            audit.targetKind = 'support_customer'
+            audit.targetId = result.session_id
+            sendJson(res, 200, result)
+            return true
+          }
+          if (method === 'GET') {
+            const result = rt.supportWeb.listMessages(principal, {
+              tenant: url.searchParams.get('tenant') ?? undefined,
+              customer_id: url.searchParams.get('customer_id') ?? undefined,
+              bot_id: url.searchParams.get('bot_id') ?? undefined,
+              after: url.searchParams.get('after') ?? undefined,
+            })
+            sendJson(res, 200, result)
+            return true
+          }
+        }
+        if (collection === 'questions' && segments.length === 5 && segments[4] === 'answer' && method === 'POST') {
+          const questionId = decodePath(segments[3])
+          const body = await readJsonBody(req)
+          const result = await rt.supportWeb.answerQuestion(principal, questionId, body)
+          audit.targetKind = 'support_customer'
+          audit.targetId = questionId
+          sendJson(res, 200, result)
+          return true
+        }
+        throw httpError(404, 'api/not-found', 'Customer support endpoint not found')
       }
       requireScope(principal, 'support:admin')
-      const context = { staff: true, actor: `api:${principal.keyId}`, canAccessBot: botId => principal.canAccessBot(botId) }
+      const context = { staff: true, actor: `api:${principal.keyId}`, canAccessBot: botId => principal.canAccessBot(botId), unrestricted: principal.targetScope === 'all_public' && Object.values(state.bots).every(b => b.private !== true || principal.canAccessBot(b.id)) }
       const collection = segments[3]
       const kind = segments[4] ? decodePath(segments[4]) : undefined
       const itemId = segments[5] ? decodePath(segments[5]) : undefined
@@ -1082,6 +1113,11 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
         else if (segments.length === 6 && ['POST', 'PATCH', 'DELETE'].includes(method)) operation = { POST: 'create', PATCH: 'update', DELETE: 'retire' }[method]
         else if (method === 'POST' && segments.length === 7 && ['submit', 'publish', 'retire', 'rollback'].includes(action)) operation = action
       } else if (collection === 'reindex' && method === 'POST' && segments.length === 4) operation = 'reindex'
+      else if (collection === 'queue' && method === 'GET' && segments.length === 4) operation = 'queue'
+      else if (collection === 'summaries' && method === 'GET' && segments.length === 5) {
+        if (kind === 'daily') { operation = 'daily_summary'; args = { hours: url.searchParams.get('hours') ?? undefined } }
+        else if (kind === 'weekly') { operation = 'weekly_review'; args = { days: url.searchParams.get('days') ?? undefined } }
+      } else if (collection === 'schedules' && kind === 'ensure' && method === 'POST' && segments.length === 5) operation = 'ensure_schedules'
       else if (collection === 'escalations') {
         if (method === 'GET' && segments.length === 4) operation = 'escalations'
         else if (method === 'POST' && segments.length === 6 && ['approve', 'edit', 'reject', 'replace', 'close'].includes(itemId)) {

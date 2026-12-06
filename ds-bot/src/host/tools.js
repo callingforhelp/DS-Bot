@@ -22,6 +22,8 @@ import { viewCardText } from './parts.js'
 import { checkShownView, showViewDescription, showViewParameters } from 'deep-view/core'
 import { triageBank } from './triage.js'
 import { createSupport } from './support.js'
+import { createSupportChannels } from './support-channels.js'
+import { createSupportWeb } from './support-web.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -99,14 +101,15 @@ export function install(rt) {
     const reason = rt.readOnly()
     if (reason !== undefined) throw new Error(String(reason))
   }, rt)
-  rt.syncTriageHandoffs = triage.syncHandoffs
+  rt.supportChannels ??= createSupportChannels()
   rt.support = createSupport(rt, triage)
+  rt.supportWeb = createSupportWeb(rt)
+  rt.syncTriageHandoffs = rt.support.syncQueue
   ctx.effect(() => {
     let active = true
-    const failed = error => rt.warn('ds-bot: triage handoff failed: %s', error.message)
+    const failed = error => rt.warn('ds-bot: support queue sync failed: %s', error.message)
     const off = rt.onSaved(() => {
-      void triage.syncHandoffs().catch(failed)
-      if (rt.support.hasPendingCards()) void rt.support.syncCards().catch(failed)
+      if (rt.support.hasPendingCards() || triage.hasPendingHandoffs?.()) void rt.support.syncQueue().catch(failed)
     })
     // Store migrations need the modules installed after tools.
     void Promise.resolve().then(() => rt.load()).then(() => {
@@ -115,7 +118,7 @@ export function install(rt) {
           if (!active || rt.readOnly() !== undefined) { resolve(); return }
           try { resolve(rt.support.knowledge.reindex()) } catch (error) { reject(error) }
         }))
-        return Promise.all([index, triage.syncHandoffs(), rt.support.recover()])
+        return Promise.all([index, rt.support.recover()])
       }
       return undefined
     }).catch(failed)
@@ -1798,7 +1801,7 @@ export function install(rt) {
       await rt.load()
       const id = exec.agent?.id
       if (rt.taskOwners?.has(id) && !rt.isCustomerPart?.(id)) return 'Background tasks cannot show question cards directly. Put the question in your reply so it goes back to your own chat, where you can ask the user and start a follow-up task if needed.'
-      if (rt.isCustomerPart?.(id) === true && rt.hasDirectImOrigin?.(id) !== true) return 'This customer task has no live customer IM origin for a card. Put the clarification and choices in your final reply to the primary customer-support Bot so it can ask the customer.'
+      if (rt.isCustomerPart?.(id) === true && rt.hasDirectImOrigin?.(id) !== true && rt.customerIdentityOf?.(id)?.connId?.startsWith('website:') !== true) return 'This customer task has no live customer channel for a card. Put the clarification and choices in your final reply to the primary customer-support Bot so it can ask the customer.'
       const owner = rt.groupOwners.get(id)
       if (owner !== undefined && !rt.roomHasImOrigin?.(owner.roomId)) return 'Question cards only work in your own chat. In a group, ask in your message instead.'
       if (owner !== undefined && args.allowCustom === true) return 'Group question cards accept listed choices only. Call ask_user with allowCustom: false, or ask for free text in your message instead.'

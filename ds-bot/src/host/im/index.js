@@ -10,6 +10,7 @@ import { viewCardText } from '../parts.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { isSilentTurnText, REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { stripSupportCitations } from '../support.js'
+import { createSupportChannels } from '../support-channels.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
 import { adapters } from './platforms/index.js'
@@ -953,7 +954,8 @@ export function install(rt) {
     })
   }
   const sendText = (conn, chat, body, buttons, after) => enqueueAfterStage(conn, chat.key, { chat, text: body, buttons, after })
-  rt.sendSupportReply = async (entry, text, question) => {
+  rt.supportChannels ??= createSupportChannels()
+  const sendImSupportReply = async (entry, text, question) => {
     const saved = entry.support.origin
     const matches = () => {
       const identity = rt.customerIdentityOf?.(entry.support.session_id)
@@ -995,6 +997,11 @@ export function install(rt) {
       })
     })
   }
+  rt.sendSupportReply = sendImSupportReply
+  rt.supportChannels.register('im', {
+    matches: entry => !entry?.support?.origin?.channel || entry.support.origin.channel === 'im',
+    sendReply: sendImSupportReply,
+  })
   const sendTo = (conn, chatKey, chat, body, buttons, after) => enqueueAfterStage(conn, chatKey, { chat, text: body, buttons, after })
   const originStillValid = (connId, chatKey, runner, senderId, binding) => {
     const liveConn = fresh(connId)
@@ -2411,6 +2418,7 @@ export function install(rt) {
 
   // ----------------------------------------------------------------- outbound
   ctx.on('session/event', (session, event) => {
+    if (rt.supportWeb?.handleSessionEvent?.(session, event)) return
     if (event.type === 'turn/start') {
       turnWork.set(session.id, { jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
@@ -2565,7 +2573,7 @@ export function install(rt) {
     for (const item of rt.displayItems(session.id, [event])) {
       if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
       if (origin === undefined) {
-        warnWithheldOrigin(session.id)
+        if (!rt.customerIdentityOf?.(session.id)?.connId?.startsWith('website:')) warnWithheldOrigin(session.id)
         continue
       }
       const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')

@@ -1,3 +1,4 @@
+import { createSupportChannels } from '../src/host/support-channels.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -334,4 +335,57 @@ test('staff definitions remain byte-identical to PR16; the policy tool is custom
   assert.equal(createHash('sha256').update(defs).digest('hex'), 'b7f76e20425473ff00151b686184f69513f3e0cd95de8977e60b93410a15ac62')
   const tool = rt.teamTools.find(tool => tool.name === 'support_policy')
   assert.match(await tool.execute({ action: 'search', query: 'policy' }, { agent: { id: 'staff' } }), /Only customer/)
+})
+
+test('support channel registry routes by explicit channel or fallback matcher', async t => {
+  const s = runtime(t)
+  delete s.rt.sendSupportReply
+  const via = []
+  s.rt.supportChannels = createSupportChannels()
+  s.rt.supportChannels.register('im', {
+    matches: entry => !entry?.support?.origin?.channel || entry.support.origin.channel === 'im',
+    sendReply: async (entry, text) => { via.push({ channel: 'im', chatKey: entry.customer_source.chatKey, text }) },
+  })
+  s.rt.supportChannels.register('website', {
+    sendReply: async (entry, text) => { via.push({ channel: 'website', chatKey: entry.customer_source.chatKey, text }) },
+  })
+  await s.support.begin('customer-A', 'hello', { connId: 'wecom', chatKey: 'customer-A', binding: 'bot:main' }, 'main')
+  await s.finish('customer-A', 'reply via im')
+  const baseId = s.rt.customerIdentityOf
+  s.rt.customerIdentityOf = id => id === 'customer-B' ? { connId: 'web:tenant1', chatKey: 'visitor-1' } : baseId(id)
+  await s.support.begin('customer-B', 'hello', { channel: 'website', connId: 'web:tenant1', chatKey: 'visitor-1', binding: 'bot:main' }, 'main')
+  await s.finish('customer-B', 'reply via web')
+  assert.deepEqual(via, [
+    { channel: 'im', chatKey: 'customer-A', text: 'reply via im' },
+    { channel: 'website', chatKey: 'visitor-1', text: 'reply via web' },
+  ])
+  s.rt.supportChannels.unregister('website')
+  await assert.rejects(() => s.rt.supportChannels.sendReply({ support: { origin: { channel: 'website' } } }, 'hi'),
+    error => error.status === 409)
+})
+
+test('unified staff review queue orders handoffs and drafts FIFO and advances across both', async t => {
+  const s = runtime(t)
+  // Seed an older pending routing handoff
+  await s.bank.supportSave('handoff-1', () => ({
+    id: 'handoff-1', created: 100, summary: 'older routing disagreement',
+    votes: [{ judge: 'm1', valid: true, route: 'quote', confidence: 0.4, reason: 'unsure' }],
+    handoff: { status: 'pending', botId: 'main', routes: ['quote'], candidates: [{ route: 'quote', runtime: 'ds-bot', target: 'Quote', available: true }] },
+  }))
+  // Create a newer pending support draft
+  await s.begin('customer-A', 'scam refund 100 CNY')
+  await s.finish('customer-A', 'held draft')
+  await s.support.syncQueue()
+  assert.equal(s.rt.state.questions['staff-main']?.id, 'triage-handoff-1')
+
+  // Admin queue lists both in FIFO order
+  const q = await s.support.admin('queue', {}, { staff: true, actor: 'staff' })
+  assert.deepEqual(q.items.map(item => item.kind), ['routing_handoff', 'support_draft'])
+
+  // Clearing the handoff card reconciles it as handled and advances to the waiting support draft
+  delete s.rt.state.questions['staff-main']
+  await s.support.syncQueue()
+  assert.ok(s.rt.state.questions['staff-main']?.supportDraft)
+  const qAfter = await s.support.admin('queue', {}, { staff: true, actor: 'staff' })
+  assert.deepEqual(qAfter.items.map(item => item.kind), ['support_draft'])
 })
