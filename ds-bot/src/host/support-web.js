@@ -331,7 +331,7 @@ export function createSupportWeb(rt) {
     const selected = Array.isArray(body.selected) ? body.selected.map(String) : undefined
     const customText = typeof body.text === 'string' && body.text.trim() ? body.text.trim() : undefined
     if (!selected?.length && !customText) throw supportError('selected or text is required')
-    const payload = selected?.length ? { selected } : { text: customText }
+    const payload = { ...(selected?.length ? { selected } : {}), ...(customText ? { custom: customText } : {}) }
     await rt.answerQuestion(match.sessionId, match.question.id, payload, `web:${randomUUID()}`)
     deliveredQuestions.delete(match.question.id)
     return { ok: true, id: match.question.id }
