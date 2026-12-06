@@ -94,6 +94,16 @@ test('individual policy, FAQ and routing-rule edits preserve history, publish an
   assert.throws(() => parseSupportItem('no front matter'), /front matter/)
 })
 
+test('creating an item cannot overwrite a source with a different front-matter ID', t => {
+  const f = fixture(t)
+  const path = join(f.workspace, 'support', 'policies', 'example.md')
+  const source = readFileSync(path, 'utf8')
+  assert.throws(() => f.knowledge.save('policy', 'example', 'create', { text: 'Different policy' }, 'staff'),
+    error => error.status === 409 && /source path/.test(error.message))
+  assert.equal(readFileSync(path, 'utf8'), source)
+  assert.equal(f.knowledge.get('policy', 'example-refund').item.status, 'published')
+})
+
 test('risk triggers cover both languages, configurable keywords, amounts, unset limits and conflicts', () => {
   for (const [trigger, words] of Object.entries(SUPPORT_KEYWORDS)) {
     for (const word of [words[0], words.at(-1)]) assert.ok(supportRisk(word, []).includes(trigger), word)

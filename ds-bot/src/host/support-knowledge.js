@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseDocument, stringify } from 'yaml'
 
@@ -15,10 +15,13 @@ const readOptional = (path, fallback) => { try { return json(path) } catch (erro
 const plainDir = path => {
   if (existsSync(path) && (!lstatSync(path).isDirectory() || lstatSync(path).isSymbolicLink())) throw supportError('Support directories must be real directories')
 }
-const atomic = (path, value) => {
+const atomic = (path, value, create = false) => {
   const temp = `${path}.${process.pid}.tmp`
   writeFileSync(temp, value, { mode: 0o600 })
-  renameSync(temp, path)
+  if (!create) { renameSync(temp, path); return }
+  try { linkSync(temp, path) }
+  catch (error) { if (error.code === 'EEXIST') throw supportError('Support source path already exists', 409); throw error }
+  finally { unlinkSync(temp) }
 }
 
 export function validateSupportItem(item) {
@@ -165,10 +168,12 @@ export function createSupportKnowledge({ home, workspace, writable = () => {}, n
     plainDir(data)
     plainDir(historyDir)
     mkdirSync(historyDir, { recursive: true })
+    const { text, ...front } = next
+    const source = `---\n${stringify(front)}---\n${text}\n`
+    if (!found) atomic(join(dir, `${id}.md`), source, true)
     for (const record of records.slice(prior.length)) appendFileSync(historyPath(kind, id), JSON.stringify(record) + '\n', { mode: 0o600 })
     appendFileSync(historyPath(kind, id), JSON.stringify({ at: now(), actor, item: next }) + '\n', { mode: 0o600 })
-    const { text, ...front } = next
-    atomic(found?.file ?? join(dir, `${id}.md`), `---\n${stringify(front)}---\n${text}\n`)
+    if (found) atomic(found.file, source)
     reindex()
     return get(kind, id)
   }
