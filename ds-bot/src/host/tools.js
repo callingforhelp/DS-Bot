@@ -1801,7 +1801,7 @@ export function install(rt) {
       await rt.load()
       const id = exec.agent?.id
       if (rt.taskOwners?.has(id) && !rt.isCustomerPart?.(id)) return 'Background tasks cannot show question cards directly. Put the question in your reply so it goes back to your own chat, where you can ask the user and start a follow-up task if needed.'
-      if (rt.isCustomerPart?.(id) === true && rt.hasDirectImOrigin?.(id) !== true) return 'This customer task has no live customer IM origin for a card. Put the clarification and choices in your final reply to the primary customer-support Bot so it can ask the customer.'
+      if (rt.isCustomerPart?.(id) === true && rt.hasDirectImOrigin?.(id) !== true && rt.customerIdentityOf?.(id)?.connId?.startsWith('website:') !== true) return 'This customer task has no live customer channel for a card. Put the clarification and choices in your final reply to the primary customer-support Bot so it can ask the customer.'
       const owner = rt.groupOwners.get(id)
       if (owner !== undefined && !rt.roomHasImOrigin?.(owner.roomId)) return 'Question cards only work in your own chat. In a group, ask in your message instead.'
       if (owner !== undefined && args.allowCustom === true) return 'Group question cards accept listed choices only. Call ask_user with allowCustom: false, or ask for free text in your message instead.'
