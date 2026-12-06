@@ -2863,8 +2863,19 @@ export function install(rt, options = {}) {
     return true
   }
 
-  function continuousMarkSubagentFailed(botId, { childId, subagentRunId } = {}) {
-    const record = continuousLookupSubagent(botId, { childId, subagentRunId })
+  // With a `settlementId` (a retried notice carries the owner it was deferred with) only
+  // that owner's record is marked: a replacement on the same child id is never matched by
+  // its bare child id (W118-01).
+  function continuousMarkSubagentFailed(botId, { childId, subagentRunId, runId, settlementId } = {}) {
+    let record
+    if (typeof settlementId === 'string' && settlementId !== '') {
+      const list = rt.botOf?.(botId)?.continuousSubagents
+      record = Array.isArray(list)
+        ? list.findLast(item => isPlainObject(item) && item.settlementId === settlementId && (runId === undefined || item.runId === runId))
+        : undefined
+    } else {
+      record = continuousLookupSubagent(botId, { childId, subagentRunId })
+    }
     if (record === undefined) return false
     if (record.failed !== true) {
       record.failed = true

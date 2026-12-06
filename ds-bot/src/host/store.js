@@ -951,6 +951,11 @@ export function install(rt) {
         warnReadOnly()
         return readOnly()
       }
+      // Before the snapshot is taken, so what these write is on disk before state.json is
+      // published: a copy of the files taken right after the rename already holds it.
+      for (const listener of beforeSaveListeners) {
+        try { listener() } catch (error) { warn('ds-bot: before-save listener failed: %s', error) }
+      }
       // The snapshot is taken here, so a save made while an adopt was pending
       // writes the adopted state, not the stale one it had.
       const epoch = lockEpoch
@@ -1425,6 +1430,11 @@ export function install(rt) {
   }
   const isAdminOf = (room, id) => id !== undefined && room.admin === id
 
+  const beforeSaveListeners = new Set()
+  const onBeforeSave = (listener) => {
+    beforeSaveListeners.add(listener)
+    return () => beforeSaveListeners.delete(listener)
+  }
   const savedListeners = new Set()
   const onSaved = (listener) => {
     savedListeners.add(listener)
@@ -1446,7 +1456,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    state, load, save, commitRoomPart, acceptTaskResult, dismissTaskFollowUp, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
+    state, load, save, commitRoomPart, acceptTaskResult, dismissTaskFollowUp, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onBeforeSave, onAdopted, closeCard,
     readSegmentNote, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,

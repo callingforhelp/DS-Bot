@@ -507,8 +507,9 @@ export function install(rt) {
     noticeRetryTimer?.unref?.()
   }
   // A state snapshot is a point a reload can come back to: ids that could not be written
-  // earlier are written before it, not left to the timer or the stop hook (CM-9DCF-05).
-  const offSaved = rt.onSaved?.(() => { if (deferredNotices.size > 0) retryDeferredNotices() })
+  // earlier are written before state.json is published, not left to the timer, the stop hook
+  // or a listener that runs after the rename (CM-9DCF-05).
+  const offSaved = rt.onBeforeSave?.(() => { if (deferredNotices.size > 0) retryDeferredNotices() })
   ctx.effect(() => () => {
     offSaved?.()
     if (noticeRetryTimer !== undefined) clearTimeout(noticeRetryTimer)
@@ -1825,7 +1826,16 @@ export function install(rt) {
                 const subagentWorked = stopReason === undefined && !suppressed && continuousOwner?.failed !== true
                 if (!subagentWorked) {
                   if (continuousOwner !== undefined) continuousOwner.failed = true
-                  rt.continuousMarkSubagentFailed?.(botId, { childId, subagentRunId: effectiveSettledRunId })
+                  if (bound !== undefined && continuousOwner === undefined) {
+                    // A retried notice whose owner was never known must not mark whatever child
+                    // now holds this id (W118-01).
+                  } else {
+                    rt.continuousMarkSubagentFailed?.(botId, {
+                      childId,
+                      subagentRunId: effectiveSettledRunId,
+                      ...(bound !== undefined ? { runId: continuousOwner.runId, settlementId: continuousOwner.settlementId } : {}),
+                    })
+                  }
                 }
                 void rt.continuousSettled?.(botId, {
                   sessionId: id,
