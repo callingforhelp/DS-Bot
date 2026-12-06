@@ -233,21 +233,22 @@ export function createSupport(rt, bank, options = {}) {
     const current = (await bank.supportCases()).find(entry => entry.id === id)
     if (!current?.support) throw supportError('Escalation not found', 404)
     return locked(current.support.session_id, async () => {
-    if (!['approve', 'edit', 'reject', 'replace'].includes(action)) throw supportError('Invalid draft decision')
+    if (!['approve', 'edit', 'reject', 'replace', 'close'].includes(action)) throw supportError('Invalid draft decision')
+    const sends = !['reject', 'close'].includes(action)
     let record = await bank.supportSave(id, entry => {
       if (!entry?.support || (context.canAccessBot && !context.canAccessBot(entry.support.bot_id))) throw supportError('Escalation not found', 404)
       if (!reviewable(entry.support.status)) throw supportError('Draft is not ready for review', 409)
-      if (entry.support.status === 'delivery_unknown' && !['reject', 'replace'].includes(action)) throw supportError('Check delivery before replacing an interrupted reply', 409)
+      if (entry.support.status === 'delivery_unknown' && !['reject', 'replace', 'close'].includes(action)) throw supportError('Check delivery before replacing an interrupted reply', 409)
       if (body.expected_version !== entry.support.draft_version) throw supportError('Draft changed; reload before deciding', 409)
       const text = action === 'approve' ? entry.support.draft : body.text
-      if (action !== 'reject' && (typeof text !== 'string' || !text.trim() || text.length > 64_000)) throw supportError('Reply text is required (up to 64000 characters)')
-      entry.support.status = action === 'reject' ? 'rejected' : 'sending'
+      if (sends && (typeof text !== 'string' || !text.trim() || text.length > 64_000)) throw supportError('Reply text is required (up to 64000 characters)')
+      entry.support.status = action === 'close' ? 'closed' : action === 'reject' ? 'rejected' : 'sending'
       entry.support.decision = action
-      entry.support.decisions.push({ action, actor: context.actor, at: Date.now(), draft: entry.support.draft, version: entry.support.draft_version, ...(action !== 'reject' ? { text } : {}) })
-      if (action !== 'reject') entry.support.final_text = text
+      entry.support.decisions.push({ action, actor: context.actor, at: Date.now(), draft: entry.support.draft, version: entry.support.draft_version, ...(sends ? { text } : {}) })
+      if (sends) entry.support.final_text = text
       return entry
     })
-    if (action !== 'reject') {
+    if (sends) {
       try { await send(record, record.support.final_text, action === 'approve' ? record.support.question : undefined); record = await bank.supportSave(id, entry => { entry.support.status = 'sent'; delete entry.support.delivery_error; return entry }) }
       catch (error) { record = await bank.supportSave(id, entry => { entry.support.status = 'undeliverable'; entry.support.delivery_error = error.message; return entry }) }
     }

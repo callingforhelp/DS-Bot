@@ -93,7 +93,8 @@ questions; the admin API also lists rejected and failed deliveries.
 
 Approve sends the draft, preserving numbered options for an open question.
 Edit and Replace send supplied staff text. Reject sends nothing and leaves the
-case open in the admin API. Interrupted sends are marked `delivery_unknown`;
+case open in the admin API; Close marks a rejected, undeliverable, or
+delivery-unknown case terminal so it can be pruned. Interrupted sends are marked `delivery_unknown`;
 check delivery before supplying a replacement. Every decision records actor, draft, version,
 final text and timestamp in the case bank. Decisions require the current
 `draft_version`, and customer sessions cannot decide. Delivery uses the original

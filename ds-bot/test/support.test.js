@@ -246,6 +246,18 @@ test('routing-only triage cases do not break escalation list, cards or recovery'
   assert.equal(s.rt.state.questions['staff-main']?.supportDraft?.id, items.items[0].id)
 })
 
+test('closing a rejected or undeliverable case marks it terminal and removes it from review', async t => {
+  const s = runtime(t)
+  await s.begin('customer-A', 'scam refund 100 CNY')
+  await s.finish('customer-A', 'held draft')
+  const [item] = (await s.support.admin('escalations', {}, { staff: true, actor: 'staff' })).items
+  await s.support.admin('decide', { id: item.id, action: 'reject', body: { expected_version: item.support.draft_version } }, { staff: true, actor: 'staff' })
+  assert.equal((await s.support.admin('escalations', {}, { staff: true, actor: 'staff' })).items.length, 1)
+  const closed = await s.support.admin('decide', { id: item.id, action: 'close', body: { expected_version: item.support.draft_version } }, { staff: true, actor: 'staff' })
+  assert.equal(closed.support.status, 'closed')
+  assert.equal((await s.support.admin('escalations', {}, { staff: true, actor: 'staff' })).items.length, 0)
+})
+
 test('startup makes interrupted sends reviewable without retrying them', async t => {
   const s = runtime(t)
   const id = await s.begin('customer-A', 'unsafe')
