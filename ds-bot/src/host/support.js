@@ -211,13 +211,16 @@ export function createSupport(rt, bank, options = {}) {
     const state = stateOf(sessionId)
     if (!state) return true
     if (state.cards.get(id) === text) return true
+    const raw = [...state.bodies, String(text)].filter(Boolean).join('\n\n')
     await addTriggers(state, supportRisk(text, state.policies, knowledge.config()))
-    const { visible, citations } = await verifyCitations(state, text, false)
+    const { visible, citations } = await verifyCitations(state, raw, false)
     if (!state.record.support.triggers.length) return false
     state.bodies = []
     state.cards.set(id, text)
+    const draft = visible.length > 64_000 ? visible.slice(0, 64_000) : visible
+    if (visible.length > 64_000) await addTriggers(state, ['draft_too_long'])
     await update(state, entry => {
-      entry.support.draft = visible
+      entry.support.draft = draft
       entry.support.citations = citations
       entry.support.draft_version++
       entry.support.status = 'pending'
