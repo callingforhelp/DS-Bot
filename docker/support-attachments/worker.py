@@ -29,6 +29,7 @@ LABEL = re.compile(
 )
 DELIMITER = re.compile(r"[ \t]*[:=]([ \t]*)")
 LAYOUT_GAP = re.compile(r" {2,}|\t")
+ATTACHED_VALUE_END = re.compile(r"[a-zA-Z0-9]$|[0-9][件个個套台支片]$")
 
 
 def drawing_fields(sources):
@@ -41,10 +42,20 @@ def drawing_fields(sources):
                 start = match.start()
                 delimiter = DELIMITER.match(line, match.end())
                 follows_word = start > 0 and (line[start - 1].isalnum() or line[start - 1] == "_")
-                if follows_word and not (delimiter and "\u3400" <= line[start] <= "\u9fff"):
+                if follows_word:
+                    if not (delimiter and matches and matches[-1][1] and "\u3400" <= line[start] <= "\u9fff"
+                            and ATTACHED_VALUE_END.search(line[max(matches[-1][1].end(), start - 2):start])):
+                        continue
+                padding_start = start
+                while padding_start > 0 and line[padding_start - 1] in " \t":
+                    padding_start -= 1
+                at_pipe = padding_start > 0 and line[padding_start - 1] == "|"
+                at_column = bool(LAYOUT_GAP.search(line[padding_start:start]))
+                if not matches and start != first_column and not (at_pipe or at_column):
                     continue
-                at_column = line[max(0, start - 2):start].endswith(("  ", "\t"))
-                if delimiter or at_column or start == first_column:
+                if not delimiter and matches and matches[-1][1] and not at_pipe and not line[match.end():].strip():
+                    continue
+                if delimiter or at_pipe or at_column or start == first_column:
                     matches.append((match, delimiter))
             for i, (match, delimiter) in enumerate(matches):
                 end = matches[i + 1][0].start() if i + 1 < len(matches) else len(line)
@@ -54,7 +65,8 @@ def drawing_fields(sources):
                     continue
                 found = values[match.lastgroup]
                 observed = (source == "pdf_text" and delimiter is not None
-                            and not LAYOUT_GAP.search(delimiter[1]) and not LAYOUT_GAP.search(value))
+                            and not LAYOUT_GAP.search(delimiter[1]) and not LAYOUT_GAP.search(value)
+                            and not any(mark in value for mark in ":=|"))
                 value = " ".join(value.split())
                 previous = found.get(value)
                 if ((previous is None and len(found) < 4)

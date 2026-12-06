@@ -166,6 +166,23 @@ class Extraction(unittest.TestCase):
         self.assertEqual(fields["drawing_number"]["evidence"][0]["text"], "A-12")
         self.assertEqual(fields["revision"]["evidence"][0]["text"], "B")
 
+    def test_qualified_labels_do_not_supply_unqualified_fields(self):
+        fields = drawing_fields([
+            (1, "pdf_text", "最小数量：100件\n替代材料：SUS316\nMinimum quantity: 101"),
+        ])
+        self.assertEqual(fields["quantity"]["status"], "not_found")
+        self.assertEqual(fields["material"]["status"], "not_found")
+
+    def test_pipe_columns_keep_layout_fields_and_titles_keep_label_words(self):
+        fields = drawing_fields([
+            (1, "pdf_text", "| MATERIAL    SUS304 | QUANTITY    20 |\nTITLE:  Surface Finish"),
+        ])
+        self.assertEqual(fields["material"]["evidence"][0]["text"], "SUS304")
+        self.assertEqual(fields["quantity"]["evidence"][0]["text"], "20")
+        self.assertEqual(fields["quantity"]["status"], "uncertain")
+        self.assertEqual(fields["title"]["evidence"][0]["text"], "Surface Finish")
+        self.assertEqual(fields["finish"]["status"], "not_found")
+
 
 if __name__ == "__main__":
     unittest.main()
