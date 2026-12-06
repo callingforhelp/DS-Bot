@@ -450,7 +450,7 @@ export function triageBank(home, writable = () => {}, rt) {
         result = await recall()
       } else if (args.action === 'log') {
         for (const key of ['customer', 'summary', 'routed_to', 'reason']) if (!clean(args[key])) throw new Error(`${key} is required`)
-        const entry = { id: randomUUID(), created: now, ...(customerSource ? { customer_source: customerSource } : {}) }
+        const entry = { id: randomUUID(), created: now, ...(context.botId ? { bot_id: context.botId } : {}), ...(customerSource ? { customer_source: customerSource } : {}) }
         for (const key of ['customer', 'summary', 'attachments_summary', 'routed_to', 'reason']) entry[key] = clean(args[key])
         if (!customerSession && args.votes !== undefined) entry.votes = compactVotes(args.votes)
         if (!customerSession && args.decision !== undefined) {
@@ -709,7 +709,7 @@ export function triageBank(home, writable = () => {}, rt) {
     return cases.filter(entry => hasPendingLessons(entry, rules)).map(entry => ({
       case_id: entry.id,
       created: entry.created ?? 0,
-      bot_id: entry.support?.bot_id ?? entry.handoff?.botId ?? null,
+      bot_id: entry.bot_id ?? entry.support?.bot_id ?? entry.handoff?.botId ?? null,
       routed_to: entry.routed_to ?? null,
       corrected_to: entry.misroute?.correct_route ?? entry.outcome?.correct_route ?? null,
       lesson: entry.outcome?.lesson ?? entry.misroute?.lesson ?? entry.lesson ?? '',

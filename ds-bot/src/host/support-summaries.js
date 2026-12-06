@@ -16,7 +16,7 @@ const channelOf = entry => {
   return 'other'
 }
 
-const botOfEntry = entry => entry?.support?.bot_id ?? entry?.handoff?.botId ?? null
+const botOfEntry = entry => entry?.bot_id ?? entry?.support?.bot_id ?? entry?.handoff?.botId ?? null
 
 const timestampOf = entry => {
   const raw = entry?.created
@@ -29,11 +29,11 @@ const sortCounts = map => [...map.entries()]
   .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
   .map(([key, count]) => ({ key, count }))
 
-const filterAccessible = (entries, canAccessBot) => {
+const filterAccessible = (entries, canAccessBot, unrestricted = false) => {
   if (typeof canAccessBot !== 'function') return entries
   return entries.filter(entry => {
     const botId = botOfEntry(entry)
-    return !botId || canAccessBot(botId)
+    return botId ? canAccessBot(botId) : unrestricted
   })
 }
 
@@ -41,11 +41,12 @@ export async function buildDailySummary(bank, options = {}) {
   const hours = clampInt(options.hours, 24, 1, 168)
   const now = Number.isFinite(options.now) ? options.now : Date.now()
   const since = now - hours * 3_600_000
-  const all = filterAccessible(await (bank.allCases ? bank.allCases() : bank.supportCases()), options.canAccessBot)
+  const all = filterAccessible(await (bank.allCases ? bank.allCases() : bank.supportCases()), options.canAccessBot, options.unrestricted)
   const recent = all.filter(entry => timestampOf(entry) >= since)
   const pendingLessons = filterAccessible(
     bank.pendingLessons ? await bank.pendingLessons() : [],
     options.canAccessBot,
+    options.unrestricted,
   )
 
   const byChannel = { im: 0, website: 0, other: 0 }
@@ -110,11 +111,12 @@ export async function buildWeeklyReview(bank, options = {}) {
   const days = clampInt(options.days, 7, 1, 90)
   const now = Number.isFinite(options.now) ? options.now : Date.now()
   const since = now - days * 86_400_000
-  const all = filterAccessible(await (bank.allCases ? bank.allCases() : bank.supportCases()), options.canAccessBot)
+  const all = filterAccessible(await (bank.allCases ? bank.allCases() : bank.supportCases()), options.canAccessBot, options.unrestricted)
   const recent = all.filter(entry => timestampOf(entry) >= since)
   const pendingLessons = filterAccessible(
     bank.pendingLessons ? await bank.pendingLessons() : [],
     options.canAccessBot,
+    options.unrestricted,
   )
 
   const routeCounts = new Map()

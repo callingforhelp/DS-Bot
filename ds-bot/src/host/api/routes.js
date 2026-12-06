@@ -1100,7 +1100,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
         throw httpError(404, 'api/not-found', 'Customer support endpoint not found')
       }
       requireScope(principal, 'support:admin')
-      const context = { staff: true, actor: `api:${principal.keyId}`, canAccessBot: botId => principal.canAccessBot(botId) }
+      const context = { staff: true, actor: `api:${principal.keyId}`, canAccessBot: botId => principal.canAccessBot(botId), unrestricted: principal.targetScope === 'all_public' && Object.values(state.bots).every(b => b.private !== true || principal.canAccessBot(b.id)) }
       const collection = segments[3]
       const kind = segments[4] ? decodePath(segments[4]) : undefined
       const itemId = segments[5] ? decodePath(segments[5]) : undefined
