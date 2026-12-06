@@ -7,6 +7,7 @@
 | 文档 | 内容 |
 |---|---|
 | [README（中文）](../README.zh.md) · [README (English)](../README.md) | 项目简介、安装（桌面应用 / DSH 插件 / Docker）、核心功能与设置入口 |
+| [微信客服部署交接](wechat-support-handoff.md) | 从干净检出验证、配置企业微信与客服 Bot、处理人工审核及验收 |
 | [已知问题（中文）](known-issues.zh.md) · [Known issues](known-issues.md) | 常见问题与恢复步骤（等待中的 `@`、插件行损坏、关闭 `auto` 搜索、旧 Linux glibc） |
 | [内置用户手册（供 Bot 读取）](../ds-bot/src/host/skills/ds-bot-manual/SKILL.md) | 随插件分发的 `ds-bot-manual` 技能与 12 篇分主题参考（单测校验工具名一致性） |
 
