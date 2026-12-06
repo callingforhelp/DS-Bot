@@ -35,24 +35,16 @@ This runs the real DS Bot/DSH host against loopback WeCom and model stand-ins. L
 
 1. Run this checkout on an always-on host. Use the [desktop source build](../app/README.md#run) or the [checkout-linked DSH profile](../ds-bot/README.md#install), not an npm/release build of unknown revision. For a fresh desktop staging team, use separate empty `DS_BOT_HOME` and `DS_BOT_SHELL_DATA` directories; do not import an existing team. Keep the DSH host and its team data on persistent storage.
 2. In **Settings → Models**, connect an approved provider and assign a model that can respond in Chinese to a dedicated, non-main intake Bot. Keep that Bot's permissions minimal; don't attach staff connectors or privileged credentials. Keep a staffed Main Bot for reviews. If drawing previews are required, choose a vision-capable model. Until an operator has verified the selected model, don't treat mock tone checks as approval to go live.
-3. In the intake Bot's **staff chat** (not a customer conversation), use the `triage_cases` tool. Start with human handoff. List `types` and set up the real specialist Bots for the supported routes; only then configure two distinct, available model refs with `judges`. For example, these are tool arguments, with placeholders to replace:
-
-   ```jsonl
-   {"action":"types","type_action":"edit","type":"quote","target":"<exact DS Bot specialist name>"}
-   {"action":"judges","models":["<first model ref>","<second model ref>"],"threshold":0.7}
-   ```
-
-   Default types are `quote`, `drawing_review`, `order_status` and `after_sales`; their targets start empty. A default single judge cannot dispatch. Auto-routing requires at least two valid agreeing judges, valid votes from at least two-thirds of configured judges (rounded up), no disagreement among valid votes, and mean confidence at or above the threshold. Blank targets and Devin targets go to staff, not to automatic dispatch. See the [routing design](plans/2026-11-22-customer-service-triage.md) for the configuration fields.
-4. Load tenant-approved, versioned Chinese policies, FAQs and rules under the team workspace's `support/{policies,faq,rules}/`, or use the staff API lifecycle in [Support policies](plans/support-policies.md#staff-json-and-external-api): create draft → submit → publish. Re-index after changes made directly on disk and check the error list. Do not ship the synthetic refund fixture. With no applicable approved policy, unknown amounts, unavailable lookups or other risky replies, verify staff gets a review instead of letting the Bot make up an answer. An order-status specialist route is not a live order lookup.
-5. Optional: enable the [local attachment worker](support-attachments.md#enable-on-a-linux-ds-bot-host) for structured STEP/PDF/image evidence. It needs a trusted local Docker daemon on the Linux host and the reviewed local image ID in the DS Bot **process** environment. Without it, originals remain available and STEP has an approximate fallback. Drawing results are evidence to verify, not measurements to promise to a customer.
+3. Load tenant-approved, versioned Chinese policies, FAQs and rules under the team workspace's `support/{policies,faq,rules}/`, or use the staff API lifecycle in [Support policies](plans/support-policies.md#staff-json-and-external-api): create draft → submit → publish. Re-index after changes made directly on disk and check the error list. Do not ship the synthetic refund fixture. With no applicable approved policy, unknown amounts, unavailable lookups or other risky replies, verify staff gets a review instead of letting the Bot make up an answer. An order-status specialist route is not a live order lookup.
+4. Optional: enable the [local attachment worker](support-attachments.md#enable-on-a-linux-ds-bot-host) for structured STEP/PDF/image evidence. It needs a trusted local Docker daemon on the Linux host and the reviewed local image ID in the DS Bot **process** environment. Without it, originals remain available and STEP has an approximate fallback. Drawing results are evidence to verify, not measurements to promise to a customer.
 
 ## 3. Connect a WeCom test account
 
-Use an operator-approved **WeCom Customer Service (微信客服)** account, its Corporation ID and its **Customer Service Secret**, not a WeChat QR login or a WeCom bot webhook. Obtain the customer-facing link for that account from the operator. DS Bot polls over outbound HTTPS to `qyapi.weixin.qq.com`; it does not need a public callback.
+Use an operator-approved **WeCom Customer Service (微信客服)** staging account that has no live customers or live message backlog. Keep its link private to approved test senders and leave the production connection off. Use the staging account's Corporation ID and **Customer Service Secret**, not a WeChat QR login or a WeCom bot webhook. DS Bot polls over outbound HTTPS to `qyapi.weixin.qq.com`; it does not need a public callback.
 
-Use **Settings → Connect → IM → WeCom Customer Service**. In **Talks to**, explicitly choose the dedicated intake Bot. Enter **Corporation ID**, **Secret**, and **Customer service account ID** (`open_kfid`), then connect. Specify the account ID for staging; leaving it blank selects the first account WeCom returns.
+Bind the staging account to the intake Bot before configuring routes. On a fresh team with no triage data, `triage_cases` is hidden in staff chat until a public channel is bound to that Bot. A disabled connection counts as bound.
 
-Alternatively, the operator can seed credentials in the checkout's gitignored root `.env` when running from a linked checkout. For a packaged or copied plugin, set `DSBOT_ENV_FILE` to the absolute path of an operator-controlled local file. The accepted fields are:
+To bind without starting polling, seed the staging credentials before startup in the checkout's gitignored root `.env` when running from a linked checkout. For a packaged or copied plugin, set `DSBOT_ENV_FILE` to the absolute path of an operator-controlled local file. Set the staging account ID explicitly; leaving it blank selects the first account WeCom returns.
 
 ```dotenv
 WECOM_CORP_ID=<corporation-id>
@@ -60,7 +52,18 @@ WECOM_KF_SECRET=<customer-service-secret>
 WECOM_KF_OPEN_KFID=<customer-service-account-id>
 ```
 
-The seed is read only when no WeCom Customer Service connection exists, even if an existing connection is disabled. It imports the secret into the local DSH secret store and leaves the connection **disabled and unbound**. Open the imported connection, set **Talks to**, and turn on **Enabled** after reviewing the setup. UI changes never write back to the seed file. Keep credentials on the DS Bot host; never paste them into chat, logs, source control or Devin secrets. If retiring a seeded connection, remove the seed as well so startup cannot re-create it.
+Start or restart the staging host. The seed is read only when no WeCom Customer Service connection exists, even if an existing connection is disabled. It imports the secret into the local DSH secret store and leaves the connection **disabled and unbound**. In **Settings → Connect → IM**, open the imported connection, set **Talks to** to the dedicated intake Bot, and leave **Enabled** off until the acceptance test. UI changes never write back to the seed file. Keep credentials on the DS Bot host; never paste them into chat, logs, source control or Devin secrets. If retiring a seeded connection, remove the seed as well so startup cannot re-create it.
+
+Alternatively, for an isolated staging account only, use **Settings → Connect → IM → WeCom Customer Service**. Choose the intake Bot under **Talks to**, enter **Corporation ID**, **Secret**, and **Customer service account ID** (`open_kfid`), then select **Connect**. This path enables polling immediately; send no staging messages until staff is ready for acceptance.
+
+After binding, use `triage_cases` in the intake Bot's **staff chat**, not a customer conversation. Start with human handoff. List `types` and set up the real specialist Bots for the supported routes; only then configure two distinct, available model refs with `judges`. Example tool arguments:
+
+```jsonl
+{"action":"types","type_action":"edit","type":"quote","target":"<exact DS Bot specialist name>"}
+{"action":"judges","models":["<first model ref>","<second model ref>"],"threshold":0.7}
+```
+
+Default types are `quote`, `drawing_review`, `order_status` and `after_sales`; their targets start empty. A default single judge cannot dispatch. Auto-routing requires at least two valid agreeing judges, valid votes from at least two-thirds of configured judges (rounded up), no disagreement among valid votes, and mean confidence at or above the threshold. Blank targets and Devin targets go to staff, not to automatic dispatch. See the [routing design](plans/2026-11-22-customer-service-triage.md) for the configuration fields.
 
 ## 4. Set up staff checks and schedules
 
@@ -80,7 +83,7 @@ For the optional website integration, keep `support:customer` separate from `sup
 
 ## 5. Accept or stop before going live
 
-Use synthetic cases and two approved test senders. Start on a test account: a fresh WeCom cursor can read up to 24 hours of existing customer messages.
+Turn on **Enabled** for the bound staging connection if it is still off. Use synthetic cases and two approved test senders. A fresh WeCom cursor can read up to 24 hours of existing messages, so never use a live account to bootstrap routing or run these checks.
 
 | Check | Pass condition |
 | --- | --- |
@@ -92,4 +95,4 @@ Use synthetic cases and two approved test senders. Start on a test account: a fr
 
 Check connection status and the selected account first if no message arrives; check Bot binding and model availability if no turn starts. WeCom normally allows five reply messages within 48 hours of a customer message, including split chunks. If delivery is unknown, verify the original outcome before replacing or retrying a draft. If any check fails, disable the WeCom connection and keep the case in staff review. Record the Git SHA, test account label (not credentials), model refs, and pass/fail results in the handoff.
 
-Use the [routing evaluation procedure](plans/support-routing-evaluation.md) before widening automatic routing. The fixture tests do not establish production precision or the quality of real-model Chinese replies.
+Keep production intake off until the operator signs off on staging, including live WeCom delivery on the test account and the selected model's Chinese replies. Use the [routing evaluation procedure](plans/support-routing-evaluation.md) before widening automatic routing. The fixture tests do not establish production precision or the quality of real-model Chinese replies.
