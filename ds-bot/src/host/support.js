@@ -13,13 +13,13 @@ export const SUPPORT_KEYWORDS = {
 
 const currencyPrefix = String.raw`(?:¥|\b(?:cny|rmb)\b|人民币)`
 const currencySuffix = String.raw`(?:元|块|人民币|\b(?:cny|rmb)\b)`
-const moneyAmount = String.raw`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s*([千万亿]))?`
-const amountPattern = new RegExp(String.raw`(?:${currencyPrefix}\s*${moneyAmount}(?:\s*${currencySuffix})?|(?<![\w.,+\-零〇一二两三四五六七八九十百千万亿])${moneyAmount}\s*${currencySuffix})(?![\w千万亿角分]|[.,]\d|\s*\d+\s*[角分])`, 'g')
-const unmatchedCurrency = new RegExp(String.raw`${currencyPrefix}|${currencySuffix}|\d\s*[百千万亿角分]`)
+const moneyAmount = String.raw`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s*([十百千万亿]))?`
+const amountPattern = new RegExp(String.raw`(?:${currencyPrefix}\s*${moneyAmount}(?:\s*${currencySuffix})?|(?<![\w.,+\-零〇一二两三四五六七八九十百千万亿])${moneyAmount}\s*${currencySuffix})(?![\w十百千万亿角分]|[.,]\d|\s*\d+\s*[角分])`, 'g')
+const unmatchedCurrency = new RegExp(String.raw`${currencyPrefix}|${currencySuffix}|\d\s*[十百千万亿角分]`)
 const cnyAmounts = text => {
   const amounts = []
   const rest = text.normalize('NFKC').replace(amountPattern, (_, prefixed, prefixScale, suffixed, suffixScale) => {
-    amounts.push(Number((prefixed ?? suffixed).replaceAll(',', '')) * ({ 千: 1e3, 万: 1e4, 亿: 1e8 }[prefixScale ?? suffixScale] ?? 1))
+    amounts.push(Number((prefixed ?? suffixed).replaceAll(',', '')) * ({ 十: 10, 百: 100, 千: 1e3, 万: 1e4, 亿: 1e8 }[prefixScale ?? suffixScale] ?? 1))
     return ''
   })
   return unmatchedCurrency.test(rest) ? [] : amounts
