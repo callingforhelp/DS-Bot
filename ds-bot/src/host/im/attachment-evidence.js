@@ -5,6 +5,7 @@ import { summarizeStep } from './step.js'
 const MAX_BYTES = 20 * 1024 * 1024
 const MAX_OUTPUT = 2 * 1024 * 1024
 const MAX_JOBS = 2
+const MAX_RECORDS = 8
 const DOCKER = ['--host', 'unix:///var/run/docker.sock']
 const JPEG = Buffer.from([0xff, 0xd8, 0xff])
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -49,15 +50,16 @@ function identify(input, inline) {
   if (inline && !/^image\/(?:png|jpeg)$/i.test(input.mediaType ?? '')) return
   const name = inline ? 'inline image' : String(input.name ?? '').slice(0, 240)
   const kind = inline ? 'image' : /\.(step|stp)$/i.test(name) ? 'step' : /\.pdf$/i.test(name) ? 'pdf' : /\.(png|jpe?g)$/i.test(name) ? 'image' : undefined
-  if (!kind) return
-  let bytes
+  if (kind) return { kind, name, input, inline }
+}
+
+function readBytes(input, inline) {
   if (inline) {
     if (typeof input.data !== 'string') return
-    if (input.data.length <= Math.ceil(MAX_BYTES / 3) * 4) bytes = Buffer.from(input.data, 'base64')
+    if (input.data.length <= Math.ceil(MAX_BYTES / 3) * 4) return Buffer.from(input.data, 'base64')
   } else if (input.data instanceof Uint8Array) {
-    bytes = Buffer.from(input.data.buffer, input.data.byteOffset, input.data.byteLength)
+    return Buffer.from(input.data.buffer, input.data.byteOffset, input.data.byteLength)
   }
-  return { kind, name, bytes }
 }
 
 export async function customerAttachmentEvidence(msg, {
@@ -65,15 +67,22 @@ export async function customerAttachmentEvidence(msg, {
   worker = runWorker,
 } = {}) {
   const configured = process.platform !== 'win32' && /^sha256:[a-f0-9]{64}$/.test(image ?? '')
-  const inputs = [
-    ...(msg.files ?? []).map(file => [file, false]),
-    ...(msg.images ?? []).map(file => [file, true]),
-  ]
+  const inputs = []
+  let omitted = 0
+  function collect(files, inline) {
+    for (const file of files ?? []) {
+      const entry = identify(file, inline)
+      if (!entry) continue
+      if (inputs.length < MAX_RECORDS) inputs.push(entry)
+      else omitted++
+    }
+  }
+  collect(msg.files, false)
+  if (configured) collect(msg.images, true)
   let launched = 0
-  const results = await Promise.all(inputs.map(async ([file, inline]) => {
-    const entry = identify(file, inline)
-    if (!entry) return
-    const { kind, name, bytes } = entry
+  let fallbacks = 0
+  const results = await Promise.all(inputs.map(async ({ kind, name, input, inline }) => {
+    const bytes = configured || kind === 'step' ? readBytes(input, inline) : undefined
     let result
     if (!configured) result = { status: 'not_configured' }
     else if (bytes === undefined || bytes.length > MAX_BYTES) result = { status: 'size_limit' }
@@ -85,16 +94,18 @@ export async function customerAttachmentEvidence(msg, {
       launched++
       try { result = await worker(image, kind, bytes) } catch { result = { status: 'unavailable' } }
     }
-    if (result.status === 'not_configured' && inline) return
     const { images, ...facts } = result
     const evidence = { kind, name, ...facts }
-    if (kind === 'step' && result.status !== 'extracted') evidence.text_fallback = summarizeStep('attachment.step', bytes)
+    if (kind === 'step' && bytes?.length <= MAX_BYTES && fallbacks < MAX_JOBS
+      && (result.status === 'unavailable' || result.status === 'busy' || result.status === 'not_configured')) {
+      fallbacks++
+      evidence.text_fallback = summarizeStep('attachment.step', bytes)
+    }
     return { evidence, previews: inline ? [] : images ?? [] }
   }))
   const blocks = []
   let previewsRemaining = 3
   for (const item of results) {
-    if (!item) continue
     const previews = item.previews.slice(0, previewsRemaining)
     previewsRemaining -= previews.length
     blocks.push({
@@ -106,5 +117,6 @@ export async function customerAttachmentEvidence(msg, {
     })
     for (const { data } of previews) blocks.push({ type: 'image', mediaType: 'image/jpeg', data })
   }
+  if (omitted) blocks.push({ type: 'text', text: 'Attachment evidence limit: ' + omitted + ' additional attachments not extracted.' })
   return blocks
 }

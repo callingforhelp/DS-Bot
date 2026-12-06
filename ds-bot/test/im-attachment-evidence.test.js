@@ -61,3 +61,12 @@ test('malformed, oversized and excess inputs are not sent to the worker', docker
   assert.ok(blocks.every(block => !block.text.includes('private parser diagnostic')))
   assert.match(evidence(blocks[2]).text_fallback, /STEP summary/)
 })
+
+test('an unconfigured worker caps STEP fallback work and attachment evidence per message', async () => {
+  const files = Array.from({ length: 12 }, (_, i) => step(`part-${i}.step`))
+  const blocks = await customerAttachmentEvidence({ files }, { image: '' })
+  const records = blocks.slice(0, -1).map(evidence)
+  assert.equal(records.length, 8)
+  assert.deepEqual(records.filter(record => record.text_fallback).map(record => record.name), ['part-0.step', 'part-1.step'])
+  assert.match(blocks.at(-1).text, /4 additional attachments not extracted/)
+})
