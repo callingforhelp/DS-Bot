@@ -3,7 +3,7 @@
 //
 // Turn tracking: which turns were triggered by another Bot, and what they said.
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
@@ -432,26 +432,40 @@ export function install(rt) {
   } catch {
     // No file, or an unreadable one: no notice has been settled yet.
   }
+  // True only when the ids are on disk; a temp file left by a failed write is removed.
   const saveNoticeIds = () => {
-    if (rt.readOnly?.() !== undefined) return
+    if (rt.readOnly?.() !== undefined) return true
+    const temp = `${noticeFile}.${process.pid}.tmp`
     try {
       mkdirSync(rt.home, { recursive: true })
-      const temp = `${noticeFile}.${process.pid}.tmp`
       writeFileSync(temp, JSON.stringify([...settledNoticeIds]), 'utf8')
       renameSync(temp, noticeFile)
+      return true
     } catch (error) {
+      try { unlinkSync(temp) } catch {}
       rt.warn?.('ds-bot: noting settled notices failed: %s', error)
+      return false
     }
   }
+  // 'replayed': this message was settled before. 'unsaved': it could not be recorded, so it
+  // is neither remembered nor settled, and the next delivery of it tries again. 'fresh':
+  // recorded durably, safe to settle (CM-9DCF-05).
   const noticeReplayed = (parentId, source, messageId) => {
-    if (source?.kind !== 'subagent-settled' || typeof messageId !== 'string' || messageId === '') return false
-    if ((typeof source.runId === 'string' && source.runId !== '') || (typeof source.subagentRunId === 'string' && source.subagentRunId !== '')) return false
+    if (source?.kind !== 'subagent-settled' || typeof messageId !== 'string' || messageId === '') return 'fresh'
+    if ((typeof source.runId === 'string' && source.runId !== '') || (typeof source.subagentRunId === 'string' && source.subagentRunId !== '')) return 'fresh'
     const key = `${parentId}\u0000${messageId}`
-    if (settledNoticeIds.has(key)) return true
+    if (settledNoticeIds.has(key)) return 'replayed'
     settledNoticeIds.add(key)
-    while (settledNoticeIds.size > SUBAGENT_OWNERS_MAX) settledNoticeIds.delete(settledNoticeIds.values().next().value)
-    saveNoticeIds()
-    return false
+    const evicted = []
+    while (settledNoticeIds.size > SUBAGENT_OWNERS_MAX) {
+      const oldest = settledNoticeIds.values().next().value
+      settledNoticeIds.delete(oldest)
+      evicted.push(oldest)
+    }
+    if (saveNoticeIds()) return 'fresh'
+    settledNoticeIds.delete(key)
+    for (const old of evicted) settledNoticeIds.add(old)
+    return 'unsaved'
   }
   const seenSubagentChildren = new Set()
   const reusedSubagentChildren = new Set()
@@ -1692,7 +1706,7 @@ export function install(rt) {
         // Pure context notices (foreground handoff, silent notes, cancellations, stop
         // notices) inform the model without opening/claiming a turn or expecting a reply.
         if (source?.kind === SOURCE_KIND && (source.role === 'task-handoff' || source.silent === true || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped')) break
-        if ((source?.kind === 'subagent-settled' || source?.kind === 'agent-message') && !noticeReplayed(id, source, event.data?.id ?? event.data?.messageId)) {
+        if ((source?.kind === 'subagent-settled' || source?.kind === 'agent-message') && noticeReplayed(id, source, event.data?.id ?? event.data?.messageId) === 'fresh') {
           const childId = typeof source.senderSessionId === 'string' ? source.senderSessionId : undefined
           const suppressed = stoppedSubagentParents.has(id) || (childId !== undefined && stoppedSubagents.has(childId))
           let stopReason

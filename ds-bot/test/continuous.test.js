@@ -4741,3 +4741,197 @@ test('69. CM-9DCF-05: a reload keeps the settled notice ids, so a replayed notic
   assert.equal(h2.rt.hasSubagents('driver'), true, 'the replayed notice of helper 1 must not clear the replacement')
   await h2.ctx.dispose()
 })
+
+// ---- #W108 targeted fix (W104 findings) -------------------------------------------------
+// h2-style first phase: a held delivery whose two parts both fail their flush, leaving a version 2 journal.
+const w108Journal = async (t, prefix, exchangeId) => {
+  const { home, queuedAt } = w83HeldHome(t, prefix)
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery(exchangeId), queuedAt)
+  await h1.ctx.dispose()
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  w83TwoParts(h2, exchangeId)
+  let failed = 0
+  h2.ctx.sessions.flush = async () => { failed += 1; throw new Error('disk full') }
+  await h2.resumeFn()
+  await h2.waitUntil(() => failed >= 2)
+  await h2.ctx.dispose()
+  return home
+}
+
+test('70. W104 CM-9DCF-04: a joined reply with a pending request\'s exchange id never consumes the request', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w104-04-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-w104-04', { receiptSessions: undefined }), Date.now() - 10_000)
+  await h1.ctx.dispose()
+
+  let h2
+  let emitted = false
+  h2 = await startHost(t, {
+    home,
+    captureResume: true,
+    sessionEvents: () => {
+      if (!emitted && h2 !== undefined) {
+        emitted = true
+        h2.emit('planner', 'user/message', {
+          source: w83Src('ex-w104-04-trigger', { joined: [{ info: { exchangeId: 'ex-w104-04', senderSessionId: 'planner', role: 'reply' } }] }),
+          content: [{ type: 'text', text: 'x' }],
+        })
+      }
+      return []
+    },
+  })
+  await h2.resumeFn()
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(emitted, true, 'the history read must have run')
+  assert.equal(h2.agentOf('planner').calls.filter(c => c.source?.exchangeId === 'ex-w104-04').length, 1, 'the request was never read and must be delivered once')
+  assert.notEqual(h2.rt.coordination.deliveryStatus('ex-w104-04'), 'consumed')
+  await h2.ctx.dispose()
+})
+
+test('71. W104 CM-9DCF-01: every owed Session is stripped of its stale copy before the first flush is awaited', async (t) => {
+  const home = await w108Journal(t, 'ds-bot-continuous-w104-01-', 'ex-w104-01')
+  const h3 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const { current, prior } = w83TwoParts(h3, 'ex-w104-01')
+  const agents = { planner: current, 'planner-part-1': prior }
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const firstFlush = []
+  h3.ctx.sessions.flush = async (session) => {
+    if (firstFlush.length === 0) {
+      firstFlush.push(session?.id, w102Copies(prior, 'ex-w104-01'))
+      await gate
+    }
+    return agents[session?.id]
+  }
+  const sweeping = h3.rt.flushPendingWithdrawals()
+  await h3.waitUntil(() => firstFlush.length > 0)
+  assert.equal(firstFlush.length, 2, 'a flush started')
+  assert.equal(firstFlush[1], 0, 'the other Session must already be stripped while the first flush is awaited')
+  release()
+  assert.equal(await sweeping, true)
+  await h3.ctx.dispose()
+})
+
+test('72. W104 CM-9DCF-02: a legacy bare-id journal strips copies the durable rows say were consumed, and fails closed when it cannot tell', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w104-02-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-leg-consumed'), Date.now() - 10_000)
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-leg-pending'), Date.now() - 9_000)
+  h1.rt.coordination.markDeliveryConsumed('ex-leg-consumed')
+  await h1.ctx.dispose()
+  const journal = join(home, 'withdrawal-flushes.json')
+  writeFileSync(journal, JSON.stringify(['planner-part-1']))
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const { prior } = w83TwoParts(h2, 'ex-leg-consumed')
+  prior.inbox.nextTurn.push({ id: 'old-ex-leg-pending', source: w83Src('ex-leg-pending') })
+  const seen = []
+  h2.ctx.sessions.flush = async (session) => { seen.push({ id: session?.id, consumed: w102Copies(prior, 'ex-leg-consumed'), pending: w102Copies(prior, 'ex-leg-pending') }) }
+  assert.equal(await h2.rt.flushPendingWithdrawals(), true)
+  assert.deepEqual(seen.filter(s => s.id === 'planner-part-1').map(s => s.consumed), [0], 'the consumed copy is stripped before the flush')
+  assert.equal(w102Copies(prior, 'ex-leg-pending'), 1, 'an unread pending copy is not touched')
+  assert.equal(existsSync(journal), false)
+  await h2.ctx.dispose()
+
+  // An inbox entry whose exchange has no durable row cannot be classified: keep the journal.
+  writeFileSync(journal, JSON.stringify(['planner-part-1']))
+  const h3 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const { prior: prior3 } = w83TwoParts(h3, 'ex-leg-unknown')
+  let flushes = 0
+  h3.ctx.sessions.flush = async () => { flushes += 1 }
+  assert.equal(await h3.rt.flushPendingWithdrawals(), false, 'an ambiguous legacy entry is not acknowledged')
+  assert.equal(existsSync(journal), true, 'the journal is kept')
+  assert.equal(flushes, 0)
+  assert.equal(w102Copies(prior3, 'ex-leg-unknown'), 1)
+  await h3.ctx.dispose()
+})
+
+test('73. W104 W99-03: a second receipt cannot settle a row whose cleanup is still unrecorded', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w104-03-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-w104-03'), Date.now() - 10_000)
+  await h1.ctx.dispose()
+  mkdirSync(join(home, 'withdrawal-flushes.json'))
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const { current } = w83TwoParts(h2, 'ex-w104-03')
+  let attempts = 0
+  h2.ctx.sessions.flush = async () => { attempts += 1; throw new Error('disk full') }
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.rt.coordination.deliveryStatus('ex-w104-03') !== undefined)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  current.inbox.nextTurn.length = 0   // the first Session read its copy
+  h2.emit('planner', 'user/message', { source: w83Src('ex-w104-03'), content: [{ type: 'text', text: 'x' }] })
+  await h2.waitUntil(() => attempts >= 1)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.notEqual(h2.rt.coordination.deliveryStatus('ex-w104-03'), 'consumed', 'first receipt: cleanup unrecorded')
+  h2.emit('planner-part-1', 'user/message', { source: w83Src('ex-w104-03'), content: [{ type: 'text', text: 'x' }] })
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.notEqual(h2.rt.coordination.deliveryStatus('ex-w104-03'), 'consumed', 'a second receipt from the owed part must not settle the row')
+  assert.notEqual(h2.rt.coordination.deliveryStatus('ex-w104-03'), undefined)
+  await h2.ctx.dispose()
+})
+
+test('74. W104 CM-9DCF-03: a duplicate copy in the consuming Session\'s own other queue is withdrawn too', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w104-05-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-w104-05'), Date.now() - 10_000)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const { current, prior } = w83TwoParts(h2, 'ex-w104-05')
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.rt.coordination.deliveryStatus('ex-w104-05') !== undefined)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  // The Session reads its nextTurn copy; a duplicate is still in its nextStep.
+  current.inbox.nextTurn.length = 0
+  current.inbox.nextStep.push({ id: 'dup-ex-w104-05', source: w83Src('ex-w104-05') })
+  h2.emit('planner', 'user/message', { id: 'cur-ex-w104-05', source: w83Src('ex-w104-05'), content: [{ type: 'text', text: 'x' }] })
+  await h2.waitUntil(() => h2.rt.coordination.deliveryStatus('ex-w104-05') === 'consumed')
+  assert.equal(w102Copies(current, 'ex-w104-05'), 0, 'the local duplicate must not stay runnable')
+  assert.equal(w102Copies(prior, 'ex-w104-05'), 0, 'and neither may the sibling copy')
+  await h2.ctx.dispose()
+})
+
+test('75. W104 W99-02: an unavailable sessions.flush is not a successful flush', async (t) => {
+  const home = await w108Journal(t, 'ds-bot-continuous-w104-06-', 'ex-w104-06')
+  const journal = join(home, 'withdrawal-flushes.json')
+  assert.equal(existsSync(journal), true)
+  const h3 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  h3.ctx.sessions.flush = undefined
+  assert.equal(await h3.rt.flushPendingWithdrawals(), false, 'no flush service: nothing was flushed')
+  assert.equal(existsSync(journal), true, 'the journal is kept')
+  const flushed = []
+  h3.ctx.sessions.flush = async (session) => { flushed.push(session?.id) }
+  assert.equal(await h3.rt.flushPendingWithdrawals(), true)
+  assert.ok(flushed.length >= 1)
+  await h3.ctx.dispose()
+})
+
+test('76. W104 CM-9DCF-05: a notice id that could not be saved is not settled, so a reload cannot clear a replacement', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w104-07-')
+  mkdirSync(join(home, 'settled-notices.json'))
+  const sub = () => ({ id: 'sub-w104', status: 'running', session: { id: 'sub-w104', header: { origin: 'subagent', parentSession: 'driver' } } })
+  const startSub = (h, runId) => { for (const fn of h.ctx.listeners.get('subagent/start') ?? []) fn.call({ session: { id: 'driver' } }, { id: 'sub-w104', runId }) }
+  const notice = {
+    id: 'notice-w104',
+    source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'sub-w104', stopReason: 'completed', summary: 'Background subagent sub-w104 finished.' },
+    content: [{ type: 'text', text: 'Background subagent sub-w104 finished.' }],
+  }
+  const h1 = await startHost(t, { home, liveAgents: [sub()] })
+  startSub(h1, undefined)
+  h1.emit('driver', 'user/message', notice)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h1.rt.hasSubagents('driver'), true, 'without a durable record the notice does not settle the helper')
+  await h1.rt.save({ required: true })
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, liveAgents: [sub()] })
+  startSub(h2, undefined)
+  assert.equal(h2.rt.hasSubagents('driver'), true)
+  h2.emit('driver', 'user/message', notice)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h2.rt.hasSubagents('driver'), true, 'the replayed notice must not clear the replacement helper')
+  await h2.ctx.dispose()
+})
