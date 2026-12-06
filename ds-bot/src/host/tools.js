@@ -2572,6 +2572,7 @@ export function install(rt) {
   ctx.on('agent/created', async ({ agent }) => {
     try {
       await rt.load()
+      if (rt.isCustomerPart?.(agent?.session?.id)) await rt.scopeCodeMode?.(agent)
       hideBotUnusedTools(agent)
       // Creation runs before the first step collects the tool list, so the
       // names just registered will already be in it; nothing stays pending.
@@ -2635,6 +2636,7 @@ export function install(rt) {
     const id = agent.session?.id ?? agent.id
     try {
       await rt.load()
+      if (rt.isCustomerPart?.(id)) await rt.scopeCodeMode?.(agent)
       hideBotUnusedTools(agent)
     } catch (error) {
       rt.warn('ds-bot: scoping the tools of %s failed: %s', id, error)

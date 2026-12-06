@@ -70,7 +70,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const id = agent?.session?.id
     if (id === undefined) return
     const held = scopes.get(id)
-    if (!rt.isBotSession(id)) {
+    if (!rt.isBotSession(id) || rt.isCustomerPart?.(id)) {
       return held === undefined ? undefined : releaseEntry(id, held, { restore: true })
     }
     if (held?.agent === agent) return
