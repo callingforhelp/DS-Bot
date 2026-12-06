@@ -148,6 +148,24 @@ class Extraction(unittest.TestCase):
         self.assertEqual(fields["material"]["status"], "uncertain")
         self.assertEqual([item["page"] for item in fields["material"]["evidence"]], [1, 2])
 
+    def test_layout_headings_are_not_values_and_internal_spaces_do_not_truncate(self):
+        fields = drawing_fields([
+            (1, "pdf_text", "MATERIAL     REVISION\nFINISH:     DRAWN BY\nMATERIAL: Aluminum  6061-T6  REVISION: B\nTITLE: Brushed surface finish"),
+        ])
+        self.assertEqual(fields["material"], {"status": "uncertain", "evidence": [
+            {"text": "Aluminum 6061-T6", "page": 1, "source": "pdf_text"},
+        ]})
+        self.assertEqual(fields["revision"]["evidence"][0]["text"], "B")
+        self.assertEqual(fields["finish"]["status"], "uncertain")
+        self.assertEqual(fields["title"]["evidence"][0]["text"], "Brushed surface finish")
+
+    def test_adjacent_chinese_labels_with_colons_are_separate(self):
+        fields = drawing_fields([(1, "pdf_text", "材料：SUS304数量：2件图号：A-12版次：B")])
+        self.assertEqual(fields["material"]["evidence"][0]["text"], "SUS304")
+        self.assertEqual(fields["quantity"]["evidence"][0]["text"], "2件")
+        self.assertEqual(fields["drawing_number"]["evidence"][0]["text"], "A-12")
+        self.assertEqual(fields["revision"]["evidence"][0]["text"], "B")
+
 
 if __name__ == "__main__":
     unittest.main()

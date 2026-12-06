@@ -23,33 +23,49 @@ FIELDS = {
     "title": r"drawing\s+title|title|[图圖]名|零件名[称稱]",
 }
 LABEL = re.compile(
-    r"(?<![\w])(?:"
+    r"(?:"
     + "|".join(f"(?P<{key}>{pattern})" for key, pattern in FIELDS.items())
-    + r")(?![A-Za-z])(?:\s*[:=]\s*| {2,}|\t+)", re.IGNORECASE
+    + r")(?![A-Za-z])(?=[ \t]*[:=]| {2,}|\t|[ \t]*$)", re.IGNORECASE
 )
+DELIMITER = re.compile(r"[ \t]*[:=]([ \t]*)")
+LAYOUT_GAP = re.compile(r" {2,}|\t")
 
 
 def drawing_fields(sources):
     values = {key: {} for key in FIELDS}
     for page, source, text in sources:
         for line in unicodedata.normalize("NFC", text).translate(str.maketrans("：＝　", ":= ")).splitlines():
-            matches = list(LABEL.finditer(line))
-            for i, match in enumerate(matches):
-                end = matches[i + 1].start() if i + 1 < len(matches) else len(line)
-                value = re.split(r" {2,}|\t", line[match.end():end].strip(), maxsplit=1)[0].strip(" |;")
+            matches = []
+            first_column = len(line) - len(line.lstrip())
+            for match in LABEL.finditer(line):
+                start = match.start()
+                delimiter = DELIMITER.match(line, match.end())
+                follows_word = start > 0 and (line[start - 1].isalnum() or line[start - 1] == "_")
+                if follows_word and not (delimiter and "\u3400" <= line[start] <= "\u9fff"):
+                    continue
+                at_column = line[max(0, start - 2):start].endswith(("  ", "\t"))
+                if delimiter or at_column or start == first_column:
+                    matches.append((match, delimiter))
+            for i, (match, delimiter) in enumerate(matches):
+                end = matches[i + 1][0].start() if i + 1 < len(matches) else len(line)
+                start = delimiter.end() if delimiter else match.end()
+                value = line[start:end].strip(" \t|;")
                 if not value or len(value) > 120 or not any(ch.isalnum() for ch in value):
                     continue
                 found = values[match.lastgroup]
-                key = " ".join(value.split())
-                previous = found.get(key)
-                if (previous is None and len(found) < 4) or (previous and source == "pdf_text"):
-                    found[key] = {"text": value, "page": page, "source": source}
+                observed = (source == "pdf_text" and delimiter is not None
+                            and not LAYOUT_GAP.search(delimiter[1]) and not LAYOUT_GAP.search(value))
+                value = " ".join(value.split())
+                previous = found.get(value)
+                if ((previous is None and len(found) < 4)
+                        or (previous and (observed or (not previous[1] and source == "pdf_text")))):
+                    found[value] = ({"text": value, "page": page, "source": source}, observed)
     return {
         field: {
             "status": "not_found" if not entries else
-            "observed" if len(entries) == 1 and next(iter(entries.values()))["source"] == "pdf_text"
+            "observed" if len(entries) == 1 and next(iter(entries.values()))[1]
             else "uncertain",
-            **({"evidence": list(entries.values())} if entries else {}),
+            **({"evidence": [item for item, _ in entries.values()]} if entries else {}),
         }
         for field, entries in values.items()
     }
