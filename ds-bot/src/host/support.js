@@ -213,6 +213,7 @@ export function createSupport(rt, bank, options = {}) {
     if (state.cards.get(id) === text) return true
     await addTriggers(state, supportRisk(text, state.policies, knowledge.config()))
     await verifyCitations(state, text, false)
+    if (state.bodies.length) await verifyCitations(state, state.bodies.join('\n\n'), false)
     if (!state.record.support.triggers.length) return false
     const raw = [...state.bodies, String(text)].filter(Boolean).join('\n\n')
     const { visible, citations } = await verifyCitations(state, raw, false)

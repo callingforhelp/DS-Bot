@@ -256,6 +256,16 @@ test('uncited policy question card is still held when preceded by cited prose', 
   assert.ok(card.detail.includes('Which warranty option do you prefer?'))
 })
 
+test('generic question card is held together with preceding uncited policy prose', async t => {
+  const s = runtime(t)
+  await s.begin('customer-A', 'hello')
+  s.support.capture('customer-A', 'Our warranty covers 12 months.')
+  assert.equal(await s.support.holdCard('customer-A', 'q:q-3', 'Pick one:\n1. Option A\n2. Option B'), true)
+  const card = s.rt.state.questions['staff-main']
+  assert.ok(card.detail.includes('Our warranty covers 12 months.'))
+  assert.ok(card.detail.includes('1. Option A'))
+})
+
 test('routing-only triage cases do not break escalation list, cards or recovery', async t => {
   const s = runtime(t)
   await s.bank({ action: 'log', customer: 'customer-A', summary: 'plain routing case', routed_to: 'quote', reason: 'matched' }, { botId: 'main', sessionId: 'staff-main' })
