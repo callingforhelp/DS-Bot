@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { parseDocument, stringify } from 'yaml'
 
 const folders = { policy: 'policies', faq: 'faq', rule: 'rules' }
@@ -9,6 +10,7 @@ const required = ['id', 'version', 'status', 'effective_from', 'effective_to', '
 const safeId = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(value)
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const date = value => value === null || value === '' ? undefined : typeof value === 'string' ? Date.parse(value) : NaN
+const comparable = item => ({ ...item, text: item.text.trimEnd() })
 export const supportError = (message, status = 400) => Object.assign(new Error(message), { status, code: 'support/invalid' })
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
 const readOptional = (path, fallback) => { try { return json(path) } catch (error) { if (error.code === 'ENOENT') return fallback; throw error } }
@@ -105,8 +107,10 @@ export function createSupportKnowledge({ home, workspace, writable = () => {}, n
     const candidates = items.map(({ file, ...item }) => {
       if (!['draft', 'review'].includes(item.status)) return item
       const revisions = history(item.kind, item.id)
-      if (!revisions.some(record => record.item.version === item.version)) return item
-      return revisions.findLast(record => ['published', 'retired'].includes(record.item.status))?.item ?? item
+      const revision = revisions.findLastIndex(record => record.item.version === item.version
+        && isDeepStrictEqual(comparable(record.item), comparable(item)))
+      if (revision < 0) return item
+      return revisions.slice(0, revision).findLast(record => ['published', 'retired'].includes(record.item.status))?.item ?? item
     })
     const published = candidates.filter(item => supportEffective(item, now())).map(item => ({ ...item, sha }))
     const chunks = published.filter(item => item.kind !== 'rule').flatMap(item => {

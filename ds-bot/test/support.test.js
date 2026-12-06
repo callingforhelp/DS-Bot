@@ -104,6 +104,21 @@ test('creating an item cannot overwrite a source with a different front-matter I
   assert.equal(f.knowledge.get('policy', 'example-refund').item.status, 'published')
 })
 
+test('reindexing a checked-out draft cannot activate a publication from its future', t => {
+  const f = fixture(t)
+  const path = join(f.workspace, 'support', 'policies', 'example.md')
+  const save = (action, body) => f.knowledge.save('policy', 'example-refund', action, body, 'staff')
+  save('update', { text: 'New policy' })
+  const draft = readFileSync(path, 'utf8')
+  save('submit')
+  const published = save('publish')
+  assert.equal(f.knowledge.reindex().items[0].version, published.item.version)
+  writeFileSync(path, draft)
+  assert.equal(f.knowledge.reindex().items[0].version, '1')
+  writeFileSync(path, draft.replace('New policy', 'Unrelated draft with the same version'))
+  assert.equal(f.knowledge.reindex().items.length, 0)
+})
+
 test('risk triggers cover both languages, configurable keywords, amounts, unset limits and conflicts', () => {
   for (const [trigger, words] of Object.entries(SUPPORT_KEYWORDS)) {
     for (const word of [words[0], words.at(-1)]) assert.ok(supportRisk(word, []).includes(trigger), word)
