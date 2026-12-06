@@ -532,11 +532,12 @@ export function install(rt) {
       continuousOwner.subagentRunId = runKey
       rememberSubagentOwner(`run:${runKey}`, continuousOwner)
     }
+    const effectiveRunKey = runKey ?? existing?.subagentRunId ?? continuousOwner?.subagentRunId
     map.set(childId, {
       childId,
       label: label || existing?.label || subagentLabelFromCall(live.get(parentId)),
       since: isNewRun ? since : (existing?.since ?? since),
-      ...(runKey !== undefined ? { subagentRunId: runKey } : existing?.subagentRunId !== undefined ? { subagentRunId: existing.subagentRunId } : {}),
+      ...(effectiveRunKey !== undefined ? { subagentRunId: effectiveRunKey } : {}),
       ...(continuousOwner !== undefined ? { continuousOwner } : {}),
     })
     if (rt.groupOwners.has(parentId)) {
@@ -638,7 +639,8 @@ export function install(rt) {
       const header = agent?.session?.header
       const parentId = header?.parentSession
       if (typeof parentId === 'string' && header?.origin === 'subagent' && known(parentId)) {
-        noteSubagentStart(parentId, sessionId, undefined, Date.now(), { adopted: true })
+        const adoptedRunId = typeof agent?.runId === 'string' && agent.runId !== '' ? agent.runId : undefined
+        noteSubagentStart(parentId, sessionId, undefined, Date.now(), { ...(adoptedRunId !== undefined ? { subagentRunId: adoptedRunId } : {}), adopted: true })
         continue
       }
       if (typeof sessionId !== 'string' || !known(sessionId)) continue
@@ -1285,7 +1287,7 @@ export function install(rt) {
       ?? subagentParent.get(info?.id)
       ?? (childId !== undefined ? ctx.get?.('agents')?.get?.(childId)?.session?.header?.parentSession : undefined)
     const reused = isSubagentChildReused(parentId, childId)
-    if (reused && subagentRunId === undefined) {
+    if (reused && subagentRunId === undefined && !rt.groupOwners.has(parentId)) {
       if (parentId !== undefined && !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId) && rt.selfOf(parentId) !== undefined) {
         void rt.continuousSettled?.(rt.selfOf(parentId), {
           sessionId: parentId,
@@ -1576,8 +1578,8 @@ export function install(rt) {
               : (typeof source.subagentRunId === 'string' && source.subagentRunId !== '' ? source.subagentRunId : undefined)
             const reused = isSubagentChildReused(id, childId)
             const ambiguousReused = reused && subagentRunId === undefined
-            if (ambiguousReused) {
-              if (!rt.groupOwners.has(id) && !rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
+            if (ambiguousReused && !rt.groupOwners.has(id)) {
+              if (!rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
                 void rt.continuousSettled?.(rt.selfOf(id), {
                   sessionId: id,
                   worked: false,
@@ -1588,7 +1590,7 @@ export function install(rt) {
               }
             } else {
               const { activeChild, activeMatchesRun, continuousOwner } = resolveSubagentContinuousOwner(id, childId, subagentRunId)
-              if (activeChild === undefined || activeMatchesRun) {
+              if (activeChild === undefined || (activeMatchesRun && !ambiguousReused)) {
                 noteSubagentEnd(childId)
               }
               if (rt.groupOwners.has(id)) {
@@ -1621,14 +1623,9 @@ export function install(rt) {
           // An ending the lifecycle event never brought here (a reload lost it) still
           // says why the child stopped: the notice names it, so the group's row appears.
           if (source.kind === 'subagent-settled' && childId !== undefined) {
-            const subagentRunId = typeof source.runId === 'string' && source.runId !== ''
-              ? source.runId
-              : (typeof source.subagentRunId === 'string' && source.subagentRunId !== '' ? source.subagentRunId : undefined)
-            if (!(isSubagentChildReused(id, childId) && subagentRunId === undefined)) {
-              const label = endedSubagentLabels.get(childId)
-              endedSubagentLabels.delete(childId)
-              if (stopReason !== undefined && rt.groupOwners.has(id)) noteSubagentFailure(id, childId, { stopReason, helper: label })
-            }
+            const label = subagentsByParent.get(id)?.get(childId)?.label ?? endedSubagentLabels.get(childId)
+            endedSubagentLabels.delete(childId)
+            if (stopReason !== undefined && rt.groupOwners.has(id)) noteSubagentFailure(id, childId, { stopReason, helper: label })
           }
         } else if (source?.kind === 'user' || source?.kind === SOURCE_KIND) {
           stoppedSubagentParents.delete(id)

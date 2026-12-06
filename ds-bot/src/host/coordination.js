@@ -100,9 +100,12 @@ export function install(rt) {
     deleteDeliveriesByTaskStart: "DELETE FROM deliveries WHERE task_id = ? AND role = 'task'",
     deleteDeliveriesByWork: 'DELETE FROM deliveries WHERE exchange_id = ? OR work_id = ?',
     clearDeliveries: 'DELETE FROM deliveries',
+    clearPendingDeliveries: "DELETE FROM deliveries WHERE status != 'consumed'",
     listDeliveries: 'SELECT exchange_id, session_id, address_json, role, bot_id, room_id, task_id, work_id, args_json, status, reason, created_at, updated_at FROM deliveries ORDER BY created_at ASC',
     getDelivery: 'SELECT exchange_id, session_id, status, work_id FROM deliveries WHERE exchange_id = ?',
     markDeliveryEnqueued: "UPDATE deliveries SET status = 'enqueued', updated_at = ? WHERE exchange_id = ? AND status = 'queued'",
+    markDeliveryConsumed: "UPDATE deliveries SET status = 'consumed', updated_at = ? WHERE exchange_id = ? AND status != 'cancelled'",
+    pruneConsumedDeliveries: "DELETE FROM deliveries WHERE status = 'consumed' AND exchange_id NOT IN (SELECT exchange_id FROM deliveries WHERE status = 'consumed' ORDER BY updated_at DESC LIMIT 500)",
 
     upsertTurn: `
       INSERT INTO active_turns (
@@ -669,7 +672,7 @@ export function install(rt) {
   function replaceAllDeliveries(queuedBySession) {
     if (!canWrite()) return 0
     return withTx((s) => {
-      s.clearDeliveries.run()
+      s.clearPendingDeliveries.run()
       for (const [sid, list] of Object.entries(queuedBySession ?? {})) {
         if (!Array.isArray(list)) continue
         for (const item of list) {
@@ -689,6 +692,16 @@ export function install(rt) {
     }) ?? 0
   }
 
+  function markDeliveryConsumed(exchangeId) {
+    if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
+    return withTx((s) => {
+      const info = s.markDeliveryConsumed.run(Date.now(), exchangeId)
+      if ((info?.changes ?? 0) === 0) return 0
+      s.pruneConsumedDeliveries.run()
+      return bumpGen(s)
+    }) ?? 0
+  }
+
   function deliveryStatus(exchangeId) {
     if (typeof exchangeId !== 'string' || exchangeId === '') return undefined
     return withRead((s) => s.getDelivery.get(exchangeId)?.status, undefined)
@@ -698,7 +711,7 @@ export function install(rt) {
     if (typeof exchangeId !== 'string' || exchangeId === '') return false
     return withRead((s) => {
       const row = s.getDelivery.get(exchangeId)
-      return row !== undefined && row.status !== 'cancelled'
+      return row !== undefined && row.status !== 'cancelled' && row.status !== 'consumed'
     }, false)
   }
 
@@ -1044,6 +1057,7 @@ export function install(rt) {
     upsertDelivery,
     replaceAllDeliveries,
     markDeliveryEnqueued,
+    markDeliveryConsumed,
     deliveryStatus,
     hasDelivery,
     removeDelivery,

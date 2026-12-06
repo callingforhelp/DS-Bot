@@ -2997,3 +2997,327 @@ test('40. W60-01: late subagent-settled notice without runId from reused child I
   assert.equal(runB2.recoveryAttempts, 0)
   await h2.ctx.dispose()
 })
+
+test('41. W64-01: consumption before sender flush finishes keeps durable charge across crash/restart', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w6401-consume-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: 'Consume before flush completes',
+    objective: 'Keep charge when user/message fires before sender flush returns',
+    acceptance: 'Done',
+    max_total_turns: 1,
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done' }],
+  }, 'driver')
+
+  // Hold delivery flush right after Planner wakes (send() already enqueued Planner's inbox).
+  let enteredFlush
+  const flushEntered = new Promise(resolve => { enteredFlush = resolve })
+  let releaseFlush
+  const flushGate = new Promise(resolve => { releaseFlush = resolve })
+  const origFlush = h1.ctx.sessions.flush
+  let holdOnce = true
+  h1.ctx.sessions.flush = async (...args) => {
+    if (holdOnce) {
+      holdOnce = false
+      enteredFlush()
+      await flushGate
+    }
+    return await origFlush(...args)
+  }
+
+  const deleg = h1.tool('delegate_work', {
+    to: 'Planner',
+    goal: 'Consumed before flush completes',
+    deliver_to: 'user',
+    task_category: 'coordination',
+  }, 'driver')
+  await flushEntered
+  assert.equal(h1.agentOf('planner').calls.length, 1)
+  const sentCall = h1.agentOf('planner').calls[0]
+
+  const savedBeforeFlush = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(savedBeforeFlush.bots.driver.continuous.totalTurns, 0, 'state.json still at pre-flush totalTurns=0')
+  assert.equal(savedBeforeFlush.bots.driver.continuous.pendingDispatches?.[0]?.enqueued, undefined, 'pre-flush state.json must not have enqueued:true yet')
+
+  // Emit Planner's user/message receipt while flush is still held, then terminate host before state.json saves totalTurns or enqueued.
+  h1.emit('planner', 'user/message', { source: sentCall.source, content: sentCall.content })
+  // Dispose while sender flush is still frozen (simulating SIGKILL before deliver() writes delivered mark or continuousNoteDispatch).
+  await h1.ctx.dispose()
+  t.after(async () => {
+    h1.ctx.sessions.flush = origFlush
+    releaseFlush()
+    await deleg.catch(() => {})
+  })
+  // Ensure pre-flush state.json is what restart sees (simulating SIGKILL before post-flush save).
+  writeFileSync(join(home, 'state.json'), JSON.stringify(savedBeforeFlush))
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 1, 'durable consumed marker must charge totalTurns=1 on restart')
+  await h2.resumeFn()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h2.agentOf('planner').calls.length, 0, 'consumed delivery must not replay')
+  assert.equal(h2.rt.botOf('driver').continuous.userDispatches, undefined)
+  await assert.rejects(
+    () => h2.tool('delegate_work', { to: 'Planner', goal: 'Second wake blocked', task_category: 'coordination' }, 'driver'),
+    /maxTotalTurns \(1\)/,
+  )
+  assert.equal(h2.agentOf('planner').calls.length, 0)
+  await h2.ctx.dispose()
+})
+
+test('42. W53-02: stopped legacy (30489bf-shape) run blocks unread deliver_to:user replay while allowing post-stop normal chat', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w5302-legacy-user-'))
+  const t0 = Date.now() - 20_000
+  const tDispatch = t0 + 1_000
+  const tStop = t0 + 5_000
+  const tPostStop = t0 + 15_000
+  const seed = seedState()
+  seed.bots.driver.continuous = {
+    id: 'run_legacy_stopped',
+    title: 'Stopped legacy run',
+    objective: 'Block legacy user dispatch replay',
+    acceptance: 'Done',
+    status: 'stopped',
+    reason: 'User stopped run',
+    gates: ['merge'],
+    notify: 'milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+    totalTurns: 1,
+    maxTotalTurns: 5,
+    maxReworksPerStage: 3,
+    stallTimeoutMs: 600_000,
+    maxRecoveryAttempts: 3,
+    recoveryAttempts: 0,
+    lastProgressAt: tDispatch,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [],
+    revision: 2,
+    createdAt: t0,
+    updatedAt: tStop,
+    endedAt: tStop,
+    events: [
+      { at: t0, kind: 'start', text: 'Started' },
+      { at: tDispatch, kind: 'dispatch', stageId: 'S1', toBotId: 'planner', toUser: true, totalTurns: 1 },
+      { at: tStop, kind: 'stop', text: 'User stopped run' },
+    ],
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  // Seed legacy untagged queued delivery created during the stopped run + normal post-stop delivery created after endedAt.
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-legacy-stopped-user-1',
+    text: 'Stale stopped-run deliver_to:user request',
+  }, tDispatch)
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-normal-post-stop-user-2',
+    text: 'Post-stop normal chat deliver_to:user request',
+  }, tPostStop)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.agentOf('planner').calls.length >= 1)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h2.agentOf('planner').calls.length, 1, 'only post-stop normal chat should wake Planner')
+  assert.equal(h2.agentOf('planner').calls[0].source.exchangeId, 'ex-normal-post-stop-user-2')
+  assert.equal(h2.rt.botOf('driver').continuous.status, 'stopped')
+  await h2.ctx.dispose()
+})
+
+test('43. W69-01: active parent-version (ce56a09-shape) tagged deliver_to:user recovers replay ownership on upgrade', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w6901-upgrade-'))
+  const t0 = Date.now() - 10_000
+  const seed = seedState()
+  seed.bots.driver.continuous = {
+    id: 'run_ce56a09_active',
+    title: 'Active parent-version run',
+    objective: 'Recover charged user dispatch written before userDispatches existed',
+    acceptance: 'Done',
+    status: 'active',
+    gates: ['merge'],
+    notify: 'milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+    totalTurns: 2,
+    maxTotalTurns: 2,
+    maxReworksPerStage: 3,
+    stallTimeoutMs: 600_000,
+    maxRecoveryAttempts: 3,
+    recoveryAttempts: 0,
+    lastProgressAt: t0 + 1_000,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [],
+    revision: 2,
+    createdAt: t0,
+    updatedAt: t0 + 1_000,
+    events: [
+      { at: t0, kind: 'start', text: 'Started' },
+      { at: t0 + 1_000, kind: 'dispatch', stageId: 'S1', toBotId: 'planner', toUser: true, totalTurns: 1 },
+      { at: t0 + 1_500, kind: 'dispatch', stageId: 'S1', toBotId: 'planner', toUser: true, totalTurns: 2 },
+    ],
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-ce56a09-user-1',
+    continuousRunId: 'run_ce56a09_active',
+    continuousReservationId: 'res-ce56a09-1',
+    text: 'Active parent-version deliver_to:user request 1',
+  }, t0 + 1_000)
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-ce56a09-user-2',
+    continuousRunId: 'run_ce56a09_active',
+    continuousReservationId: 'res-ce56a09-2',
+    text: 'Active parent-version deliver_to:user request 2',
+  }, t0 + 1_500)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const planner = h2.agentOf('planner')
+  const originalFollowup = planner.followup
+  planner.followup = (message) => {
+    const out = originalFollowup(message)
+    if (message?.source?.exchangeId === 'ex-ce56a09-user-1') {
+      h2.emit('planner', 'turn/start', { turn: 1 })
+      h2.emit('planner', 'user/message', { source: message.source, content: message.content })
+      h2.emit('planner', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    }
+    return out
+  }
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.agentOf('planner').calls.length >= 2)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h2.agentOf('planner').calls.length, 2, 'both upgraded active deliver_to:user requests must replay even when the first is consumed mid-resume')
+  assert.deepEqual(h2.agentOf('planner').calls.map(c => c.source.exchangeId), ['ex-ce56a09-user-1', 'ex-ce56a09-user-2'])
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 2, 'recovery must not double-charge totalTurns')
+  assert.equal(h2.rt.botOf('driver').continuous.userDispatches?.length, 1, 'unconsumed second request keeps userDispatches identity while consumed first is retired')
+  await h2.ctx.dispose()
+})
+
+test('44. W72-01: 101+ unread deliver_to:user requests keep every replay identity across restart', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w7201-101-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  const stages = Array.from({ length: 15 }, (_, idx) => ({ id: `S${idx + 1}`, title: `Stage ${idx + 1}`, acceptance: 'Done' }))
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: 'Over 100 unread user dispatches',
+    objective: 'Retain all replay identities until consumed',
+    acceptance: 'Done',
+    max_total_turns: 120,
+    stages,
+  }, 'driver')
+
+  let sent = 0
+  for (let s = 0; s < stages.length && sent < 101; s += 1) {
+    for (let k = 0; k < 7 && sent < 101; k += 1) {
+      sent += 1
+      await h1.tool('delegate_work', {
+        to: 'Planner',
+        goal: `User request ${sent}`,
+        deliver_to: 'user',
+        when: 'queue',
+        task_category: 'coordination',
+      }, 'driver')
+    }
+    if (sent < 101) {
+      h1.rt.continuousNoteToolProgress('driver', 'bash')
+      await h1.tool('continuous_run', { action: 'stage_pass', evidence: `Stage ${s + 1} done` }, 'driver')
+    }
+  }
+  const run1 = h1.rt.botOf('driver').continuous
+  assert.equal(run1.totalTurns, 101)
+  assert.equal(run1.userDispatches?.length, 101, 'all 101 unread replay identities must be retained')
+  await h1.rt.save()
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.agentOf('planner').calls.length >= 101)
+  assert.equal(h2.agentOf('planner').calls.length, 101, 'all 101 unread requests (including the 1st) must replay')
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 101)
+  assert.equal(h2.rt.botOf('driver').continuous.userDispatches?.length, 101)
+  await h2.ctx.dispose()
+})
+
+test('45. W60-01: adopted active child restores persisted subagentRunId so late subagent/end(old) cannot clear new', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w6001-adopted-old-end-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const makeSubAgent = id => ({
+    id,
+    status: 'running',
+    session: { id, header: { origin: 'subagent', parentSession: 'driver' } },
+  })
+  const emitSub = (ctx, event, info) => {
+    for (const fn of ctx.listeners.get(event) ?? []) fn.call({ session: { id: 'driver' } }, info)
+  }
+
+  const h1 = await startHost(t, { home, liveAgents: [makeSubAgent('sub-reused')] })
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: 'Adopted subagent runId protection',
+    objective: 'Old subagent/end must not clear adopted replacement run',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done' }],
+  }, 'driver')
+  emitSub(h1.ctx, 'subagent/start', { id: 'sub-reused', runId: 'old' })
+  emitSub(h1.ctx, 'subagent/end', { id: 'sub-reused', runId: 'old', stopReason: 'completed' })
+  emitSub(h1.ctx, 'subagent/start', { id: 'sub-reused', runId: 'new' })
+  assert.equal(h1.rt.hasSubagents('driver'), true)
+  await h1.rt.save()
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, liveAgents: [makeSubAgent('sub-reused')] })
+  await h2.rt.adoptLiveWork()
+  assert.equal(h2.rt.hasSubagents('driver'), true)
+
+  // Explicit subagent/end for old invocation must NOT clear adopted replacement invocation 'new'.
+  emitSub(h2.ctx, 'subagent/end', { id: 'sub-reused', runId: 'old', stopReason: 'completed' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h2.rt.hasSubagents('driver'), true, 'subagent/end(runId=old) must not clear adopted new invocation')
+
+  // Only subagent/end for the replacement invocation clears the active child.
+  emitSub(h2.ctx, 'subagent/end', { id: 'sub-reused', runId: 'new', stopReason: 'completed' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h2.rt.hasSubagents('driver'), false)
+  await h2.ctx.dispose()
+})

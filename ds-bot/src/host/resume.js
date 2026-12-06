@@ -260,8 +260,11 @@ export function install(rt) {
     coord?.upsertTurn?.(id, next)
     persist()
   }
-  const forgetQueued = (exchangeId, routingKey) => {
-    if (!stopped && rt.readOnly() === undefined) coord?.removeDelivery?.(exchangeId)
+  const forgetQueued = (exchangeId, routingKey, { consumed = false } = {}) => {
+    if (!stopped && rt.readOnly() === undefined) {
+      if (consumed === true) coord?.markDeliveryConsumed?.(exchangeId)
+      else coord?.removeDelivery?.(exchangeId)
+    }
     for (const [sessionId, list] of Object.entries(queued)) {
       const at = list.findIndex(item => item.args.exchangeId === exchangeId && (routingKey === undefined || item.args.routing?.key === routingKey))
       if (at === -1) continue
@@ -501,7 +504,7 @@ export function install(rt) {
       taken?.add(event.data.source.exchangeId)
       rt.continuousMarkDispatchEnqueued?.(event.data.source.senderSessionId, { exchangeId: event.data.source.exchangeId })
       rt.continuousRetireReplay?.(event.data.source.senderSessionId, undefined, undefined, event.data.source.exchangeId)
-      forgetQueued(event.data.source.exchangeId)
+      forgetQueued(event.data.source.exchangeId, undefined, { consumed: true })
     }
     if (event.type === 'turn/end') {
       // A stopped task has already left the active index. Only a turn cut by
@@ -636,7 +639,7 @@ export function install(rt) {
     for (const item of list) {
       const args = item?.args
       if (args === undefined || rt.botOf(args.toId) === undefined || taken?.has(args.exchangeId) === true) {
-        if (args?.exchangeId !== undefined) forgetQueued(args.exchangeId)
+        if (args?.exchangeId !== undefined) forgetQueued(args.exchangeId, undefined, { consumed: taken?.has(args.exchangeId) === true })
         continue
       }
       const target = resolveReplayTarget(sessionId, args)
@@ -676,7 +679,8 @@ export function install(rt) {
       }
       return evidenceCache.get(sid)
     }
-    for (const { args } of fresh) {
+    for (const { at, args } of fresh) {
+      const replayArgs = at !== undefined && args.queuedAt === undefined ? { ...args, queuedAt: at } : args
       const target = resolveReplayTarget(sessionId, args)
       if (target === undefined) {
         forgetQueued(args.exchangeId)
@@ -695,7 +699,7 @@ export function install(rt) {
       }
       if (taken?.has(args.exchangeId) === true) {
         rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
-        forgetQueued(args.exchangeId)
+        forgetQueued(args.exchangeId, undefined, { consumed: true })
         continue
       }
       const inInbox = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].some(m =>
@@ -703,7 +707,7 @@ export function install(rt) {
         && (m.source.role === undefined || receiptKeyOf(m.source) === receiptKeyOf(args)),
       )
       if (inInbox) {
-        if (rt.continuousVerifyReplay?.(args)?.ok === false) {
+        if (rt.continuousVerifyReplay?.(replayArgs)?.ok === false) {
           dropStaleContinuous()
         } else {
           active.add(dest)
@@ -716,10 +720,10 @@ export function install(rt) {
         || (origEvidence.status === 'ok' && origEvidence.events.some(ev => eventMatchesReceipt(ev, args)))
       if (alreadyConsumed) {
         rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
-        forgetQueued(args.exchangeId)
+        forgetQueued(args.exchangeId, undefined, { consumed: true })
         continue
       }
-      if (rt.continuousVerifyReplay?.(args)?.ok === false) {
+      if (rt.continuousVerifyReplay?.(replayArgs)?.ok === false) {
         dropStaleContinuous()
         continue
       }
@@ -750,7 +754,7 @@ export function install(rt) {
       // recorded passively instead of waking anyone.
       let authorizedResend
       try {
-        authorizedResend = await rt.authorizeDelivery(effectiveArgs, { queuedReplay: args })
+        authorizedResend = await rt.authorizeDelivery(effectiveArgs, { queuedReplay: replayArgs })
       } catch (error) {
         if (error instanceof BotResponseRefusal) {
           for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
@@ -774,14 +778,14 @@ export function install(rt) {
         }
         forgetQueued(args.exchangeId, args.routing?.key)
       }
-      const preDeliverCheck = rt.continuousVerifyReplay?.(args)
+      const preDeliverCheck = rt.continuousVerifyReplay?.(replayArgs)
       if (preDeliverCheck?.ok === false) {
         dropStaleContinuous()
         continue
       }
       let matchedContinuous = preDeliverCheck
       const verifyContinuousReplay = () => {
-        const check = rt.continuousVerifyReplay?.(args)
+        const check = rt.continuousVerifyReplay?.(replayArgs)
         if (check?.ok === false) {
           throw Object.assign(new Error(check.message ?? 'Stale continuous replay'), { code: check.reason ?? 'stale-run-reservation', delivered: false, continuousRejected: true })
         }
