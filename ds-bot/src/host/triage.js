@@ -211,6 +211,7 @@ export function triageBank(home, writable = () => {}, rt) {
   // After restart, redisplay unseen pending handoffs rather than assume they were handled.
   const shown = new Set()
   const customerRouteGrants = new Map()
+  const turnVotes = new Map()
   const schedule = run => {
     const pending = queue.then(run)
     queue = pending.catch(() => {})
@@ -253,6 +254,9 @@ export function triageBank(home, writable = () => {}, rt) {
   const call = (args, context = {}) => {
     const run = async () => {
       const customerSession = rt?.isCustomerPart?.(context.sessionId) === true
+      const live = rt?.live?.get(context.sessionId)
+      const turn = live?.turn
+      if (args.action === 'vote') turnVotes.delete(context.sessionId)
       if (customerSession && args.action === 'vote') customerRouteGrants.delete(context.sessionId)
       writable()
       const cases = await read('cases.jsonl', [], true)
@@ -402,16 +406,26 @@ export function triageBank(home, writable = () => {}, rt) {
             : 'Do not dispatch automatically. Send the customer the warm Chinese holding reply; staff will handle this case from the Bot main chat.'
           result.holding_reply = '您好，已收到您的需求，正在为您安排专人跟进，请稍候。'
         }
+        if (live !== undefined) {
+          if (turnVotes.size >= MAX_CASES) turnVotes.delete(turnVotes.keys().next().value)
+          turnVotes.set(context.sessionId, { live, turn, customerSession, customerSource: { ...customerSource }, votes: compactVotes(result.votes), decision: result.decision })
+        }
       } else if (args.action === 'recall') {
         result = await recall()
       } else if (args.action === 'log') {
         for (const key of ['customer', 'summary', 'routed_to', 'reason']) if (!clean(args[key])) throw new Error(`${key} is required`)
         const entry = { id: randomUUID(), created: now, ...(customerSource ? { customer_source: customerSource } : {}) }
         for (const key of ['customer', 'summary', 'attachments_summary', 'routed_to', 'reason']) entry[key] = clean(args[key])
-        if (args.votes !== undefined) entry.votes = compactVotes(args.votes)
-        if (args.decision !== undefined) {
+        if (!customerSession && args.votes !== undefined) entry.votes = compactVotes(args.votes)
+        if (!customerSession && args.decision !== undefined) {
           if (!['route', 'handoff'].includes(args.decision)) throw new Error('decision must be route or handoff')
           entry.decision = args.decision
+        }
+        const voted = turnVotes.get(context.sessionId)
+        if (voted !== undefined && voted.live === live && voted.turn === turn && voted.customerSession === customerSession
+          && voted.customerSource?.connId === customerSource?.connId && voted.customerSource?.chatKey === customerSource?.chatKey) {
+          entry.votes = voted.votes
+          entry.decision = voted.decision
         }
         cases.push(entry)
         retained = entry

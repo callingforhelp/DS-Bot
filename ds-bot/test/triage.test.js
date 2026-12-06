@@ -32,6 +32,39 @@ const votingBank = async (t) => {
   }
 }
 
+test('host attaches current-turn votes to logs without model-supplied vote fields', async t => {
+  const s = await votingBank(t)
+  s.customer('customer-A', { connId: 'wecom', chatKey: 'A' })
+  s.customer('customer-B', { connId: 'wecom', chatKey: 'B' })
+  s.rt.live = new Map([['customer-A', { turn: 1 }], ['customer-B', { turn: 1 }]])
+  await s.call({ action: 'judges', models: ['p/one', 'p/two'] }, 'staff')
+  s.replies([{ route: 'quote', confidence: 0.95, reason: 'quotation' }, { route: 'quote', confidence: 0.9, reason: 'quotation' }])
+  await s.call({ action: 'vote', summary: 'Quotation request', routes: ['quote', 'after_sales'] }, 'customer-A')
+  const log = summary => ({ action: 'log', customer: 'public customer', summary, routed_to: 'staff', reason: 'Needs a configured target' })
+  await s.call(log('same-turn'), 'customer-A')
+  await s.call({ ...log('other-customer'), votes: [{ valid: true, route: 'quote', confidence: 1 }], decision: 'route' }, 'customer-B')
+  await assert.rejects(s.call({ action: 'vote', summary: 'Invalid vote', routes: ['quote'] }, 'customer-A'), /at least two/)
+  await s.call(log('failed-vote'), 'customer-A')
+  s.replies([{ route: 'quote', confidence: 0.95, reason: 'quotation' }, { route: 'quote', confidence: 0.9, reason: 'quotation' }])
+  await s.call({ action: 'vote', summary: 'Quotation request', routes: ['quote', 'after_sales'] }, 'customer-A')
+  s.rt.live.get('customer-A').turn++
+  await s.call(log('next-turn'), 'customer-A')
+  s.rt.live.set('customer-A', { turn: 1 })
+  await s.call(log('new-live'), 'customer-A')
+  s.rt.live.set('staff', { turn: 1 })
+  await s.call({ action: 'types', type_action: 'edit', type: 'quote', target: 'Quotation' }, 'staff')
+  s.replies([{ route: 'quote', confidence: 0.95, reason: 'quotation' }, { route: 'quote', confidence: 0.9, reason: 'quotation' }])
+  await s.call({ action: 'vote', summary: 'Staff quotation request', routes: ['quote', 'after_sales'] }, 'staff')
+  await s.call(log('staff-route'), 'staff')
+  const cases = (await readFile(join(s.home, 'triage', 'cases.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse)
+  const logged = cases.find(entry => entry.summary === 'same-turn')
+  assert.equal(logged.decision, 'handoff')
+  assert.deepEqual(logged.votes, [{ judge: 'p/one', valid: true, route: 'quote', confidence: 0.95, reason: 'quotation' }, { judge: 'p/two', valid: true, route: 'quote', confidence: 0.9, reason: 'quotation' }])
+  for (const summary of ['other-customer', 'failed-vote', 'next-turn', 'new-live']) assert.equal(cases.find(entry => entry.summary === summary).votes, undefined)
+  assert.equal(cases.find(entry => entry.summary === 'staff-route').decision, 'route')
+  assert.deepEqual(cases.find(entry => entry.summary === 'staff-route').votes, logged.votes)
+})
+
 test('customer recall and vote use only trusted same-thread case provenance', async (t) => {
   const s = await votingBank(t)
   const sourceA = { connId: 'conn-A', chatKey: 'chat-A' }
