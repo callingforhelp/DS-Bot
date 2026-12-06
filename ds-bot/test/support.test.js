@@ -133,6 +133,9 @@ test('risk triggers cover both languages, configurable keywords, amounts, unset 
   assert.equal(supportRisk('退款20元', [policy]).includes('refund_over_limit'), false)
   assert.equal(supportRisk('退款￥１．５元。', [policy]).includes('refund_over_limit'), false)
   assert.equal(supportRisk('退款10元，十分感谢', [policy]).includes('refund_over_limit'), false)
+  assert.ok(supportRisk('补偿人民币1百元五角', [{ kind: 'policy', limits: { compensation: { max_auto_cny: 100 } } }]).includes('compensation_over_limit'))
+  assert.ok(supportRisk('补偿100元5毛', [{ kind: 'policy', limits: { compensation: { max_auto_cny: 100 } } }]).includes('compensation_over_limit'))
+  assert.equal(supportRisk('退款100元，一分钟前下单', [{ kind: 'policy', limits: { refund: { max_auto_cny: 100 } } }]).includes('refund_over_limit'), false)
   for (const request of ['退款人民币1百', '退款￥1百', '退款1百元', '退款￥1万元', '退款1万元', '退款￥1.5 万元', '退款￥1e4元', '退款￥1,50', '退款1元和一万元']) {
     assert.ok(supportRisk(request, [policy]).includes('refund_over_limit'), request)
   }
