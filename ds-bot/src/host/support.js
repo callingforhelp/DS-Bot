@@ -216,7 +216,7 @@ export function createSupport(rt, bank, options = {}) {
     await syncCards()
     return true
   })
-  const list = async context => { staff(context); return (await bank.supportCases()).filter(entry => reviewable(entry.support.status) && (!context.canAccessBot || context.canAccessBot(entry.support.bot_id))) }
+  const list = async context => { staff(context); return (await bank.supportCases()).filter(entry => reviewable(entry.support?.status) && (!context.canAccessBot || context.canAccessBot(entry.support.bot_id))) }
   const decide = (id, action, body, context) => locked(`decision:${id}`, async () => {
     staff(context)
     const current = (await bank.supportCases()).find(entry => entry.id === id)
@@ -249,7 +249,7 @@ export function createSupport(rt, bank, options = {}) {
   })
   const recover = async () => {
     for (const entry of await bank.supportCases()) {
-      if (entry.support.status !== 'sending') continue
+      if (entry.support?.status !== 'sending') continue
       await locked(`decision:${entry.id}`, () => bank.supportSave(entry.id, current => {
         if (current.support.status === 'sending') {
           current.support.status = 'delivery_unknown'
@@ -272,7 +272,7 @@ export function createSupport(rt, bank, options = {}) {
     if (syncing) return syncing
     syncing = (async () => {
       let changed = false
-      const entries = (await bank.supportCases()).filter(entry => entry.support.status === 'pending')
+      const entries = (await bank.supportCases()).filter(entry => entry.support?.status === 'pending')
       hasPendingCards = entries.length > 0
       const available = new Set(entries.map(entry => entry.id))
       for (const [sessionId, question] of Object.entries(rt.state.questions)) {

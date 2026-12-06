@@ -218,6 +218,17 @@ test('review cards refresh the draft and advance after rejection while retaining
   assert.equal((await s.support.admin('escalations', {}, actor)).items[0].support.status, 'rejected')
 })
 
+test('routing-only triage cases do not break escalation list, cards or recovery', async t => {
+  const s = runtime(t)
+  await s.bank({ action: 'log', summary: 'plain routing case', routed_to: 'quote', reason: 'matched' }, { botId: 'main' })
+  await s.begin('customer-A', 'scam refund 100 CNY')
+  await s.finish('customer-A', 'held draft')
+  const items = await s.support.admin('escalations', {}, { staff: true, actor: 'staff' })
+  assert.equal(items.items.length, 1)
+  await s.support.recover()
+  assert.equal(s.rt.state.questions['staff-main']?.supportDraft?.id, items.items[0].id)
+})
+
 test('startup makes interrupted sends reviewable without retrying them', async t => {
   const s = runtime(t)
   const id = await s.begin('customer-A', 'unsafe')

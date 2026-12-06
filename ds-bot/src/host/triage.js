@@ -593,7 +593,7 @@ export function triageBank(home, writable = () => {}, rt) {
     return syncing
   }
   call.idle = () => queue
-  call.supportCases = () => schedule(() => read('cases.jsonl', [], true))
+  call.supportCases = () => schedule(async () => (await read('cases.jsonl', [], true)).filter(entry => entry.support))
   call.supportSave = (id, change) => schedule(async () => {
     writable()
     const cases = await read('cases.jsonl', [], true)
