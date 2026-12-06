@@ -178,7 +178,39 @@ test('delivery failure marks drafts undeliverable and retains exact approval; ri
   const result = await s.support.admin('decide', { id: entry.id, action: 'approve', body: { expected_version: entry.support.draft_version } }, actor)
   assert.equal(result.support.status, 'undeliverable')
   assert.match(result.support.delivery_error, /window or quota/)
-  assert.match(s.rt.state.questions['staff-main'].detail, /Undeliverable/)
+  assert.equal(s.rt.state.questions['staff-main'], undefined)
+  assert.equal((await s.support.admin('escalations', {}, actor)).items[0].support.status, 'undeliverable')
+  assert.deepEqual(s.delivered.map(entry => entry.text), [SUPPORT_HOLDING])
+})
+
+test('review cards refresh the draft and advance after rejection while retaining the case', async t => {
+  const s = runtime(t)
+  await s.begin('customer-A', 'unsafe')
+  await s.support.holdCard('customer-A', 'q:1', 'PRIVATE QUESTION')
+  const old = s.rt.state.questions['staff-main']
+  await s.finish('customer-A', 'Updated draft')
+  const updated = s.rt.state.questions['staff-main']
+  assert.notEqual(updated.id, old.id)
+  assert.match(updated.detail, /Updated draft/)
+  await s.begin('customer-B', 'unsafe')
+  await s.finish('customer-B', 'Next draft')
+  await s.support.answer('staff-main', { selected: ['Reject'] })
+  assert.match(s.rt.state.questions['staff-main'].detail, /Next draft/)
+  assert.equal((await s.support.admin('escalations', {}, actor)).items[0].support.status, 'rejected')
+})
+
+test('startup makes interrupted sends reviewable without retrying them', async t => {
+  const s = runtime(t)
+  const id = await s.begin('customer-A', 'unsafe')
+  await s.finish('customer-A', 'PRIVATE DRAFT')
+  await s.bank.supportSave(id, entry => { entry.support.status = 'sending'; return entry })
+  const restarted = createSupport(s.rt, s.bank)
+  await restarted.recover()
+  const entry = (await restarted.admin('escalations', {}, actor)).items[0]
+  assert.equal(entry.support.status, 'delivery_unknown')
+  assert.match(entry.support.delivery_error, /before delivery was confirmed/)
+  assert.equal(s.rt.state.questions['staff-main'], undefined)
+  await assert.rejects(restarted.admin('decide', { id, action: 'approve', body: { expected_version: entry.support.draft_version } }, actor), /Check delivery/)
   assert.deepEqual(s.delivered.map(entry => entry.text), [SUPPORT_HOLDING])
 })
 

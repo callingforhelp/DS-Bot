@@ -234,7 +234,7 @@ export function triageBank(home, writable = () => {}, rt) {
     const lines = cases.map(item => JSON.stringify(item) + '\n')
     let bytes = lines.reduce((size, line) => size + Buffer.byteLength(line), 0)
     while ((bytes > MAX_BYTES || lines.length > MAX_CASES) && lines.length > 1) {
-      const index = cases.findIndex(entry => entry !== retained && entry.handoff?.status !== 'pending' && (!entry.support || ['sent', 'no_reply', 'rejected', 'undeliverable'].includes(entry.support.status)) && !hasPendingLessons(entry, rules))
+      const index = cases.findIndex(entry => entry !== retained && entry.handoff?.status !== 'pending' && (!entry.support || ['sent', 'no_reply'].includes(entry.support.status)) && !hasPendingLessons(entry, rules))
       if (index === -1) break
       bytes -= Buffer.byteLength(lines.splice(index, 1)[0])
       cases.splice(index, 1)

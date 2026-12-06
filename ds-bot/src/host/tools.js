@@ -115,7 +115,7 @@ export function install(rt) {
           if (!active || rt.readOnly() !== undefined) { resolve(); return }
           try { resolve(rt.support.knowledge.reindex()) } catch (error) { reject(error) }
         }))
-        return Promise.all([index, triage.syncHandoffs(), rt.support.syncCards()])
+        return Promise.all([index, triage.syncHandoffs(), rt.support.recover()])
       }
       return undefined
     }).catch(failed)

@@ -40,7 +40,7 @@ export function supportRisk(text, policies, config = {}) {
 }
 
 const provenance = items => [...new Map(items.map(item => [`${item.id}:${item.version}:${item.sha}`, { id: item.id, version: item.version, sha: item.sha }])).values()]
-const pending = entry => entry.support && ['collecting', 'pending', 'rejected', 'undeliverable'].includes(entry.support.status)
+const reviewable = status => ['pending', 'rejected', 'undeliverable', 'delivery_unknown'].includes(status)
 const needsReplyReview = state => state.record.support.triggers.some(trigger => trigger !== 'vote_handoff')
 const policyQuestion = text => /policy|warranty|refund|compensation|concession|return policy|政策|保修|退货|退款|赔偿|补偿|让利|运费/i.test(text)
 
@@ -140,7 +140,12 @@ export function createSupport(rt, bank, options = {}) {
       if (state.bodies.join('\n\n').length > 64_000) { state.bodies = [state.bodies.join('\n\n').slice(0, 64_000)]; await addTriggers(state, ['draft_too_long']) }
       await addTriggers(state, supportRisk(text, state.policies, knowledge.config()))
       if (policyQuestion(`${state.record.summary}\n${text}`) && (!state.searched || !state.record.provenance.length)) await addTriggers(state, ['no_applicable_policy'])
-      await update(state, entry => { entry.support.status = 'collecting'; entry.support.draft = state.bodies.join('\n\n'); entry.support.draft_version++; return entry })
+      await update(state, entry => {
+        if (entry.support.status !== 'pending') entry.support.status = 'collecting'
+        entry.support.draft = state.bodies.join('\n\n')
+        entry.support.draft_version++
+        return entry
+      })
     }).catch(error => rt.warn('ds-bot: support draft not stored: %s', error.message))
     return true
   }
@@ -175,7 +180,7 @@ export function createSupport(rt, bank, options = {}) {
     await syncCards()
     return true
   })
-  const list = async context => { staff(context); return (await bank.supportCases()).filter(entry => pending(entry) && (!context.canAccessBot || context.canAccessBot(entry.support.bot_id))) }
+  const list = async context => { staff(context); return (await bank.supportCases()).filter(entry => reviewable(entry.support.status) && (!context.canAccessBot || context.canAccessBot(entry.support.bot_id))) }
   const decide = (id, action, body, context) => locked(`decision:${id}`, async () => {
     staff(context)
     const current = (await bank.supportCases()).find(entry => entry.id === id)
@@ -184,7 +189,8 @@ export function createSupport(rt, bank, options = {}) {
     if (!['approve', 'edit', 'reject', 'replace'].includes(action)) throw supportError('Invalid draft decision')
     let record = await bank.supportSave(id, entry => {
       if (!entry?.support || (context.canAccessBot && !context.canAccessBot(entry.support.bot_id))) throw supportError('Escalation not found', 404)
-      if (!['pending', 'rejected', 'undeliverable'].includes(entry.support.status)) throw supportError('Draft is not ready for review', 409)
+      if (!reviewable(entry.support.status)) throw supportError('Draft is not ready for review', 409)
+      if (entry.support.status === 'delivery_unknown' && !['reject', 'replace'].includes(action)) throw supportError('Check delivery before replacing an interrupted reply', 409)
       if (body.expected_version !== entry.support.draft_version) throw supportError('Draft changed; reload before deciding', 409)
       const text = action === 'approve' ? entry.support.draft : body.text
       if (action !== 'reject' && (typeof text !== 'string' || !text.trim() || text.length > 64_000)) throw supportError('Reply text is required (up to 64000 characters)')
@@ -205,23 +211,45 @@ export function createSupport(rt, bank, options = {}) {
     return record
     })
   })
+  const recover = async () => {
+    for (const entry of await bank.supportCases()) {
+      if (entry.support.status !== 'sending') continue
+      await locked(`decision:${entry.id}`, () => bank.supportSave(entry.id, current => {
+        if (current.support.status === 'sending') {
+          current.support.status = 'delivery_unknown'
+          current.support.delivery_error = 'The host restarted before delivery was confirmed; verify with the customer before replacing the reply.'
+        }
+        return current
+      }))
+    }
+    await syncCards()
+  }
   const cardText = entry => [
     `Customer ref: ${rt.customerReferenceOf?.(entry.support.session_id) ?? entry.customer_source.chatKey}`,
     `Channel: ${entry.customer_source.connId}`, `Customer chat: ${entry.customer_source.chatKey}`,
     `Summary: ${entry.summary}`, `Status: ${entry.support.status}`, `Triggers: ${entry.support.triggers.join(', ')}`,
     `Policies: ${entry.provenance.map(item => `${item.id}@${item.version}${item.sha ? ` (${item.sha})` : ''}`).join(', ') || '(none)'}`,
     `Votes:\n${(entry.votes ?? []).map(vote => `- ${vote.judge}: ${vote.valid ? `${vote.route} (${Math.round(vote.confidence * 100)}%)` : 'No valid vote'}${vote.reason ? ` — ${vote.reason}` : ''}`).join('\n') || '(none)'}`,
-    `Draft:\n${entry.support.draft}`, entry.support.delivery_error ? `Undeliverable: ${entry.support.delivery_error}` : '',
+    `Draft:\n${entry.support.draft}`, entry.support.delivery_error ? `Delivery: ${entry.support.delivery_error}` : '',
   ].filter(Boolean).join('\n\n')
   const syncCards = async () => {
     if (syncing) return syncing
     syncing = (async () => {
       let changed = false
-      const entries = (await bank.supportCases()).filter(entry => pending(entry) && entry.support.status !== 'collecting')
+      const entries = (await bank.supportCases()).filter(entry => entry.support.status === 'pending')
       hasPendingCards = entries.length > 0
+      const available = new Set(entries.map(entry => entry.id))
+      for (const [sessionId, question] of Object.entries(rt.state.questions)) {
+        if (question.supportDraft && !available.has(question.supportDraft.id)) {
+          delete rt.state.questions[sessionId]
+          changed = true
+        }
+      }
       for (const entry of entries) {
         const sessionId = rt.chatOf?.(entry.support.bot_id)
-        if (!sessionId || rt.isCustomerPart?.(sessionId) || rt.state.questions[sessionId]) continue
+        if (!sessionId || rt.isCustomerPart?.(sessionId)) continue
+        const existing = rt.state.questions[sessionId]
+        if (existing && (existing.supportDraft?.id !== entry.id || existing.supportDraft.expected_version === entry.support.draft_version)) continue
         rt.state.questions[sessionId] = { id: `support:${entry.id}:${entry.support.draft_version}`, sessionId,
           question: 'Customer reply needs staff review', detail: cardText(entry), options: ['Approve', 'Edit', 'Reject', 'Replace'].map(label => ({ label })),
           multiSelect: false, allowCustom: true, supportDraft: { id: entry.id, expected_version: entry.support.draft_version }, askedAt: Date.now() }
@@ -259,7 +287,7 @@ export function createSupport(rt, bank, options = {}) {
     if (operation === 'decide') return decide(args.id, args.action, args.body ?? {}, context)
     return knowledge.save(args.kind, args.id, operation, args.body ?? {}, context.actor)
   }
-  return { begin, search, flag, canRoute, capture, finish, holdCard, answer, admin, syncCards, knowledge,
+  return { begin, search, flag, canRoute, capture, finish, holdCard, answer, admin, recover, syncCards, knowledge,
     hasPendingCards: () => hasPendingCards,
     idle: () => Promise.allSettled(locks.values()) }
 }
