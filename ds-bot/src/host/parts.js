@@ -31,8 +31,10 @@ import { RESUME_DELAY_MS } from './resume.js'
 import { clip, createClock, escapeRegExp, estimateTokens, messageFileRefs, reminderPrompts, splitRef, textOf } from './text.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
-import { isMissingSessionError, ownChatSessions, pushThreadPart, successorOfMovedPart, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
+import { isMissingSessionError, isCustomerTask, ownChatSessions, pushThreadPart, successorOfMovedPart, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
 import { checkShownView, normalizeView, readViewReply, viewCardText, viewReply, viewReplyText } from 'deep-view/core'
+
+const CUSTOMER_CONTEXT_POLICY_VERSION = 1
 
 // An ask_user card as the user saw it. The user's reply is often just an option label,
 // which means nothing without the card. Arguments the tool would refuse (no question,
@@ -3479,8 +3481,14 @@ export function install(rt) {
       : room !== undefined ? partsOf(bot.id, room.id) : partsOfThread(bot.id, agent.id)
     const number = parts.length
     const taskEntry = rt.taskBySession?.(agent.id)?.task
+    const customerTask = bot === undefined ? undefined : customerTaskOf(agent.id)
+    const customerPolicyUpgrade = customerTask !== undefined && customerTask.customerContextPolicyVersion !== CUSTOMER_CONTEXT_POLICY_VERSION
     const taskRoom = taskEntry?.roomId !== undefined ? rt.roomOf(taskEntry.roomId) : undefined
     const effectiveRoom = room ?? taskRoom
+    if (customerPolicyUpgrade) {
+      job.bare = true
+      job.folder = undefined
+    }
     const budget = Math.min(RECENT_TOKENS, Math.floor((lines?.check ?? 4 * RECENT_TOKENS) / 4))
     const readLines = () => (job.bare ? { recent: [], earlier: [], tools: [], unlisted: 0, complete: true } : handoffLines(agent.id, { budget, group: effectiveRoom !== undefined, number, activeTurn: job.resume === true }))
     const previous = parts.slice(0, -1).findLast(part => part?.endedAt !== undefined && !Number.isInteger(part.throughSeq)) ?? parts.at(-2)
@@ -3516,7 +3524,7 @@ export function install(rt) {
     const sizeGroupSeq = roomRows.reduce((max, row) => Number.isInteger(row.seq) ? Math.max(max, row.seq) : max, 0)
     // The group's own Session only relays; it has no route of its own, so the room's
     // keeper writes the shared note from the group ledger instead (writeRoomNote).
-    if (!job.preset && !job.engine && !job.overflow && job.cutoff !== true && job.runtimeLost !== true && job.failed === undefined && !whole && (bot !== undefined || room !== undefined)) {
+    if (!customerPolicyUpgrade && !job.preset && !job.engine && !job.overflow && job.cutoff !== true && job.runtimeLost !== true && job.failed === undefined && !whole && (bot !== undefined || room !== undefined)) {
       try {
         const noteSignal = AbortSignal.any([signal, AbortSignal.timeout(NOTE_TIMEOUT_MS)])
         written = bot === undefined ? await writeRoomNote(room, noteSignal) : await writeAgentSwitchNote(agent, noteSignal, job, local)
@@ -3544,8 +3552,8 @@ export function install(rt) {
       : job.engine ? 'engine'
       : job.runtimeLost === true ? 'runtime-lost'
       : whole ? 'whole' : job.failed !== undefined ? 'failure' : job.overflow ? 'overflow' : job.cutoff === true ? 'cutoff' : job.preset ? 'preset' : 'failed'
-    const noteBody = written !== undefined ? written.note : earlierNote.note
-    const noteFrom = written !== undefined ? undefined : earlierNote.noteFrom
+    const noteBody = written !== undefined ? written.note : customerPolicyUpgrade ? undefined : earlierNote.note
+    const noteFrom = written !== undefined ? undefined : customerPolicyUpgrade ? undefined : earlierNote.noteFrom
     carried ??= await readLines()
     if (signal.aborted) throw signal.reason
     const dir = taskEntry?.workDir !== undefined
@@ -3554,13 +3562,48 @@ export function install(rt) {
     const intended = dir !== undefined && await rt.isFolder(dir) ? dir : rt.teamFolder()
     const presetAtCreation = bot?.agentPreset
     const freshId = await rt.createSession(effectiveRoom === undefined ? name : bot === undefined ? effectiveRoom.name : `${name} · ${effectiveRoom.name}`, { dir, bot })
+    if (customerTask !== undefined) {
+      pendingCustomerSessions.set(freshId, customerTask)
+      rt.chatOwners.set(freshId, bot.id)
+      rt.taskOwners.set(freshId, { botId: bot.id, taskId: customerTask.id })
+    }
     // The group's own Session never asks the model, so selectRoomSession picks an
     // image-capable route when available; the earlier part's route may no longer be served (#1310).
-    if (bot === undefined) await rt.selectRoomSession(freshId, room)
-    const picked = bot === undefined ? undefined : await freshRoute(bot, session)
-    if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
-    if (bot !== undefined) await rt.applyPermission(bot, freshId, effectiveRoom)
-      .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
+    let picked
+    let latestCustomerRoute
+    try {
+      const model = bot?.model ?? bot?.appliedModel
+      if (customerTask !== undefined && (localPart(session) || rt.localAgentBadge?.(model) !== undefined || rt.isLocalAgentRef?.(model) === true)) {
+        throw new Error('Customer conversations require an isolated hosted model route')
+      }
+      if (bot === undefined) await rt.selectRoomSession(freshId, room)
+      picked = bot === undefined ? undefined : await freshRoute(bot, session)
+      if (customerTask !== undefined && picked !== undefined
+        && (rt.localAgentBadge?.(picked.ref) !== undefined || rt.isLocalAgentRef?.(picked.ref) === true)) {
+        throw new Error('Customer conversations require an isolated hosted model route')
+      }
+      if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
+      if (bot !== undefined) {
+        if (customerTask !== undefined) await rt.applyPermission(bot, freshId, effectiveRoom, { customer: true })
+        else await rt.applyPermission(bot, freshId, effectiveRoom)
+          .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
+      }
+      if (customerTask !== undefined) {
+        latestCustomerRoute = await freshRoute(bot, session)
+        if (latestCustomerRoute !== undefined
+          && (rt.localAgentBadge?.(latestCustomerRoute.ref) !== undefined || rt.isLocalAgentRef?.(latestCustomerRoute.ref) === true)) {
+          throw new Error('Customer conversations require an isolated hosted model route')
+        }
+      }
+    } catch (error) {
+      if (customerTask !== undefined) {
+        pendingCustomerSessions.delete(freshId)
+        rt.chatOwners.delete(freshId)
+        rt.taskOwners.delete(freshId)
+        await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true }).catch(archiveError => rt.warn('ds-bot: unused customer part of %s not archived: %s', name, archiveError))
+      }
+      throw error
+    }
     // The fresh part took several awaits: a Bot or group deleted meanwhile, a member that
     // left, or a part that is no longer the current one gets no fresh part.
     const isGoneOrStale = () => {
@@ -3572,6 +3615,11 @@ export function install(rt) {
       return gone || current !== agent.id
     }
     if (isGoneOrStale()) {
+      if (customerTask !== undefined) {
+        pendingCustomerSessions.delete(freshId)
+        rt.chatOwners.delete(freshId)
+        rt.taskOwners.delete(freshId)
+      }
       await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
         .catch(error => rt.warn('ds-bot: unused fresh part of %s not archived: %s', name, error))
       return
@@ -3611,6 +3659,16 @@ export function install(rt) {
       room.sessions[bot.id] = freshId
     } else {
       pushThreadPart(bot, agent.id, freshId, segment)
+      if (customerTask !== undefined) {
+        customerTask.startedAt = Date.now()
+        customerTask.customerContextPolicyVersion = CUSTOMER_CONTEXT_POLICY_VERSION
+        customerTask.status = 'running'
+        customerTask.updatedAt = Date.now()
+        pendingCustomerSessions.delete(freshId)
+        rt.taskOwners.set(agent.id, { botId: bot.id, taskId: customerTask.id })
+        rt.taskOwners.set(freshId, { botId: bot.id, taskId: customerTask.id })
+        rt.chatOwners.set(freshId, bot.id)
+      }
       // Read the thread again: a part the user opened meanwhile turned this one into a
       // background thread, whose successor must be recorded for its own thread.
       const successor = successorOfMovedPart(bot, freshId)
@@ -3696,7 +3754,9 @@ export function install(rt) {
       .catch(error => rt.warn('ds-bot: group trace save for %s failed: %s', effectiveRoom.name, error))
     // A model the user picked until now went to the earlier part, which was still the
     // Bot's; from here on a change goes to the fresh one.
-    const now = bot === undefined ? undefined : await freshRoute(bot, session)
+    const now = customerTask === undefined
+      ? bot === undefined ? undefined : await freshRoute(bot, session)
+      : latestCustomerRoute
     if (now !== undefined && (now.ref !== picked?.ref || now.effort !== picked?.effort)) await selectRoute({ name }, freshId, now)
     if (job.failed !== undefined) rescued.set(freshId, job.bare ? 'bare' : 'carried')
     // A room is not moved yet: its pointer flips in commitRoomPart once the handoff is
@@ -4997,6 +5057,102 @@ export function install(rt) {
     return { items: [], cursor: null, btw: [], startedAt: parts[at].startedAt }
   }
 
+  async function customerPage(sessionId, cursor) {
+    if (!isCustomerPart(sessionId)) return { items: [], cursor: null, btw: [], startedAt: null }
+    const botId = rt.taskOwners?.get(sessionId)?.botId ?? rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
+    const parts = partsOfThread(botId, sessionId)
+    const index = Number.isInteger(cursor?.part) ? cursor.part : parts.length - 1
+    const startedAt = parts[0]?.startedAt ?? null
+    if (index < 0 || index >= parts.length) return { items: [], cursor: null, btw: [], startedAt }
+    return { ...(await partPage(parts, index, cursor)), btw: [], startedAt }
+  }
+
+  const customerParts = new Map()
+  const pendingCustomerSessions = new Map()
+  const customerTaskOf = sessionId => {
+    const pending = pendingCustomerSessions.get(sessionId)
+    if (pending !== undefined) return pending
+    const taskOwner = rt.taskOwners?.get(sessionId)
+    const botId = taskOwner?.botId ?? rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
+    const bot = rt.botOf(botId)
+    return (bot?.tasks ?? []).find(task => isCustomerTask(task)
+      && (taskOwner?.taskId === undefined || task.id === taskOwner.taskId)
+      && (task.sessionId === sessionId || (task.segments ?? []).some(segment => segment.sessionId === sessionId)))
+  }
+  const isCustomerPart = sessionId => customerTaskOf(sessionId) !== undefined
+  const customerIdentityOf = sessionId => {
+    const customer = customerTaskOf(sessionId)?.customer
+    if (typeof customer?.connId !== 'string' || customer.connId === '' || typeof customer.chatKey !== 'string' || customer.chatKey === '') return undefined
+    return { connId: customer.connId, chatKey: customer.chatKey }
+  }
+  const customerReferenceOf = sessionId => {
+    const id = customerTaskOf(sessionId)?.id
+    return typeof id === 'string' ? id.slice(-8).toUpperCase() : undefined
+  }
+
+  async function customerPart(botId, connId, chatKey) {
+    await rt.load()
+    const bot = rt.botOf(botId)
+    if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
+    if (typeof connId !== 'string' || connId === '' || typeof chatKey !== 'string' || chatKey === '') {
+      throw Object.assign(new Error('Customer identity is unavailable'), { code: 'bot/invalid' })
+    }
+    const key = JSON.stringify([botId, connId, chatKey])
+    if (customerParts.has(key)) return customerParts.get(key)
+    const existing = (bot.tasks ?? []).find(task => isCustomerTask(task)
+      && task.customer?.connId === connId && task.customer?.chatKey === chatKey)
+    if (existing !== undefined) {
+      const pending = (async () => {
+        const model = bot.model ?? bot.appliedModel
+        if (rt.localAgentBadge?.(model) !== undefined || rt.isLocalAgentRef?.(model) === true) {
+          throw Object.assign(new Error('Customer conversations require an isolated hosted model route'), { code: 'bot/invalid' })
+        }
+        if (existing.customerContextPolicyVersion !== CUSTOMER_CONTEXT_POLICY_VERSION) {
+          const now = Date.now()
+          const upgraded = {
+            ...existing,
+            customerContextPolicyVersion: CUSTOMER_CONTEXT_POLICY_VERSION,
+            status: 'running',
+            startedAt: now,
+            updatedAt: now,
+            segments: [...(existing.segments ?? []), {
+              sessionId: existing.sessionId,
+              startedAt: existing.startedAt,
+              endedAt: now,
+            }],
+          }
+          const opened = await openTaskPart(bot, undefined, upgraded, { fresh: true })
+          return opened.sessionId
+        }
+        await rt.applyPermission(bot, existing.sessionId, undefined, { customer: true })
+        existing.status = 'running'
+        existing.updatedAt = Date.now()
+        rt.chatOwners.set(existing.sessionId, botId)
+        rt.taskOwners.set(existing.sessionId, { botId, taskId: existing.id })
+        await rt.save()
+        return existing.sessionId
+      })()
+      customerParts.set(key, pending)
+      try { return await pending } finally { customerParts.delete(key) }
+    }
+    const pending = (async () => {
+      const task = {
+        id: `customer_${randomUUID()}`,
+        title: 'Customer conversation',
+        origin: 'customer',
+        customer: { connId, chatKey },
+        customerContextPolicyVersion: CUSTOMER_CONTEXT_POLICY_VERSION,
+        status: 'running',
+        startedAt: Date.now(),
+        updatedAt: Date.now(),
+      }
+      const opened = await openTaskPart(bot, undefined, task, { fresh: true })
+      return opened.sessionId
+    })()
+    customerParts.set(key, pending)
+    try { return await pending } finally { customerParts.delete(key) }
+  }
+
   // A Bot's whole own chat, newest page first: the current part, then the earlier
   // ones, for a window that draws the conversation itself.
   // The same short labels the client gives a tool (cells.js cannot be loaded
@@ -5284,6 +5440,103 @@ export function install(rt) {
     return { sessionId, ...(await partPage([{ sessionId }], 0, cursor, steps)) }
   }
 
+  async function openCustomerPart(bot, fromSessionId, task, { workDir, fresh = false } = {}) {
+    const room = task.roomId !== undefined ? rt.roomOf(task.roomId) : undefined
+    const defaultDir = rt.workDirOf({ botId: bot.id, ...(room ? { roomId: room.id } : {}) })
+    const dir = workDir !== undefined ? (workDir ?? undefined) : defaultDir
+    const model = bot.model ?? bot.appliedModel
+    const isLocal = rt.localAgentBadge?.(model) !== undefined || rt.isLocalAgentRef?.(model) === true
+    const customer = isCustomerTask(task)
+    if (customer && isLocal) throw Object.assign(new Error('Customer conversations require an isolated hosted model route'), { code: 'bot/invalid' })
+    let sessionId
+    let forked = false
+    if (!fresh && !isLocal && dir === defaultDir && typeof ctx.sessionController?.fork === 'function') {
+      try {
+        const res = await ctx.sessionController.fork({ sessionId: fromSessionId })
+        if (typeof res?.sessionId === 'string' && res.sessionId !== '') {
+          sessionId = res.sessionId
+          forked = true
+        }
+      } catch {
+        // First turn (session/fork-unavailable) or unsupported host: fall back to a fresh Session.
+      }
+    }
+    if (sessionId === undefined) {
+      sessionId = await rt.createSession(`${bot.name} · ${task.title}`, { dir, bot })
+    }
+    const previous = (bot.tasks ?? []).find(item => item.id === task.id)
+    if (customer) {
+      pendingCustomerSessions.set(sessionId, task)
+      rt.chatOwners.set(sessionId, bot.id)
+      rt.taskOwners.set(sessionId, { botId: bot.id, taskId: task.id })
+    }
+    let stored
+    try {
+      const sourceAgent = fresh ? undefined : ctx.get('agents')?.get(fromSessionId)
+      const picked = await freshRoute(bot, sourceAgent?.session)
+      if (customer && picked !== undefined
+        && (rt.localAgentBadge?.(picked.ref) !== undefined || rt.isLocalAgentRef?.(picked.ref) === true)) {
+        throw Object.assign(new Error('Customer conversations require an isolated hosted model route'), { code: 'bot/invalid' })
+      }
+      if (picked !== undefined) await selectRoute({ name: bot.name }, sessionId, picked)
+      try {
+        await rt.applyPermission(bot, sessionId, room, { customer })
+      } catch (error) {
+        if (customer) throw error
+        rt.warn('ds-bot: permission for task %s of %s not applied: %s', task.id, bot.name, error)
+      }
+      if (rt.botOf(bot.id) !== bot || (room !== undefined && (rt.roomOf(room.id) !== room || !room.members.includes(bot.id)))) {
+        throw Object.assign(new Error(room !== undefined ? 'Bot is no longer in this group' : 'Bot no longer exists'), { code: 'bot/not-found' })
+      }
+      const now = await freshRoute(bot, sourceAgent?.session)
+      if (customer && now !== undefined
+        && (rt.localAgentBadge?.(now.ref) !== undefined || rt.isLocalAgentRef?.(now.ref) === true)) {
+        throw Object.assign(new Error('Customer conversations require an isolated hosted model route'), { code: 'bot/invalid' })
+      }
+      if (now !== undefined && (now.ref !== picked?.ref || now.effort !== picked?.effort)) {
+        await selectRoute({ name: bot.name }, sessionId, now)
+      }
+      let startSeq = 0
+      if (forked) {
+        const forkedAgent = await rt.resolveAgent(sessionId).catch(() => undefined)
+        const inherited = forkedAgent?.session?.inheritedEventCount
+        const seq = forkedAgent?.session?.seq
+        if (Number.isInteger(inherited) && inherited > 0) startSeq = inherited
+        else if (Number.isInteger(seq) && seq > 0) startSeq = seq
+      }
+      stored = { ...task, sessionId, segments: task.segments ?? [], startSeq, ...(workDir !== undefined ? { workDir } : {}) }
+      bot.tasks ??= []
+      const index = bot.tasks.findIndex(item => item.id === task.id)
+      if (index < 0) bot.tasks.push(stored)
+      else bot.tasks[index] = stored
+      rt.chatOwners.set(sessionId, bot.id)
+      rt.taskOwners.set(sessionId, { botId: bot.id, taskId: task.id, ...(room ? { roomId: room.id } : {}) })
+      await rt.save()
+      pendingCustomerSessions.delete(sessionId)
+      return { sessionId, forked, task: stored }
+    } catch (error) {
+      if (customer) {
+        pendingCustomerSessions.delete(sessionId)
+        if (stored !== undefined) {
+          const index = bot.tasks?.findIndex(item => item.id === task.id && item.sessionId === sessionId) ?? -1
+          if (index >= 0) {
+            if (previous === undefined) bot.tasks.splice(index, 1)
+            else bot.tasks[index] = previous
+          }
+        }
+        rt.chatOwners.delete(sessionId)
+        rt.taskOwners.delete(sessionId)
+        await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+          .catch(archiveError => rt.warn('ds-bot: unused customer part of %s not archived: %s', bot.name, archiveError))
+      } else if (rt.botOf(bot.id) !== bot || (room !== undefined && (rt.roomOf(room.id) !== room || !room.members.includes(bot.id)))) {
+        await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+          .catch(archiveError => rt.warn('ds-bot: unused task part of %s not archived: %s', bot.name, archiveError))
+      }
+      throw error
+    }
+  }
+
+
   // Opens a dedicated Session for a Bot's background task (`bot.tasks`).
   // When `fork` is true (default), forks the foreground Session at the latest
   // completed turn boundary on a DSH model in the same folder, falling back to
@@ -5292,6 +5545,7 @@ export function install(rt) {
   // Pass `fork: false` for lightweight independent tasks (peer-Bot handoffs or
   // `task_start` from a large parent Session).
   async function openTaskPart(bot, fromSessionId, task, { workDir, fork = true, throughSeq, fallbackContext } = {}) {
+    if (isCustomerTask(task)) return openCustomerPart(bot, fromSessionId, task, { workDir, fresh: true })
     const room = task.roomId !== undefined ? rt.roomOf(task.roomId) : undefined
     const defaultDir = rt.workDirOf({ botId: bot.id, ...(room ? { roomId: room.id } : {}) })
     const dir = workDir !== undefined ? (workDir ?? undefined) : defaultDir
@@ -5466,7 +5720,7 @@ export function install(rt) {
   async function taskPage(botId, taskId, cursor, steps = false) {
     const bot = rt.botOf(botId)
     const task = (bot?.tasks ?? []).find(item => item?.id === taskId)
-    if (task === undefined) throw Object.assign(new Error('Unknown task'), { code: 'bot/not-found' })
+    if (task === undefined || isCustomerTask(task)) throw Object.assign(new Error('Unknown task'), { code: 'bot/not-found' })
     const resultNotice = cursor === undefined && task.status === 'completed' ? task.resultNotice : undefined
     const { sessionId: resultSession, resultTurn, resultSeq } = task
     const parts = [
@@ -5672,5 +5926,5 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, openTaskPart, forkForegroundPart, forgetSessionParts, recoverOverflowPart, recoverMissingSession, isRoomBusy, sweepIdleParts, isSwitchingPart: id => switches.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values() })
+  Object.assign(rt, { clock, partsOf, partsOfThread, historyEntry, partLines, noteText, earlierPage, customerPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, customerPart, isCustomerPart, customerIdentityOf, customerReferenceOf, openTaskPart, forkForegroundPart, forgetSessionParts, recoverOverflowPart, recoverMissingSession, isRoomBusy, sweepIdleParts, isSwitchingPart: id => switches.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values() })
 }

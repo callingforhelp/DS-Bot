@@ -45,6 +45,8 @@ export function install(rt) {
   // request's own Session id so per-Agent hooks cannot accumulate or strip
   // another Session's tools.
   rt.ctx.on('llm/stream', function filterBuiltinTools(options, next) {
+    const customerOptions = rt.filterCustomerRequest?.(options) ?? options
+    if (customerOptions !== options) return rt.ctx.llm.stream(customerOptions)
     if (options.sessionId === undefined || !Array.isArray(options.tools) || options.tools.length === 0) return next()
     const hidden = rt.hiddenSessionTools?.(options.sessionId) ?? rt.hiddenBuiltinTools(options.sessionId)
     if (!options.tools.some(tool => hidden.has(tool?.name))) return next()

@@ -11,6 +11,10 @@ export const ACTIVE_TASK_STATUSES = new Set(['running', 'waiting_work', 'waiting
 
 export const isActiveTask = task => task !== undefined && ACTIVE_TASK_STATUSES.has(task.status)
 
+export const isCustomerTask = task => task?.origin === 'customer'
+
+export const isLiveTask = task => isActiveTask(task) || isCustomerTask(task)
+
 export const activeTasksOf = bot => (bot?.tasks ?? []).filter(isActiveTask)
 
 export const taskOfSession = (bot, sessionId) => (bot === undefined || sessionId === undefined
@@ -57,7 +61,7 @@ export function threadCurrentOfPart(bot, sessionId) {
   if (thread === undefined) return undefined
   if (thread.thread === 'current') return currentSession(bot)
   const task = bot.tasks[thread.index]
-  return isActiveTask(task) ? task.sessionId : undefined
+  return isLiveTask(task) ? task.sessionId : undefined
 }
 
 // Logical return/delivery address decoupled from any single DSH Session id.
@@ -79,7 +83,7 @@ export function addressedSession(rt, toId, address) {
     return room?.members.includes(toId) ? room.sessions?.[toId] : undefined
   }
   if (address.taskId) {
-    return bot.tasks?.find(task => task.id === address.taskId && isActiveTask(task))?.sessionId
+    return bot.tasks?.find(task => task.id === address.taskId && isLiveTask(task))?.sessionId
   }
   return address.foreground ? (rt.chatOf?.(toId) ?? currentSession(bot)) : undefined
 }
@@ -154,9 +158,8 @@ export function sameConversation(state, botId, sessionA, sessionB) {
   return threadA.thread === threadB.thread && threadA.index === threadB.index
 }
 
-// Every live thread's current session (foreground and active tasks only). Settled tasks
-// are excluded so folder/engine/model sweeps do not wake them.
+// Every live thread's current session. Settled tasks are excluded from sweeps.
 export const ownChatSessions = bot => [
   currentSession(bot),
-  ...activeTasksOf(bot).map(task => task.sessionId),
+  ...(bot?.tasks ?? []).filter(isLiveTask).map(task => task.sessionId),
 ].filter((id, index, list) => id !== undefined && list.indexOf(id) === index)

@@ -407,6 +407,7 @@ export function installReview(rt, memory) {
   // Check task ownership before chatOwners/pastOwners so both active and settled
   // background tasks keep their room routing and taskId.
   const reviewOf = (sessionId) => {
+    if (rt.isCustomerPart?.(sessionId)) return undefined
     const taskOwner = taskOwnerOf?.(sessionId) ?? rt.taskOwners?.get(sessionId)
     if (taskOwner !== undefined) {
       if (taskOwner.roomId !== undefined) {
@@ -469,6 +470,7 @@ export function installReview(rt, memory) {
   // A Bot's own chat, kept in its own memory. A context switch during the wait leaves
   // the Session an earlier part, still the Bot's.
   async function reviewChat(seen) {
+    if (rt.isCustomerPart?.(seen.sessionId)) return
     const bot = rt.botOf(reviewOf(seen.sessionId)?.botId ?? seen.botId)
     if (bot === undefined) return
     const since = cursorsNow()[seen.key]

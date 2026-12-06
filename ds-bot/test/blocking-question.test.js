@@ -304,11 +304,11 @@ test('Bot Sessions filter the hidden tools and their guidance out of the prompt 
   const filtered = await hostAssemble({}, { agent: chief }, async () => ({
     sections: [{ name: 'bot-identity' }, { name: 'tool:goal' }, { name: 'tool:workflow' }, { name: 'tool:subagent' }, { name: 'tool:bash' }],
     contexts: [{ name: 'x' }],
-    tools: [{ name: 'read' }, { name: 'subagent' }, { name: 'workflow' }, { name: 'send_message' }, { name: 'message_bot' }, { name: 'ask_user_question' }],
+    tools: [{ name: 'read' }, { name: 'subagent' }, { name: 'workflow' }, { name: 'send_message' }, { name: 'delegate_work' }, { name: 'message_bot' }, { name: 'triage_cases' }, { name: 'ask_user_question' }],
     variables: { a: 1 },
   }))
   assert.deepEqual(filtered.sections.map(section => section.name), ['bot-identity', 'tool:bash'])
-  assert.deepEqual(filtered.tools.map(tool => tool.name), ['read', 'message_bot'])
+  assert.deepEqual(filtered.tools.map(tool => tool.name), ['read', 'delegate_work'])
   assert.deepEqual(filtered.contexts, [{ name: 'x' }])
   assert.deepEqual(filtered.variables, { a: 1 })
   // Plain Sessions pass through the host assembly filter untouched.

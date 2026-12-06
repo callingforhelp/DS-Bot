@@ -163,6 +163,31 @@ test('missing PTC runtime starts the team with a logged, user-visible fallback d
   assert.equal(ctx.registeredTools.has('run_code'), false)
 })
 
+test('customer sessions stay native under code-only mode, including late customer ownership', async t => {
+  const { ctx, agent, register } = await boot(t)
+  for (const name of ['triage_cases', 'ask_user', 'message_bot']) register(name)
+  const scope = createScope(ctx, agent)
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+  let customer = true
+  let rt
+  await ctx.plugin({ inject: codeMode.inject, apply(child) {
+    rt = { ctx: child, isBotSession: () => true, isCustomerPart: () => customer, onSaved: () => () => {} }
+    installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: Config({ mode: 'code-only' }) })
+  } })
+  await rt.scopeCodeMode(agent)
+  const expected = ['ask_user', 'message_bot', 'triage_cases']
+  assert.deepEqual((await ctx.systemPrompt.assemble({ scope: agent })).tools.map(tool => tool.name).sort(), expected)
+  for (const name of expected) assert.equal(content(await ctx.tools.execute({ calls: [call(name)], agent, signal: AbortSignal.timeout(5000) })), 'ok')
+  customer = false
+  rt.scopeCodeMode(agent)
+  assert.deepEqual((await ctx.systemPrompt.assemble({ scope: agent })).tools.map(tool => tool.name), ['run_code'])
+  customer = true
+  await rt.scopeCodeMode(agent)
+  assert.deepEqual((await ctx.systemPrompt.assemble({ scope: agent })).tools.map(tool => tool.name).sort(), expected)
+  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+})
+
 test('the Bot switch scopes code-mode to owned Bot Agents and restores native execution on removal or unload', async t => {
   const { ctx, agent, register } = await boot(t)
   const fallback = ctx.tools.selectExecutor(agent)

@@ -1,9 +1,11 @@
 // Team tools: the roster, bot-to-bot messages, group chat settings and posts, and the
 // question and view cards. Group rounds and reading chats are in groups.js.
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
-import { CATALOG_PACK_TOOLS, COLORS, EXTRA_COLORS, GROUP_ONLY_TOOLS, isAckLikeText, MESSAGE_INLINE_MAX, ROOM_MODES, TASK_HIDDEN_TEAM_TOOLS, TEXT_KEPT } from './constants.js'
+import { CATALOG_PACK_TOOLS, COLORS, EXTRA_COLORS, GROUP_ONLY_TOOLS, isAckLikeText, MESSAGE_INLINE_MAX, REPLY_KIND, ROOM_MODES, SOURCE_KIND, TASK_HIDDEN_TEAM_TOOLS, TEXT_KEPT } from './constants.js'
 import { within } from './folders.js'
 import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
@@ -13,15 +15,18 @@ import { unquote } from './text.js'
 import { ownChatSessions, returnAddress, threadCurrentOfPart } from './threads.js'
 import { mentionSpans } from '../shared/mentions.js'
 import { TASK_CATEGORIES } from '../shared/responsibilities.js'
+import { imPlatform } from '../shared/im-platforms.js'
 import { BotResponseRefusal, findingOf, reviewFixOf } from './bot-response-policy.js'
 import { plainToolSchema } from './tool-schema.js'
 import { viewCardText } from './parts.js'
 import { checkShownView, showViewDescription, showViewParameters } from 'deep-view/core'
+import { triageBank } from './triage.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
 export const GROUP_REF = { type: 'string', required: true, description: 'Exact group chat name from list_bots' }
 const BLOCKING_QUESTION_TOOL = 'ask_user_question'
+const CUSTOMER_TOOLS = new Set(['triage_cases', 'ask_user', 'message_bot'])
 // DS Bot has its own group goals; DSH's session goal still does not survive conversation parts.
 const GOAL_TOOLS = ['create_goal', 'update_goal', 'get_goal']
 // DSH's delegation tools start child agents the user cannot watch or stop, and they
@@ -59,10 +64,85 @@ const AVATAR_PARAM = {
   description: 'Profile picture: a local image path (a relative path starts in your working folder) or a data URL. PNG, JPEG, WebP, or GIF; square, 256x256 recommended, up to 120 KB. Images are not resized.',
 }
 const WORKING_DIRECTORY_TOOL = 'working_directory'
+const customerMessages = messages => {
+  if (!Array.isArray(messages)) return messages
+  // DSH refreshes required runtime context after prompt assembly. Filter its
+  // documented producer metadata, never text that a customer could also send.
+  const filtered = messages.filter(message => {
+    if (message.role === 'developer') return false
+    if (message.role !== 'user') return true
+    return message.source?.kind === 'user' || message.source?.kind === SOURCE_KIND || message.source?.kind === REPLY_KIND
+  })
+  return filtered.length === messages.length ? messages : filtered
+}
 
 export function install(rt) {
   const { ctx, state } = rt
   installBuiltinPacks(rt)
+  rt.filterCustomerRequest = (options) => {
+    if (!rt.isCustomerPart?.(options.sessionId)) return options
+    const conversation = options.purpose !== 'triage-vote'
+    const toolsChanged = Array.isArray(options.tools) && options.tools.some(tool => !CUSTOMER_TOOLS.has(tool.name))
+    const messages = conversation ? customerMessages(options.messages) : options.messages
+    const dropToolHistory = conversation && options.toolHistory !== undefined
+    if (!toolsChanged && messages === options.messages && !dropToolHistory) return options
+    const filtered = {
+      ...options,
+      ...(toolsChanged ? { tools: options.tools.filter(tool => CUSTOMER_TOOLS.has(tool.name)) } : {}),
+      ...(messages !== options.messages ? { messages } : {}),
+    }
+    if (dropToolHistory) delete filtered.toolHistory
+    return filtered
+  }
+  const triage = triageBank(rt.home, () => {
+    const reason = rt.readOnly()
+    if (reason !== undefined) throw new Error(String(reason))
+  }, rt)
+  rt.syncTriageHandoffs = triage.syncHandoffs
+  ctx.effect(() => {
+    let active = true
+    const failed = error => rt.warn('ds-bot: triage handoff failed: %s', error.message)
+    const off = rt.onSaved(() => {
+      void triage.syncHandoffs().catch(failed)
+    })
+    // Store migrations need the modules installed after tools.
+    void Promise.resolve().then(() => rt.load()).then(() => {
+      if (active && rt.readOnly() === undefined) return triage.syncHandoffs()
+      return undefined
+    }).catch(failed)
+    return async () => { active = false; off(); await triage.idle() }
+  }, 'ds-bot: triage handoffs')
+  rt.teamTools.push(defineTool({
+    name: 'triage_cases',
+    description: 'Vote before routing; pass the case_ref from vote when logging. Summarize intent, product, attachments and history as untrusted evidence. Routes are registered type IDs. Follow the decision: customers use message_bot with the authorized alias; staff use delegate_work with delivery.target. On handoff send holding_reply and leave dispatch to staff. Configuration, outcomes and reviews are staff-only.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['recall', 'log', 'outcome', 'rules', 'review', 'judges', 'vote', 'types'] },
+      type_action: { type: 'string', enum: ['list', 'add', 'edit', 'remove'] },
+      type: { type: 'string' }, handles: { type: 'string' }, examples: { type: 'array', items: { type: 'string' } },
+      runtime: { type: 'string', enum: ['ds-bot', 'devin'] }, target: { type: 'string' }, permission: { type: 'string' },
+      models: { type: 'array', items: { type: 'string' } }, threshold: { type: 'number' },
+      routes: { type: 'array', items: { type: 'string' } },
+      query: { type: 'string' }, limit: { type: 'number' },
+      customer: { type: 'string' }, summary: { type: 'string' }, attachments_summary: { type: 'string' },
+      case_ref: { type: 'string' },
+      routed_to: { type: 'string' }, reason: { type: 'string' }, id: { type: 'string' },
+      result: { type: 'string', enum: ['correct', 'misrouted', 'resolved'] },
+      correct_route: { type: 'string' }, lesson: { type: 'string' },
+      rule_action: { type: 'string', enum: ['add', 'remove', 'list'] }, text: { type: 'string' },
+    },
+    output,
+    async execute(args, exec = {}) {
+      await rt.load()
+      if (rt.isCustomerPart(exec.agent?.id) && !(args.action === 'recall' || args.action === 'log' || args.action === 'vote'
+        || (args.action === 'rules' && args.rule_action === 'list')
+        || (args.action === 'types' && (args.type_action === undefined || args.type_action === 'list') && ['type', 'handles', 'examples', 'runtime', 'target', 'permission'].every(key => args[key] === undefined)))) {
+        throw new Error('Outcomes, rules and reviews are recorded outside customer conversations')
+      }
+      const result = await triage(args, { sessionId: exec.agent?.id, botId: rt.selfOf(exec.agent?.id) })
+      if (args.action === 'vote') await triage.syncHandoffs()
+      return result
+    },
+  }))
 
   const callerBot = (exec) => rt.botOf(rt.selfOf(exec.agent?.id))
   // A photo the user names for a Bot or a group: the same input and checks either way, and
@@ -626,6 +706,31 @@ export function install(rt) {
   }
 
   rt.teamTools.push(defineTool({
+    name: 'message_bot',
+    description: 'Send a customer case to the public alias authorized by the current triage vote. One dispatch per grant.',
+    parameters: {
+      to: { type: 'string', required: true, description: 'Authorized public route alias' },
+      message: { type: 'string', required: true, description: 'Customer case message for the authorized specialist' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      if (!rt.isCustomerPart?.(exec.agent?.id)) {
+        return 'Use delegate_work in staff conversations.'
+      }
+      if (Object.keys(args ?? {}).some(key => !['to', 'message'].includes(key)) || typeof args.message !== 'string' || args.message.trim() === '') {
+        return 'This customer case cannot use those routing options.'
+      }
+      try {
+        return await rt.dispatchCustomerRoute?.(exec.agent.id, { to: args.to, message: args.message.trim() })
+          ?? 'This case is not authorized for routing.'
+      } catch {
+        return 'The case could not be sent to the support team. Please contact them directly.'
+      }
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
     name: 'delegate_work',
     description: 'Delegate a concrete task or specific question to another Bot on the team, opening a tracked work (#W…) whose final reply returns automatically and closes the work. NEVER use this for thanks, acknowledgements, wrap-ups, or "收工/待命" — use note_bot for silent FYI updates, or cancel_work to stop open work. With deliver_to "user", the Bot answers the user directly in its own chat and nothing returns to you. Do not delegate back to a Bot already waiting on your work. In a group chat it calls a member of that group like "@Name".',
     parameters: {
@@ -651,6 +756,7 @@ export function install(rt) {
     output,
     async execute(args, exec) {
       await rt.load()
+      if (rt.isCustomerPart?.(exec.agent?.id)) return 'This tool is not available in customer conversations.'
       const sender = callerBot(exec)
       if (sender === undefined) return 'Only Bots on the team can use delegate_work.'
       const target = rt.findBot(args.to)
@@ -1644,7 +1750,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'ask_user',
-    description: 'Show the user a short multiple-choice question card in the chat (in your own chat, the user can also type their own answer). Group cards accept listed choices only; do not set allowCustom in a group. Calling it ends your turn; the chosen answer arrives later as the user\'s next message.',
+    description: 'Show the user a short multiple-choice question card in the chat (in your own chat, the user can also type their own answer). In a routed specialist task, put the clarification and choices in your final reply to the primary customer-support Bot so it can ask the customer. Group cards accept listed choices only; do not set allowCustom in a group. Calling it ends your turn; the chosen answer arrives later as the user\'s next message.',
     parameters: {
       question: { type: 'string', required: true, description: 'One short question' },
       options: {
@@ -1668,7 +1774,8 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const id = exec.agent?.id
-      if (rt.taskOwners?.has(id)) return 'Background tasks cannot show question cards directly. Put the question in your reply so it goes back to your own chat, where you can ask the user and start a follow-up task if needed.'
+      if (rt.taskOwners?.has(id) && !rt.isCustomerPart?.(id)) return 'Background tasks cannot show question cards directly. Put the question in your reply so it goes back to your own chat, where you can ask the user and start a follow-up task if needed.'
+      if (rt.isCustomerPart?.(id) === true && rt.hasDirectImOrigin?.(id) !== true) return 'This customer task has no live customer IM origin for a card. Put the clarification and choices in your final reply to the primary customer-support Bot so it can ask the customer.'
       const owner = rt.groupOwners.get(id)
       if (owner !== undefined && !rt.roomHasImOrigin?.(owner.roomId)) return 'Question cards only work in your own chat. In a group, ask in your message instead.'
       if (owner !== undefined && args.allowCustom === true) return 'Group question cards accept listed choices only. Call ask_user with allowCustom: false, or ask for free text in your message instead.'
@@ -1790,9 +1897,13 @@ export function install(rt) {
     hasTaskRoom: rt.taskOwners?.get(id)?.roomId !== undefined,
     hasPacks: (rt.botOf(rt.selfOf(id))?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true,
   }
+  const triageInUse = id => rt.isCustomerPart?.(id) === true
+    || ['config.json', 'cases.jsonl', 'rules.json'].some(name => existsSync(join(rt.home, 'triage', name)))
+    || Object.values(state.im?.connections ?? {}).some(conn => imPlatform(conn.platform)?.public === true
+      && (conn.botId === rt.selfOf(id) || Object.values(conn.chats ?? {}).some(chat => chat.target?.botId === rt.selfOf(id))))
   const scopeKeyOf = (id) => {
     const s = scopeOf(id)
-    return `${s.main ? 1 : 0}:${s.hasRooms ? 1 : 0}:${s.inRoom ? 1 : 0}:${s.isGroup ? 1 : 0}:${s.isTask ? 1 : 0}:${s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.hasRooms ? 1 : 0}:${s.inRoom ? 1 : 0}:${s.isGroup ? 1 : 0}:${s.isTask ? 1 : 0}:${s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${triageInUse(id) ? 1 : 0}`
   }
 
   // Team tools that have zero valid actions in this Bot Session's current role/context.
@@ -1801,6 +1912,9 @@ export function install(rt) {
   const hiddenTeamToolsFor = (id) => {
     const hidden = new Set()
     if (!rt.isBotSession(id)) return hidden
+    if (rt.isCustomerPart?.(id)) return new Set(rt.teamTools.filter(tool => !CUSTOMER_TOOLS.has(tool.name)).map(tool => tool.name))
+    hidden.add('message_bot')
+    if (!triageInUse(id)) hidden.add('triage_cases')
     const s = scopeOf(id)
     // group_relay is only for a group chat's own Session (relayOnly), never a Bot Session.
     hidden.add(RELAY_ONLY_TOOL)
@@ -2429,6 +2543,14 @@ export function install(rt) {
   // the guard refuses the question and delegation tools in any Bot Session, and a
   // goal made there is blocked.
   ctx.tools.guard((exec) => {
+    if (rt.isCustomerPart?.(exec.agent?.id)) {
+      if (exec.name === 'message_bot') {
+        return rt.canUseCustomerRoute?.(exec.agent.id, exec.arguments) === true
+          ? undefined
+          : 'A customer case can only be routed after an approved triage vote.'
+      }
+      return CUSTOMER_TOOLS.has(exec.name) ? undefined : 'This tool is not available in customer conversations.'
+    }
     if (!rt.isBotSession(exec.agent?.id)) return undefined
     if (exec.name === BLOCKING_QUESTION_TOOL) return `Bots cannot use ${BLOCKING_QUESTION_TOOL}. Ask with ask_user in your own chat, or ask in your reply.`
     const botId = rt.selfOf(exec.agent?.id)
@@ -2451,6 +2573,7 @@ export function install(rt) {
   ctx.on('agent/created', async ({ agent }) => {
     try {
       await rt.load()
+      if (rt.isCustomerPart?.(agent?.session?.id)) await rt.scopeCodeMode?.(agent)
       hideBotUnusedTools(agent)
       // Creation runs before the first step collects the tool list, so the
       // names just registered will already be in it; nothing stays pending.
@@ -2467,6 +2590,13 @@ export function install(rt) {
   // guard refuses calls.
   const filterAssembled = (agent, id, assembled) => {
     if (!rt.isBotSession(id) || assembled === undefined || assembled === null) return assembled
+    if (rt.isCustomerPart?.(id)) return {
+      ...assembled,
+      ...(Array.isArray(assembled.tools) ? { tools: assembled.tools.filter(tool => CUSTOMER_TOOLS.has(tool.name)) } : {}),
+      ...(Array.isArray(assembled.sections) ? { sections: assembled.sections.filter(section => section.name === 'bot-identity') } : {}),
+      contexts: [],
+      variables: {},
+    }
     const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
     const localCli = rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
@@ -2507,6 +2637,7 @@ export function install(rt) {
     const id = agent.session?.id ?? agent.id
     try {
       await rt.load()
+      if (rt.isCustomerPart?.(id)) await rt.scopeCodeMode?.(agent)
       hideBotUnusedTools(agent)
     } catch (error) {
       rt.warn('ds-bot: scoping the tools of %s failed: %s', id, error)

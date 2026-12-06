@@ -89,6 +89,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/created',
     'on llm/stream',
     'effect ds-bot: built-in pack roles',
+    'effect ds-bot: triage handoffs',
     'on tools/execute',
     'effect ds-bot: scoped team tools',
     'on tools/change',

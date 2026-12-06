@@ -691,9 +691,11 @@ export function install(rt) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
-    const fromName = senderName ?? from?.name ?? 'You'
+    let targetSessionId = sessionId ?? rt.chatOf(toId)
+    const customerDelivery = rt.isCustomerPart?.(fromPart) === true || rt.isCustomerPart?.(targetSessionId) === true
+    const fromName = customerDelivery ? 'Customer support' : senderName ?? from?.name ?? 'You'
     const room = rt.roomOf(roomId)
-    const asker = work === undefined ? undefined : rt.botOf(state.works?.[work]?.from)?.name
+    const asker = customerDelivery || work === undefined ? undefined : rt.botOf(state.works?.[work]?.from)?.name
     const resolvedWorkRef = workRef ?? rt.workRefOf?.(role === 'reply' ? replyTo : askWork ?? work ?? exchangeId)
     // Session events reject `undefined` members, so optional fields are omitted instead.
     const source = {
@@ -729,7 +731,6 @@ export function install(rt) {
       ...(resultFrom ? { resultFrom } : {}),
       ...(category !== undefined ? { category } : {}),
     }
-    let targetSessionId = sessionId ?? rt.chatOf(toId)
     // On disk before it goes out: a message the book could not keep is not sent, so none is
     // delivered with no record of it. A resend keeps the record it has; only a merged request
     // replaces it with its added text.
@@ -787,7 +788,7 @@ export function install(rt) {
       // its next step; a follow-up queues.
       const message = createUserMessage({
         content: [
-          { type: 'text', text: `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}` },
+          { type: 'text', text: `${customerDelivery && role === 'reply' ? '[Reply from Customer support]' : headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}` },
           ...images.map(attachment => ({ type: 'image', attachment })),
           ...files.map(attachment => ({ type: 'file', attachment })),
         ],

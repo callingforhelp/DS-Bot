@@ -4,7 +4,7 @@ import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 // Session it speaks from, so a fresh part or a new group Session keeps it. A group may
 // set one preset for all its members there, in place of each member's own, as it may
 // set one working folder.
-import { activeTasksOf } from './threads.js'
+import { activeTasksOf, isLiveTask } from './threads.js'
 
 // DSH offers Auto review for the current Session only, so neither a Bot nor a group keeps it.
 const SESSION_ONLY = 'auto'
@@ -47,8 +47,9 @@ export function install(rt) {
   // Sets the preset on one of the Bot's Sessions: its group's there, else its own; a Bot
   // without one keeps DSH's default. `room` is for a group Session not indexed yet.
   // Returns the preset it set, or undefined when it set none.
-  async function applyPermission(bot, sessionId, room = roomOfSession(sessionId)) {
+  async function applyPermission(bot, sessionId, room = roomOfSession(sessionId), { customer = false } = {}) {
     const name = () => room?.permission ?? bot.permission
+    if (presets() === undefined && customer && name()) throw new Error('Customer conversation permission preset cannot be enforced')
     if (presets() !== undefined && name()) return setPreset(sessionId, name)
     if (rt.state?.approvalPolicies?.[sessionId] !== undefined) await applyReviewPolicy(await rt.resolveAgent(sessionId))
   }
@@ -78,7 +79,7 @@ export function install(rt) {
     // The Bot's own chat may have background parts opened while it was busy: a stricter
     // preset must reach those live Sessions too, or the user would think it applied.
     // Group tasks follow their group's permission below (inheriting bot.permission if unset).
-    const own = () => [rt.chatOf(bot.id), ...activeTasksOf(bot).filter(task => task.roomId === undefined).map(task => task.sessionId)]
+    const own = () => [rt.chatOf(bot.id), ...(bot.tasks ?? []).filter(task => isLiveTask(task) && task.roomId === undefined).map(task => task.sessionId)]
       .filter((sessionId, index, list) => sessionId !== undefined && list.indexOf(sessionId) === index)
     const groupSessions = () => [
       ...rt.groupSessionsOf(bot.id),

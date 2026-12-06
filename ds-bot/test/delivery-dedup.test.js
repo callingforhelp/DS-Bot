@@ -1090,3 +1090,85 @@ test('recovery does not duplicate a request a newly started live turn already ow
   assert.equal(host.agentOf('b').calls.length, 0, 'a request already owned by a live turn must not be delivered again')
   await host.stop()
 })
+
+test('reply delivery uses a generic header for customer sessions and preserves staff headers', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-dedup-customer-delivery-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(baseSeed()))
+  const host = await createRestartHost(t, home, new Map())
+  t.after(async () => {
+    await host.stop()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  const { rt, agentOf } = host
+  rt.isCustomerPart = sessionId => sessionId === 'a'
+  rt.openWork('customer-work', { from: 'a', to: 'b' })
+  await rt.deliver({ fromId: 'b', fromName: 'Writer', toId: 'a', text: 'The reply is ready.', role: 'reply', replyTo: 'customer-work', exchangeId: 'customer-reply', work: 'customer-work' })
+  const customerReply = textOf(agentOf('a').calls.at(-1))
+  assert.match(customerReply, /^\[Reply from Customer support\]\n/)
+  assert.doesNotMatch(customerReply, /\b(?:Writer|Chief)\b/)
+
+  rt.isCustomerPart = () => false
+  rt.openWork('staff-work', { from: 'a', to: 'b' })
+  await rt.deliver({ fromId: 'b', fromName: 'Writer', toId: 'a', text: 'The staff reply is ready.', role: 'reply', replyTo: 'staff-work', exchangeId: 'staff-reply', work: 'staff-work' })
+  const staffReply = textOf(agentOf('a').calls.at(-1))
+  assert.match(staffReply, /^\[Work #W\d+ completed by Writer · closed · for the work Chief asked you for; your answer goes to Chief once everything you handed on is back; reply \[PASS\] if nothing needs to be told to the user\]\n/)
+})
+
+test('idle customer specialist replies return to the current customer part, never staff', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-idle-customer-reply-'))
+  const seed = baseSeed()
+  seed.bots.a.tasks = [{ id: 'customer-task', origin: 'customer', title: 'Customer conversation', status: 'waiting_customer', sessionId: 'customer-now', segments: [{ sessionId: 'customer-before', endedAt: 1 }], customer: { connId: 'wecom', chatKey: 'customer-A' }, startedAt: 1, updatedAt: 1 }]
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  const host = await createRestartHost(t, home, new Map())
+  t.after(async () => { await host.stop(); rmSync(home, { recursive: true, force: true }) })
+  const { rt, agentOf } = host
+  rt.openWork('idle-customer-work', { from: 'a', to: 'b', fromPart: 'customer-before' })
+  answerSender(rt, 'b', { senderSessionId: 'a', senderPart: 'customer-before', exchangeId: 'idle-customer-work' }, 'Customer-only specialist result')
+  await settle(() => agentOf('customer-now').calls.length + agentOf('a').calls.length > 0)
+  assert.equal(agentOf('a').calls.length, 0, 'the staff foreground must receive no customer reply')
+  assert.equal(agentOf('customer-now').calls.length, 1)
+  assert.match(textOf(agentOf('customer-now').calls[0]), /^\[Reply from Customer support\]\nCustomer-only specialist result/)
+})
+
+test('customer turn failure notices omit internal Bot and provider details', async (t) => {
+  const { rt, agents, tool, stepGate, modes, deliveries } = await createLoopRig(t)
+  modes.requestId = 'customer-failure-id'
+
+  await tool('delegate_work', { to: 'Writer', goal: 'Review this customer request' }, 'a')
+  await settle(() => rt.live.get('b')?.tool === 'wait_step')
+  rt.isCustomerPart = sessionId => sessionId === 'a'
+  stepGate.resolve()
+  await agents.get('b').whenIdle()
+  await settle(() => deliveries.some(entry => entry.sessionId === 'a' && entry.source.role === 'reply'))
+
+  const reply = deliveries.find(entry => entry.sessionId === 'a' && entry.source.role === 'reply')
+  assert.match(reply.text, /^\[Reply from Customer support\]\nCustomer support could not complete this reply\./)
+  assert.doesNotMatch(reply.text, /\b(?:Writer|Chief|INVALID_REQUEST|400)\b|invalid tool payload|customer-failure-id/)
+})
+
+test('customer failed-send fallback omits internal Bot and provider details', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-dedup-customer-fallback-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(baseSeed()))
+  const host = await createRestartHost(t, home, new Map())
+  t.after(async () => {
+    await host.stop()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  const { rt, agentOf } = host
+  rt.isCustomerPart = sessionId => sessionId === 'a'
+  const deliver = rt.deliver.bind(rt)
+  let attempts = 0
+  rt.deliver = args => {
+    attempts += 1
+    if (attempts === 1) return Promise.reject(Object.assign(new Error('private provider endpoint'), { code: 'SERVER', status: 503 }))
+    return deliver(args)
+  }
+  answerSender(rt, 'b', { kind: 'bot', role: 'request', exchangeId: 'customer-fallback-request', senderSessionId: 'a' }, 'The specialist answer')
+  await settle(() => agentOf('a').calls.length === 1)
+
+  const reply = textOf(agentOf('a').calls[0])
+  assert.match(reply, /^\[Reply from Customer support\]\nCustomer support could not send this reply\. Please try again later\./)
+  assert.doesNotMatch(reply, /\b(?:Writer|Chief|SERVER|503)\b|private provider endpoint/)
+})
