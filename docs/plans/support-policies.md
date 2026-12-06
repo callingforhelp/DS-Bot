@@ -1,5 +1,7 @@
 # Support policies, FAQs and approved replies
 
+> Canonical product overview and documentation map: [WeChat customer support PRD](../wechat-customer-support-prd.md).
+
 ## Boundary
 
 Customer tasks remain private, persistent and non-foreground. Policy retrieval and
