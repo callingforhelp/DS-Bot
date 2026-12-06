@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { stringify } from 'yaml'
+import { createRuntime } from '../index.js'
+import { createSupportKnowledge, parseSupportItem } from '../src/host/support-knowledge.js'
+import { createSupport, supportRisk, SUPPORT_HOLDING, SUPPORT_KEYWORDS } from '../src/host/support.js'
+import { mockSupportLookup } from '../src/host/support-lookup.js'
+import { triageBank } from '../src/host/triage.js'
+import { fakeContext } from './fake-ctx.js'
+
+const actor = { staff: true, actor: 'test-staff' }
+function fixture(t) {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-support-'))
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace)
+  cpSync(new URL('./fixtures/support-tenant', import.meta.url), join(workspace, 'support'), { recursive: true })
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const knowledge = createSupportKnowledge({ home, workspace: () => workspace, now: () => Date.parse('2026-01-01') })
+  return { home, workspace, knowledge }
+}
+function runtime(t, options = {}) {
+  const f = fixture(t)
+  const delivered = []
+  const rt = {
+    home: f.home, config: { workspace: f.workspace }, readOnly: () => undefined,
+    state: { questions: {}, bots: {} }, selfOf: () => 'main', chatOf: () => 'staff-main',
+    isCustomerPart: id => id.startsWith('customer'), customerIdentityOf: id => id.startsWith('customer') ? { connId: 'wecom', chatKey: id === 'customer-A-next' ? 'customer-A' : id } : undefined,
+    save: async () => {}, warn() {}, sendSupportReply: async (entry, text) => { delivered.push({ customer: entry.customer_source.chatKey, text }) },
+  }
+  const bank = triageBank(f.home, () => {}, rt)
+  const support = createSupport(rt, bank, options)
+  rt.support = support
+  const begin = (id, text) => support.begin(id, text, { ...rt.customerIdentityOf(id), binding: 'bot:main' }, 'main')
+  const finish = async (id, text) => { support.capture(id, text); await support.finish(id) }
+  return { ...f, rt, bank, support, begin, finish, delivered }
+}
+
+test('knowledge indexes only valid, published, effective sources with Git and version provenance', t => {
+  const f = fixture(t)
+  const source = readFileSync(join(f.workspace, 'support', 'policies', 'example.md'), 'utf8')
+  const item = parseSupportItem(source)
+  for (const [id, patch] of [['draft', { status: 'draft' }], ['review', { status: 'review' }], ['retired', { status: 'retired' }], ['future', { effective_from: '2030-01-01' }], ['expired', { effective_to: '2025-01-01' }]]) {
+    const { text, ...front } = { ...item, id, ...patch }
+    writeFileSync(join(f.workspace, 'support', 'policies', `${id}.md`), `---\n${stringify(front)}---\n${text}`)
+  }
+  writeFileSync(join(f.workspace, 'support', 'policies', 'bad.md'), '---\nid: [\n---\nbad')
+  const root = f.knowledge.root()
+  execFileSync('git', ['init', '-q', root])
+  execFileSync('git', ['-C', root, 'add', '--', 'policies'])
+  execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture knowledge'])
+  const index = f.knowledge.reindex()
+  assert.deepEqual(index.items.map(value => value.id), ['example-refund'])
+  assert.match(index.sha, /^[a-f0-9]{40}$/)
+  assert.equal(index.errors.length, 1)
+  const found = f.knowledge.search('refund 退款')
+  assert.equal(found.length, 1)
+  assert.equal(found[0].version, '1')
+  assert.equal(found[0].sha, index.sha)
+  assert.deepEqual(f.knowledge.search('zzzzzzzzzzzz'), [])
+  assert.ok(readFileSync(join(f.home, 'support', 'index.json'), 'utf8').includes(index.sha))
+})
+
+test('individual policy, FAQ and routing-rule edits preserve history, publish and rollback', t => {
+  const f = fixture(t)
+  for (const kind of ['policy', 'faq', 'rule']) {
+    const save = (action, body = {}) => f.knowledge.save(kind, 'new-item', action, body, 'staff')
+    const first = save('create', { text: '# Sample\noriginal searchabletoken' })
+    assert.equal(first.item.status, 'draft')
+    assert.equal(first.item.version, '1')
+    assert.equal(f.knowledge.reindex().items.some(item => item.kind === kind && item.id === 'new-item'), false)
+    assert.throws(() => save('publish'), /transition/)
+    save('submit')
+    const published = save('publish')
+    assert.equal(published.item.version, '3')
+    assert.equal(f.knowledge.reindex().items.find(item => item.kind === kind && item.id === 'new-item').status, 'published')
+    save('update', { text: 'changed text' })
+    assert.equal(f.knowledge.reindex().items.find(item => item.kind === kind && item.id === 'new-item').version, published.item.version)
+    save('submit'); save('publish'); save('retire')
+    const restored = save('rollback', { version: '3' })
+    assert.equal(restored.item.status, 'published')
+    assert.match(restored.item.text, /original searchabletoken/)
+    assert.equal(restored.history.length, 8)
+    assert.equal(restored.item.version, '8')
+    assert.throws(() => save('update', { text: '' }), /text is required/)
+    assert.throws(() => save('rollback', { version: 'missing' }), /not found/)
+    assert.throws(() => save('update', { expected_version: 'old', text: 'x' }), /version changed/)
+  }
+  assert.throws(() => f.knowledge.get('policy', '../escape'), /Invalid/)
+  assert.throws(() => parseSupportItem('no front matter'), /front matter/)
+})
+
+test('risk triggers cover both languages, configurable keywords, amounts, unset limits and conflicts', () => {
+  for (const [trigger, words] of Object.entries(SUPPORT_KEYWORDS)) {
+    for (const word of [words[0], words.at(-1)]) assert.ok(supportRisk(word, []).includes(trigger), word)
+  }
+  assert.ok(supportRisk('custom-risk', [], { risk_keywords: { anger_abuse: ['custom-risk'] } }).includes('anger_abuse'))
+  const policy = { kind: 'policy', limits: { refund: { max_auto_cny: 20 }, compensation: { max_auto_cny: 10 } }, escalate_when: ['urgent-review'] }
+  assert.deepEqual(supportRisk('hello', [policy]), [])
+  assert.ok(supportRisk('urgent-review', [policy]).includes('urgent-review'))
+  for (const [kind, request] of [['refund', '退款￥21'], ['compensation', 'compensation 11 CNY']]) assert.ok(supportRisk(request, [policy]).includes(`${kind}_over_limit`))
+  assert.ok(supportRisk('concession 11 CNY', [{ ...policy, limits: { concession: { max_auto_cny: 10 } } }]).includes('compensation_over_limit'))
+  for (const [kind, request] of [['refund', 'refund 1 CNY'], ['compensation', '补偿1元']]) assert.ok(supportRisk(request, []).includes(`${kind}_limit_unset`))
+  assert.equal(supportRisk('退款20元', [policy]).includes('refund_over_limit'), false)
+  assert.ok(supportRisk('退款1元', [policy, { ...policy, limits: { refund: { max_auto_cny: 10 } } }]).includes('policy_conflict'))
+})
+
+test('retrieval records only this customer turn citations; customer tool output is compact', async t => {
+  const s = runtime(t, { lookup: mockSupportLookup([]) })
+  await s.begin('customer-A', 'hello')
+  const snippets = await s.support.search('customer-A', 'refund 退款')
+  assert.deepEqual(Object.keys(snippets[0]).sort(), ['id', 'text', 'title', 'version'])
+  await s.finish('customer-A', 'cited answer')
+  await s.begin('customer-B', 'hello')
+  await s.finish('customer-B', 'hello B')
+  const cases = await s.bank.supportCases()
+  assert.deepEqual(cases[0].provenance, [{ id: 'example-refund', version: '1', sha: null }])
+  assert.deepEqual(cases[1].provenance, [])
+  assert.ok(s.delivered.some(entry => entry.customer === 'customer-B' && entry.text === 'hello B'))
+})
+
+for (const action of ['approve', 'edit', 'reject', 'replace']) test(`${action} holds the draft, prevents customer approval and sends only staff-authorized text to A`, async t => {
+  const s = runtime(t)
+  await s.begin('customer-A', '律师：请处理')
+  await s.finish('customer-A-next', 'PRIVATE_DRAFT')
+  assert.deepEqual(s.delivered, [{ customer: 'customer-A', text: SUPPORT_HOLDING }])
+  assert.match(s.rt.state.questions['staff-main'].detail, /legal_regulatory/)
+  assert.match(s.rt.state.questions['staff-main'].detail, /PRIVATE_DRAFT/)
+  const entry = (await s.support.admin('escalations', {}, actor)).items[0]
+  const args = { id: entry.id, action, body: { expected_version: entry.support.draft_version, text: 'STAFF_TEXT' } }
+  await assert.rejects(s.support.admin('decide', args, { ...actor, sessionId: 'customer-A' }), /Staff access/)
+  await assert.rejects(s.support.admin('decide', { ...args, body: { expected_version: 0 } }, actor), /Draft changed/)
+  const decided = await s.support.admin('decide', args, actor)
+  assert.equal(decided.support.decision, action)
+  assert.equal(decided.support.decisions.length, 1)
+  assert.equal(s.delivered.length, action === 'reject' ? 1 : 2)
+  if (action !== 'reject') assert.deepEqual(s.delivered.at(-1), { customer: 'customer-A', text: action === 'approve' ? 'PRIVATE_DRAFT' : 'STAFF_TEXT' })
+  else assert.equal((await s.support.admin('escalations', {}, actor)).items.length, 1)
+})
+
+test('delivery failure marks drafts undeliverable and retains exact approval; risky cards cannot leak', async t => {
+  const s = runtime(t)
+  await s.begin('customer-A', 'unsafe')
+  assert.equal(await s.support.holdCard('customer-A', 'q:1', 'PRIVATE QUESTION'), true)
+  const entry = (await s.support.admin('escalations', {}, actor)).items[0]
+  assert.equal(await s.support.holdCard('customer-A', 'q:1', 'PRIVATE QUESTION'), true)
+  assert.equal((await s.support.admin('escalations', {}, actor)).items[0].support.draft_version, entry.support.draft_version)
+  s.rt.sendSupportReply = async () => { throw new Error('WeCom Customer Service reply window or quota exhausted (5 replies within 48 hours)') }
+  const result = await s.support.admin('decide', { id: entry.id, action: 'approve', body: { expected_version: entry.support.draft_version } }, actor)
+  assert.equal(result.support.status, 'undeliverable')
+  assert.match(result.support.delivery_error, /window or quota/)
+  assert.match(s.rt.state.questions['staff-main'].detail, /Undeliverable/)
+  assert.deepEqual(s.delivered.map(entry => entry.text), [SUPPORT_HOLDING])
+})
+
+test('connector failures, mismatches, missing citations and explicit/vote handoffs hold replies independently of confidence', async t => {
+  const s = runtime(t, { lookup: async () => ({ available: true, mismatch: true }) })
+  await s.begin('customer-A', 'my order status')
+  await s.support.flag('customer-A', ['model_uncertain', 'vote_handoff'], [{ confidence: 1, valid: true }])
+  await s.finish('customer-A', 'answer')
+  const entry = (await s.support.admin('escalations', {}, actor)).items[0]
+  assert.ok(entry.support.triggers.includes('data_mismatch'))
+  assert.ok(entry.support.triggers.includes('model_uncertain'))
+  assert.ok(entry.support.triggers.includes('vote_handoff'))
+  const fail = runtime(t, { lookup: async () => { throw new Error('offline') } })
+  await fail.begin('customer-A', 'my order')
+  await fail.finish('customer-A', 'answer')
+  assert.ok((await fail.bank.supportCases())[0].support.triggers.includes('lookup_unavailable'))
+  await fail.begin('customer-B', 'warranty policy')
+  await fail.support.search('customer-B', 'zzzzzzzz')
+  await fail.finish('customer-B', 'unfounded policy answer')
+  assert.ok((await fail.bank.supportCases()).at(-1).support.triggers.includes('no_applicable_policy'))
+})
+
+test('staff definitions remain byte-identical to PR16; the policy tool is customer-only', async t => {
+  const f = fixture(t)
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, { home: f.home })
+  t.after(() => ctx.dispose())
+  await rt.load()
+  const defs = JSON.stringify(rt.teamTools.filter(tool => !['message_bot', 'support_policy'].includes(tool.name)))
+  assert.equal(Buffer.byteLength(defs), 52749)
+  assert.equal(createHash('sha256').update(defs).digest('hex'), '6b8e42f3f1c11a3f922c559157210b515485302e22cf6ea63e7b971719bb9045')
+  const tool = rt.teamTools.find(tool => tool.name === 'support_policy')
+  assert.match(await tool.execute({ action: 'search', query: 'policy' }, { agent: { id: 'staff' } }), /Only customer/)
+})

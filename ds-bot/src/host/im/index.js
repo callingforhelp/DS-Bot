@@ -370,6 +370,7 @@ export function install(rt) {
   const imWhenIdle = async () => {
     // Dispatch and drains can add work on a different chat while we wait.
     do {
+      await Promise.resolve()
       await Promise.allSettled(outboundWork)
     } while (outboundWork.size > 0)
   }
@@ -786,6 +787,10 @@ export function install(rt) {
     if (!queue.draining && queue.jobs.length === 1) void drain(conn, chatKey)
   }
   const failMessage = error => String(error?.message ?? error).slice(0, 300)
+  const failJob = (id, chatKey, job, error, message = failMessage(error), insertBefore) => {
+    if (job.failed !== undefined) job.failed(error)
+    else retainFailed(id, chatKey, job, message, insertBefore)
+  }
   const retainFailed = (id, chatKey, job, errorText, insertBefore) => {
     const list = failedFor(id, chatKey)
     const idx = insertBefore !== undefined ? list.indexOf(insertBefore) : -1
@@ -824,6 +829,7 @@ export function install(rt) {
         queue.sending = true
         let sent
         try {
+          if (job.valid !== undefined && !job.valid()) throw Object.assign(new Error('Customer destination changed'), { permanent: true })
           if (job.image !== undefined) {
             if (typeof runner.handle.sendImage !== 'function') {
               throw Object.assign(new Error('This IM platform cannot send images'), { permanent: true })
@@ -859,7 +865,7 @@ export function install(rt) {
               clearPendingSend(conn.id, chatKey, settled)
               if (!nextQueue.draining) void drain(replay.conn, chatKey)
             } else {
-              retainFailed(conn.id, chatKey, job, failMessage(error), settled?.firstRetained ?? queue.firstRetained)
+              failJob(conn.id, chatKey, job, error, failMessage(error), settled?.firstRetained ?? queue.firstRetained)
               clearPendingSend(conn.id, chatKey, settled)
             }
             break
@@ -880,13 +886,13 @@ export function install(rt) {
             // A failed job keeps its delivery callback: Try again resumes the same
             // message and card instead of dropping it or creating a second card.
             queue.jobs.shift()
-            retainFailed(conn.id, chatKey, job, `Send failed after ${job.attempts} attempts: ${failMessage(error)}`)
+            failJob(conn.id, chatKey, job, error, `Send failed after ${job.attempts} attempts: ${failMessage(error)}`)
             rt.warn('ds-bot: im send to %s failed after %d attempts: %s', chatKey, job.attempts, failMessage(error))
             continue
           }
           queue.jobs.shift()
           if (how === 'permanent') {
-            retainFailed(conn.id, chatKey, job, failMessage(error))
+            failJob(conn.id, chatKey, job, error)
             rt.warn('ds-bot: im send to %s failed: %s', chatKey, failMessage(error))
           } else {
             await Promise.resolve(job.onDrop?.()).catch(() => {})
@@ -945,6 +951,28 @@ export function install(rt) {
     })
   }
   const sendText = (conn, chat, body, buttons, after) => enqueueAfterStage(conn, chat.key, { chat, text: body, buttons, after })
+  rt.sendSupportReply = (entry, text) => new Promise((resolve, reject) => {
+    const saved = entry.support.origin
+    const matches = () => {
+      const identity = rt.customerIdentityOf?.(entry.support.session_id)
+      return saved && identity?.connId === saved.connId && identity?.chatKey === saved.chatKey
+    }
+    const origin = originFromSaved(saved)
+    if (!origin || !matches()) {
+      reject(new Error('Originating customer channel is unavailable or has changed'))
+      return
+    }
+    const expired = () => origin.conn.platform === 'wecom_kf' && Date.now() - entry.created > 48 * 60 * 60 * 1000
+    if (expired()) {
+      reject(new Error('WeCom Customer Service reply window expired'))
+      return
+    }
+    enqueueAfterStage(origin.conn, origin.chatKey, {
+      chat: { key: origin.chatKey, kind: origin.chat.kind, title: origin.chat.title }, text,
+      valid: () => !expired() && matches() && originFromSaved(saved) !== undefined,
+      after: resolve, failed: reject, onDrop: () => reject(new Error('Customer reply was not delivered')),
+    })
+  })
   const sendTo = (conn, chatKey, chat, body, buttons, after) => enqueueAfterStage(conn, chatKey, { chat, text: body, buttons, after })
   const originStillValid = (connId, chatKey, runner, senderId, binding) => {
     const liveConn = fresh(connId)
@@ -1643,6 +1671,7 @@ export function install(rt) {
       await dataOf(conn.id)
       // Questions: one card per open question id, on the connection whose chat asked.
       for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
+        if (question.supportDraft !== undefined) continue
         const cardKey = `q:${question.id}`
         const owner = rt.groupOwners.get(sessionId)
         const botId = owner?.botId ?? rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
@@ -1652,6 +1681,8 @@ export function install(rt) {
         const origin = cardOrigin(sessionId, question)
         if (origin === undefined || origin.conn.id !== conn.id) continue
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
+        if (rt.isCustomerPart?.(sessionId) && await rt.support?.holdCard(sessionId, cardKey, cardText.question(cardSpeaker(sessionId, bot), question))) continue
+        if (rt.state.questions[sessionId]?.id !== question.id) continue
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.question(cardSpeaker(sessionId, bot), question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
@@ -1866,7 +1897,11 @@ export function install(rt) {
     const dropped = []
     for (const [chatKey, queue] of runner.queues) {
       clearSendRetry(queue)
-      const rest = queue.jobs.splice(queue.sending ? 1 : 0)
+      const rest = queue.jobs.splice(queue.sending ? 1 : 0).filter(job => {
+        if (job.failed === undefined) return true
+        job.failed(new Error('Customer channel stopped before delivery'))
+        return false
+      })
       const pending = pendingSends.get(id)?.get(chatKey)
       if (!dropOnly && queue.sending && queue.stoppedSend === undefined) {
         let resolve
@@ -2488,6 +2523,14 @@ export function install(rt) {
       return
     }
     const origin = originOf(session.id)
+    const source = event.data?.source
+    if (customerTask && origin !== undefined && event.type === 'user/message'
+      && (source?.rpcId?.startsWith('im:') || source?.kind === REPLY_KIND
+        || (source?.kind === SOURCE_KIND && ['message', 'reply', 'report', 'request'].includes(source.role)))) {
+      const content = event.data?.content
+      const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(part => part.type === 'text').map(part => part.text).join('\n') : ''
+      if (rt.support) void trackOutbound(rt.support.begin(session.id, text, captureImOrigin(session.id), botId).catch(error => rt.warn('ds-bot: customer risk check failed; replies withheld: %s', error.message)))
+    }
     for (const item of rt.displayItems(session.id, [event])) {
       if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
       if (origin === undefined) {
@@ -2496,7 +2539,14 @@ export function install(rt) {
       }
       const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')
       if (item.kind === 'bot' && rt.live?.get(session.id)?.info?.kind === SOURCE_KIND && isSilentTurnText(body)) continue
+      if (customerTask && rt.support) {
+        rt.support.capture(session.id, body)
+        continue
+      }
       sendReply(origin, body, { sessionId: session.id, botId })
+    }
+    if (customerTask && event.type === 'turn/end' && rt.support) {
+      void trackOutbound(rt.support.finish(session.id).catch(error => rt.warn('ds-bot: customer draft delivery failed: %s', error.message)))
     }
   })
 

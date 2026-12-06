@@ -26,7 +26,7 @@ export const dshHomeOf = value => resolve(expandHome(value?.trim() ? value : joi
 export function install(rt) {
   const { ctx, state } = rt
 
-  const teamFolder = () => ctx.workspaceRegistry.get?.(state.workspaceId)?.path
+  const teamFolder = () => ctx.workspaceRegistry?.get?.(state.workspaceId)?.path
   // The desktop app names the folder the user chose for the Bots' files.
   const defaultTeamFolder = () => rt.config.workspace ?? (process.env.DS_BOT_WORKSPACE?.trim() || join(rt.home, 'workspace'))
   // A member's own pick inside one group, made with working_directory there: a path,

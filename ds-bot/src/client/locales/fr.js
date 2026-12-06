@@ -182,7 +182,7 @@ export const FR = {
   "Private Bots (excluded by default)": "Bots privés (exclus par défaut)",
   "Confirm granting this token access to selected private Bots.": "Confirmer l’accès de ce jeton aux Bots privés sélectionnés.",
   "Scopes": "Portées",
-  "Confirm granting high-risk permissions (approval or team management).": "Confirmer l’octroi de permissions à haut risque (approbation ou gestion d’équipe).",
+  "Confirm granting the selected high-risk permissions.": "Confirmer l’octroi des permissions à haut risque sélectionnées.",
   "Expires in days (optional)": "Expire dans (jours, facultatif)",
   "Max concurrent runs": "Exécutions simultanées max",
   "Requests / min": "Requêtes / min",

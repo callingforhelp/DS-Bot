@@ -145,7 +145,7 @@ try {
       const request = JSON.stringify(call.customerRequest)
       assert.ok(call.customerRequest)
       assert.doesNotMatch(request, /STAFF_CONTEXT_SENTINEL_73C9|deepseek-v4-pro|Chief|Quote|model ids|Group chats: none you can see|<system-reminder>|Instructions from: AGENTS\.md|# AGENTS\.md|coding agent|Current runtime context|available_skills|Current working directory/)
-      assert.deepEqual([...(call.toolNames ?? [])].sort(), ['ask_user', 'message_bot', 'triage_cases'])
+      assert.deepEqual([...(call.toolNames ?? [])].sort(), ['ask_user', 'message_bot', 'support_policy', 'triage_cases'])
     }
   }
   const assertNoCustomerFileReads = modelCalls => {
@@ -197,7 +197,7 @@ try {
   assert.equal(a.segments.length, 1)
   assert.notEqual(a.sessionId, oldCustomerSession)
   passed('A rollover keeps exactly one historical segment for the prior customer session')
-  message('customer-B', '客户B：订单现在到哪一步 B_ONLY_CONTEXT_875')
+  message('customer-B', '客户B：您好 B_ONLY_CONTEXT_875')
   const beforeB = sent.length
   try {
     await until(() => sent.some(value => value.touser === 'customer-B'), 'B reply', 20_000)
@@ -246,7 +246,7 @@ try {
   assertNoCustomerFileReads(customerAAfterRoute)
   assert.ok(customerAAfterRoute.some(call => JSON.stringify(call.customerRequest).includes('[Reply from Customer support]')))
   const routeBStart = sent.length
-  await customer('customer-B', { action: 'vote', summary: 'AGREE_CASE：订单查询 B_ONLY_CONTEXT_875', routes: ['quote', 'order_status'] })
+  await customer('customer-B', { action: 'vote', summary: 'AGREE_CASE：支架报价 B_ONLY_CONTEXT_875', routes: ['quote', 'order_status'] })
   await until(() => sent.slice(routeBStart).some(value => value.touser === 'customer-B' && value.text?.content?.includes('报价专员已核对您的需求')), 'B specialist reply sent to WeCom')
   await settle()
   const specialistB = (await state()).bots[quoteId].tasks.find(task => task.origin === 'customer' && task.customer?.chatKey === 'customer-B')
@@ -374,6 +374,29 @@ try {
   assert.equal((await state()).questions[a.sessionId]?.id, questionA.id)
   assert.ok(sent.slice(pickStart).every(value => value.touser === 'customer-B'))
   passed('valid numbered answer resolves B only and leaves A question open')
+  const escalationStart = sent.length
+  message('customer-A', 'E2E_SUPPORT_ESCALATE：骗子要求退款100元')
+  await until(() => sent.slice(escalationStart).some(value => value.touser === 'customer-A' && /您好.*专人/.test(value.text?.content ?? '')),
+    'customer warm holding reply')
+  await until(async () => (await state()).questions[foreground]?.supportDraft !== undefined, 'staff support escalation card')
+  await settle()
+  const supportCard = (await state()).questions[foreground]
+  const entries = (await readFile(join(home, 'bot', 'triage', 'cases.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse)
+  const supportEntry = entries.find(entry => entry.id === supportCard.supportDraft.id)
+  assert.ok(supportEntry)
+  assert.ok(supportEntry.support.triggers.includes('anger_abuse'))
+  assert.ok(supportEntry.support.triggers.includes('refund_limit_unset'))
+  assert.match(supportCard.detail, /Customer ref:/)
+  assert.match(supportCard.detail, /Channel:/)
+  assert.match(supportCard.detail, /Policies: \(none\)/)
+  assert.match(supportCard.detail, /Votes:\n\(none\)/)
+  assert.ok(supportCard.detail.includes(supportEntry.support.draft))
+  assert.ok(sent.slice(escalationStart).every(value => !value.text?.content?.includes('E2E_PRIVATE_SUPPORT_DRAFT')))
+  await api('answer-question', { sessionId: foreground, questionId: supportCard.id, answer: { selected: ['Approve'] } })
+  await until(() => sent.slice(escalationStart).some(value => value.touser === 'customer-A' && value.text?.content?.includes('E2E_PRIVATE_SUPPORT_DRAFT')),
+    'staff-approved support draft delivered to A')
+  assert.ok(sent.slice(escalationStart).every(value => value.touser === 'customer-A'))
+  passed('risk-held policy draft reaches staff with provenance and is delivered to A only after approval')
   const replies = await customer('customer-A', { action: 'vote', summary: 'DISAGREE：客户需要确认责任归属', routes: ['quote', 'order_status'] })
   const handoff = (await state()).questions[foreground]
   assert.ok(handoff?.id.startsWith('triage-'))

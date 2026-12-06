@@ -177,6 +177,9 @@ function decide(body) {
     const latest = [...prompt.matchAll(/(?:^|\n)User: ([^\n]*)/g)].at(-1)
     const replied = latest !== undefined && /\n(?:Chief|Quote): /.test(prompt.slice(latest.index + latest[0].length))
     const currentUser = latest === undefined ? textBlocks(last?.content).at(-1)?.trim() : replied ? '' : latest[1].trim()
+    if (system.includes('# Customer service') && currentUser?.includes('E2E_SUPPORT_ESCALATE')) {
+      return [text('E2E_PRIVATE_SUPPORT_DRAFT：已核实退款条件，建议按政策处理。')]
+    }
     if (system.includes('# Customer service') && !result && currentUser === '型号甲') {
       return [tool('triage_cases', { action: 'vote', summary: 'E2E_SPECIALIST_ANSWER：客户选择型号甲', routes: ['quote', 'order_status'] })]
     }
@@ -222,7 +225,7 @@ function decide(body) {
     const command = /^分诊测试 (\{[^\n]+\})$/.exec(currentUser ?? '')
     if (command && used?.name !== 'triage_cases') return [tool('triage_cases', JSON.parse(command[1]))]
     if (!result) {
-      if (textOf(last?.content).includes('B_ONLY_CONTEXT_875')) return [text('客户B专属回复：订单进度正在核对。')]
+      if (textOf(last?.content).includes('B_ONLY_CONTEXT_875')) return [text('您好，有什么可以为您核对？')]
       const messagesText = textOf(last?.content)
       if (messagesText.includes('E2E_ROUTED_CASE') && messagesText.includes('[Reply from Quote]')) return [text('报价专员已接手。')]
     }

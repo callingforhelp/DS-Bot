@@ -182,7 +182,7 @@ export const KO = {
   "Private Bots (excluded by default)": "비공개 Bot (기본 제외)",
   "Confirm granting this token access to selected private Bots.": "선택한 비공개 Bot에 대한 접근 권한을 이 토큰에 부여함을 확인합니다.",
   "Scopes": "권한 범위",
-  "Confirm granting high-risk permissions (approval or team management).": "고위험 권한(승인 또는 팀 관리) 부여를 확인합니다.",
+  "Confirm granting the selected high-risk permissions.": "선택한 고위험 권한 부여를 확인합니다.",
   "Expires in days (optional)": "만료 일수 (선택)",
   "Max concurrent runs": "최대 동시 실행 수",
   "Requests / min": "분당 요청 제한",

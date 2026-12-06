@@ -3,6 +3,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { replaceFile } from './files.js'
 import { splitRef } from './text.js'
+import { supportTerms as terms, supportOverlap as overlap } from './support-knowledge.js'
 
 const MAX_CASES = 2000
 const MAX_RULES = 200
@@ -91,16 +92,6 @@ const recallFeedback = (value, routes) => {
   }
   return feedback
 }
-const terms = (value) => {
-  const text = clean(value).toLowerCase()
-  const chars = [...text.replace(/\s/g, '')]
-  return new Set([...chars.slice(1).map((char, index) => chars[index] + char), ...(text.match(/[a-z0-9]+/g) ?? [])])
-}
-const overlap = (a, b) => {
-  const union = new Set([...a, ...b]).size
-  return union ? [...a].filter(term => b.has(term)).length / union : 0
-}
-
 const compactVotes = votes => {
   if (!Array.isArray(votes) || votes.length < 1 || votes.length > 3) throw new Error('votes must contain 1-3 judge results')
   return votes.map(vote => {
@@ -243,7 +234,7 @@ export function triageBank(home, writable = () => {}, rt) {
     const lines = cases.map(item => JSON.stringify(item) + '\n')
     let bytes = lines.reduce((size, line) => size + Buffer.byteLength(line), 0)
     while ((bytes > MAX_BYTES || lines.length > MAX_CASES) && lines.length > 1) {
-      const index = cases.findIndex(entry => entry !== retained && entry.handoff?.status !== 'pending' && !hasPendingLessons(entry, rules))
+      const index = cases.findIndex(entry => entry !== retained && entry.handoff?.status !== 'pending' && (!entry.support || ['sent', 'no_reply', 'rejected', 'undeliverable'].includes(entry.support.status)) && !hasPendingLessons(entry, rules))
       if (index === -1) break
       bytes -= Buffer.byteLength(lines.splice(index, 1)[0])
       cases.splice(index, 1)
@@ -252,6 +243,7 @@ export function triageBank(home, writable = () => {}, rt) {
     await write('cases.jsonl', lines.join(''))
   }
   const call = (args, context = {}) => {
+    let supportFlag
     const run = async () => {
       const customerSession = rt?.isCustomerPart?.(context.sessionId) === true
       const live = rt?.live?.get(context.sessionId)
@@ -307,7 +299,8 @@ export function triageBank(home, writable = () => {}, rt) {
             }
           })
           : ranked
-        return { cases: visible, rules: customerSession ? state.rules.map(rule => ({ text: rule.text })) : state.rules }
+        const rules = [...state.rules, ...(rt?.support?.knowledge.rules() ?? []).map(item => ({ id: item.id, text: item.text, version: item.version }))]
+        return { cases: visible, rules: customerSession ? rules.map(rule => ({ text: rule.text })) : rules }
       }
       if (args.action === 'judges') {
         const config = await read('config.json', { judges: [], threshold: 0.7 })
@@ -410,6 +403,7 @@ export function triageBank(home, writable = () => {}, rt) {
           if (turnVotes.size >= MAX_CASES) turnVotes.delete(turnVotes.keys().next().value)
           turnVotes.set(result.case_ref, { sessionId: context.sessionId, live, turn, customerSession, customerSource: { ...customerSource }, votes: compactVotes(result.votes), decision: result.decision })
         }
+        if (customerSession) supportFlag = { triggers: result.decision === 'handoff' ? ['vote_handoff'] : [], votes: result.votes }
       } else if (args.action === 'recall') {
         result = await recall()
       } else if (args.action === 'log') {
@@ -490,7 +484,11 @@ export function triageBank(home, writable = () => {}, rt) {
       }
       return JSON.stringify(result)
     }
-    return schedule(run)
+    return schedule(run).then(output => {
+      if (supportFlag === undefined) return output
+      const pending = rt?.support?.flag(context.sessionId, supportFlag.triggers, supportFlag.votes)
+      return pending === undefined ? output : pending.then(() => output)
+    })
   }
   const validCustomerGrant = (sessionId, args) => {
     const grant = customerRouteGrants.get(sessionId)
@@ -509,6 +507,8 @@ export function triageBank(home, writable = () => {}, rt) {
   const dispatchCustomerRoute = async (sessionId, args) => {
     if (!validCustomerGrant(sessionId, args)) return undefined
     const grant = customerRouteGrants.get(sessionId)
+    if (rt.support && !(await rt.support.canRoute(sessionId))) return 'This case is held for staff review. Do not dispatch it.'
+    if (customerRouteGrants.get(sessionId) !== grant || !validCustomerGrant(sessionId, args)) return undefined
     if (grant.used) return grant.receipt ?? 'Your case is being sent to the support team.'
     grant.used = true
     const config = await read('config.json', { judges: [], threshold: 0.7 })
@@ -593,5 +593,17 @@ export function triageBank(home, writable = () => {}, rt) {
     return syncing
   }
   call.idle = () => queue
+  call.supportCases = () => schedule(() => read('cases.jsonl', [], true))
+  call.supportSave = (id, change) => schedule(async () => {
+    writable()
+    const cases = await read('cases.jsonl', [], true)
+    const index = cases.findIndex(entry => entry.id === id)
+    const entry = change(index < 0 ? undefined : structuredClone(cases[index]))
+    if (index < 0) cases.push(entry)
+    else cases[index] = entry
+    const state = await read('rules.json', { rules: [], reviewed: 0 })
+    await writeCases(cases, entry, state.rules)
+    return structuredClone(entry)
+  })
   return call
 }
