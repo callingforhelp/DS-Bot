@@ -5691,3 +5691,204 @@ test('108. W130 CM-9DCF-05: a notice deferred during the room-switch write is on
   assert.equal(h2.rt.hasSubagents('driver'), true, 'the old notice must not clear the replacement')
   await h2.ctx.dispose()
 })
+
+// A receipt can arrive before durable deliveries have been loaded into the live queue.
+const w139Host = async (t, options = {}) => {
+  const home = w102PlainHome(t, 'ds-bot-w139-')
+  const h = await startHost(t, { home, captureResume: true, sessionEvents: () => [], ...options })
+  t.after(() => h.ctx.dispose())
+  return { h, home, db: h.rt.coordination }
+}
+const w139Read = (h, id) => h.emit('planner', 'user/message', { source: w83Src(id), content: [] })
+
+test('109. W139 W127-01: recovering a same-key row validates the reading Session', async (t) => {
+  const { h, db } = await w139Host(t)
+  const id = 'receipt-109'
+  db.upsertDelivery('reviewer', w83Delivery(id, { toId: 'reviewer', receiptSessions: [] }))
+  const lookup = db.lookupDelivery
+  db.lookupDelivery = () => { db.lookupDelivery = lookup; return { ok: false } }
+  w139Read(h, id)
+  await h.rt.flushPendingWithdrawals()
+  assert.equal(db.deliveryStatus(id), 'queued')
+})
+
+test('110. W139 W137-01: delayed lookup still withdraws the sibling inbox copy', async (t) => {
+  const { h, db } = await w139Host(t)
+  const id = 'receipt-110'
+  db.upsertDelivery('planner', w83Delivery(id))
+  const { current, prior } = w83TwoParts(h, id)
+  current.inbox.nextTurn.length = 0
+  const lookup = db.lookupDelivery
+  db.lookupDelivery = () => ({ ok: false })
+  w139Read(h, id)
+  assert.equal(await h.rt.flushPendingWithdrawals(), false)
+  db.lookupDelivery = lookup
+  assert.equal(await h.rt.flushPendingWithdrawals(), true)
+  assert.equal(w102Copies(prior, id), 0)
+  assert.equal(db.deliveryStatus(id), 'consumed')
+})
+
+test('111. W139 W99-03: a cold-history receipt survives a refused sibling removal', async (t) => {
+  const id = 'receipt-111'
+  const home = w102PlainHome(t, 'ds-bot-w139-cold-')
+  const seed = await startHost(t, { home })
+  seed.rt.coordination.upsertDelivery('planner', w83Delivery(id))
+  await seed.ctx.dispose()
+  const h = await startHost(t, { home, captureResume: true, sessionEvents: w102Consumed(id) })
+  t.after(() => h.ctx.dispose())
+  const { prior } = w83TwoParts(h, id)
+  const remove = prior.inbox.remove
+  let refused = false
+  prior.inbox.remove = () => { refused = true; return false }
+  await h.resumeFn()
+  await h.waitUntil(() => refused && existsSync(join(home, 'withdrawal-flushes.json')))
+  assert.ok(refused)
+  assert.equal(h.rt.coordination.deliveryStatus(id), 'queued')
+  prior.inbox.remove = remove
+  assert.equal(await h.rt.flushPendingWithdrawals(), true)
+  assert.equal(h.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(w102Copies(prior, id), 0)
+  await h.ctx.dispose()
+  const next = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  await next.resumeFn()
+  assert.equal(next.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(w113Calls(next, id), 0)
+  await next.ctx.dispose()
+})
+
+test('112. W139 W127-02: a legacy settlement without a receipt key stays held', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-w139-legacy-')
+  const id = 'receipt-112'
+  const journal = join(home, 'withdrawal-flushes.json')
+  writeFileSync(journal, JSON.stringify({ version: 2, sessions: { planner: [
+    { exchangeId: id, settle: { senderSessionId: 'driver' } },
+  ] } }))
+  const h = await startHost(t, { home, captureResume: true })
+  t.after(() => h.ctx.dispose())
+  h.rt.coordination.upsertDelivery('reviewer', w83Delivery(id, { toId: 'reviewer', receiptSessions: [] }))
+  assert.equal(await h.rt.flushPendingWithdrawals(), false)
+  assert.equal(h.rt.coordination.deliveryStatus(id), 'queued')
+  assert.equal(existsSync(journal), true)
+})
+
+test('113. W139 CM-9DCF-01: legacy withdrawal checks the replacement message by receipt', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-w139-legacy-copy-')
+  writeFileSync(join(home, 'withdrawal-flushes.json'), JSON.stringify(['planner-part-1']))
+  const h = await startHost(t, { home, captureResume: true })
+  t.after(() => h.ctx.dispose())
+  const id = 'receipt-113'
+  h.rt.coordination.upsertDelivery('planner', w83Delivery(id))
+  h.rt.coordination.markDeliveryConsumed(id)
+  const { prior } = w83TwoParts(h, id)
+  const remove = prior.inbox.remove
+  prior.inbox.remove = msg => {
+    const removed = remove(msg)
+    if (removed) prior.inbox.nextTurn.push({ id: msg + '-again', source: w83Src(id) })
+    return removed
+  }
+  let flushed = 0
+  h.ctx.sessions.flush = async () => { flushed++ }
+  assert.equal(await h.rt.flushPendingWithdrawals(), false)
+  assert.equal(flushed, 0)
+  prior.inbox.remove = remove
+  assert.equal(await h.rt.flushPendingWithdrawals(), true)
+})
+
+test('114. W139 CM-9DCF-01: a copy arriving during flush still needs withdrawal', async (t) => {
+  const { h, db, home } = await w139Host(t)
+  const id = 'receipt-114'
+  db.upsertDelivery('planner', w83Delivery(id))
+  const { current, prior } = w83TwoParts(h, id)
+  current.inbox.nextTurn.length = 0
+  let reinsert = true
+  h.ctx.sessions.flush = async () => {
+    await Promise.resolve()
+    if (reinsert) prior.inbox.nextTurn.push({ id: 'returned', source: w83Src(id) })
+  }
+  w139Read(h, id)
+  await h.waitUntil(() => w102Copies(prior, id) > 0)
+  assert.equal(await h.rt.flushPendingWithdrawals(), false)
+  assert.equal(db.deliveryStatus(id), 'queued')
+  assert.equal(existsSync(join(home, 'withdrawal-flushes.json')), true)
+  reinsert = false
+  assert.equal(await h.rt.flushPendingWithdrawals(), true)
+  assert.equal(db.deliveryStatus(id), 'consumed')
+  assert.equal(w102Copies(prior, id), 0)
+})
+
+test('115. W139 W130-01: only the matching sender and destination reservation is charged', async (t) => {
+  const { h, db } = await w139Host(t)
+  for (const [owner, dest, charged] of [['reviewer', 'driver', false], ['driver', 'reviewer', false], ['driver', 'planner', true]]) {
+    const id = 'receipt-115-' + owner + '-' + dest
+    db.upsertDelivery('planner', w83Delivery(id))
+    db.upsertContinuousExchange({ exchangeId: id, botId: owner, runId: 'sample-run', toBotId: dest, toUser: true, state: 'reserved' })
+    w139Read(h, id)
+    assert.equal(db.deliveryStatus(id), 'consumed')
+    assert.equal(db.getContinuousExchange(id).charged, charged, owner + ' to ' + dest)
+    assert.equal(db.getContinuousExchange(id).state, charged ? 'consumed' : 'reserved')
+  }
+})
+
+const w139Sub = () => ({ id: 'sub-139', status: 'running', session: { id: 'sub-139', header: { origin: 'subagent', parentSession: 'driver' } } })
+const w139Failure = () => {
+  const notice = w119Notice('failure-139', 'sub-139')
+  notice.source.stopReason = 'failed'
+  return notice
+}
+test('116. W139 W127-03: repeated pending failure waits for the original owner save', async (t) => {
+  const { h, home } = await w139Host(t, { liveAgents: [w139Sub()] })
+  const journal = join(home, 'settled-notices.json')
+  mkdirSync(journal)
+  const notice = w139Failure()
+  h.emit('driver', 'user/message', notice)
+  await h.rt.save({ required: true })
+  const save = h.rt.save
+  h.rt.save = async () => { throw new Error('state unavailable') }
+  try {
+    rmSync(journal, { recursive: true })
+    h.emit('driver', 'user/message', notice)
+    await Promise.resolve()
+    assert.equal(JSON.parse(readFileSync(journal, 'utf8')).includes('driver\u0000failure-139'), false)
+  } finally {
+    h.rt.save = save
+  }
+  await h.waitUntil(() => JSON.parse(readFileSync(journal, 'utf8')).includes('driver\u0000failure-139'))
+  const bot = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).bots.driver
+  assert.equal(bot.continuousSubagents.find(row => row.childId === 'sub-139').failed, true)
+})
+
+test('117. W139 CM-9DCF-05: room publication preserves the failed invocation across reload', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-w139-room-')
+  const journal = join(home, 'settled-notices.json')
+  mkdirSync(journal)
+  const notice = w139Failure()
+  const startSub = h => { for (const fn of h.ctx.listeners.get('subagent/start') ?? []) fn.call({ session: { id: 'driver' } }, { id: 'sub-139' }) }
+  const h = await startHost(t, { home, liveAgents: [w139Sub()] })
+  startSub(h)
+  await h.rt.save({ required: true })
+  const owner = h.rt.botOf('driver').continuousSubagents.at(-1).settlementId
+  const room = { id: 'rotation', name: 'Rotation', sessionId: 'old', parts: [] }
+  h.rt.state.rooms.rotation = room
+  const snapshot = mkdtempSync(join(tmpdir(), 'ds-bot-w139-snapshot-'))
+  t.after(() => rmSync(snapshot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  let taken = false
+  h.rt.capabilitiesStateSaved = () => { if (!taken) { taken = true; cpSync(home, snapshot, { recursive: true }) } }
+  let checks = 0
+  await h.rt.commitRoomPart(room, 'old', 'new', { id: 'seg', sessionId: 'old' }, () => {
+    if (++checks === 2) {
+      h.emit('driver', 'user/message', notice)
+      rmSync(journal, { recursive: true })
+    }
+    return true
+  })
+  assert.ok(taken)
+  await h.ctx.dispose()
+  const restored = await startHost(t, { home: snapshot, liveAgents: [w139Sub()] })
+  t.after(() => restored.ctx.dispose())
+  startSub(restored)
+  restored.emit('driver', 'user/message', notice)
+  assert.equal(restored.rt.hasSubagents('driver'), true)
+  await restored.rt.save({ required: true })
+  const bot = JSON.parse(readFileSync(join(snapshot, 'state.json'), 'utf8')).bots.driver
+  assert.equal(bot.continuousSubagents.find(row => row.settlementId === owner).failed, true)
+})

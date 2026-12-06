@@ -472,13 +472,30 @@ export function install(rt) {
   // retried on a timer, on the next notice and on stop; once the id is on disk the bound
   // invocation, and only it, is settled (CM-9DCF-05).
   const deferredNotices = new Map()
+  // Only identity is saved with the team snapshot. A restored failure can finish
+  // its original owner's accounting without ending a newly adopted live child.
+  const restoreFailureBindings = () => {
+    for (const [key, binding] of Object.entries(rt.state.pendingSubagentFailures ?? {})) {
+      if (settledNoticeIds.has(key)) forgetBinding(key)
+      else if (!deferredNotices.has(key)) deferredNotices.set(key, { failing: true, binding })
+    }
+  }
+  const forgetBinding = (key) => {
+    const bindings = rt.state.pendingSubagentFailures
+    if (bindings && Object.hasOwn(bindings, key)) {
+      delete bindings[key]
+      if (Object.keys(bindings).length === 0) delete rt.state.pendingSubagentFailures
+    }
+  }
   let sessionEventHandler
   let noticeRetryTimer
   let noticeRetryAttempts = 0
   const retryDeferredNotices = () => {
+    restoreFailureBindings()
     for (const [key, entry] of Array.from(deferredNotices)) {
       if (settledNoticeIds.has(key)) {
         deferredNotices.delete(key)
+        forgetBinding(key)
         continue
       }
       if (entry.pending !== undefined) continue
@@ -490,9 +507,15 @@ export function install(rt) {
         if (!saveNoticeIds()) continue
         const bound = { invocation: entry.invocation, continuousOwner: entry.continuousOwner, saves: [] }
         try {
-          sessionEventHandler?.(entry.session, entry.event, bound)
+          if (entry.event !== undefined) sessionEventHandler?.(entry.session, entry.event, bound)
+          else if (entry.binding?.settlementId) {
+            const { botId, childId, runId, stageId, settlementId } = entry.binding
+            bound.saves.push(rt.continuousMarkSubagentFailed?.(botId, { childId, runId, settlementId, durable: true }))
+            void rt.continuousSettled?.(botId, { subagent: true, worked: false, runId, stageId, settlementId })?.catch(error => rt.warn?.('ds-bot: continuous settle failed: %s', error))
+          }
         } catch (error) {
           rt.warn?.('ds-bot: settling a deferred notice failed: %s', error)
+          bound.saves.push(false)
         }
         entry.pending = Promise.all(bound.saves).then((saved) => {
           entry.pending = undefined
@@ -507,6 +530,7 @@ export function install(rt) {
             return
           }
           deferredNotices.delete(key)
+          forgetBinding(key)
         })
         continue
       }
@@ -538,9 +562,11 @@ export function install(rt) {
   // A state snapshot is a point a reload can come back to: ids that could not be written
   // earlier are written before state.json is published, not left to the timer, the stop hook
   // or a listener that runs after the rename (CM-9DCF-05).
-  const offSaved = rt.onBeforeSave?.(() => { if (deferredNotices.size > 0) retryDeferredNotices() })
+  const offSaved = rt.onBeforeSave?.(retryDeferredNotices)
+  const offAdoptedNotices = rt.onAdopted?.(() => { restoreFailureBindings(); scheduleNoticeRetry() })
   ctx.effect(() => () => {
     offSaved?.()
+    offAdoptedNotices?.()
     if (noticeRetryTimer !== undefined) clearTimeout(noticeRetryTimer)
     noticeRetryTimer = undefined
     retryDeferredNotices()
@@ -1785,20 +1811,35 @@ export function install(rt) {
         // notices) inform the model without opening/claiming a turn or expecting a reply.
         if (source?.kind === SOURCE_KIND && (source.role === 'task-handoff' || source.silent === true || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped')) break
         const noticeMessageId = event.data?.id ?? event.data?.messageId
-        if (bound === undefined && deferredNotices.size > 0) retryDeferredNotices()
-        const noticeState = bound !== undefined ? 'fresh' : noticeReplayed(id, source, noticeMessageId)
-        if (noticeState === 'unsaved' && source?.kind === 'subagent-settled' && typeof source.senderSessionId === 'string') {
-          const pendingInvocation = findSubagentInvocationForNotice(id, source.senderSessionId, undefined)
-          const deferKey = `${id}\u0000${noticeMessageId}`
-          if (pendingInvocation !== undefined && !deferredNotices.has(deferKey)) {
-            // The owner is taken now, while it is the one this notice belongs to: a replacement
-            // on the same child id must not be credited when the retry runs (W118-01).
-            const { continuousOwner: pendingOwner } = resolveSubagentContinuousOwner(id, source.senderSessionId, pendingInvocation.subagentRunId)
-            const deferredStop = (typeof source.stopReason === 'string' && source.stopReason !== '' && source.stopReason !== 'completed')
-              ? source.stopReason
-              : noticeStopReason(source, event.data?.content)
-            deferredNotices.set(deferKey, { session, event, invocation: pendingInvocation, continuousOwner: pendingOwner, failing: deferredStop !== undefined })
-            scheduleNoticeRetry()
+        const unkeyedRun = source?.kind === 'subagent-settled' && !source.runId && !source.subagentRunId
+          && typeof noticeMessageId === 'string' && noticeMessageId !== ''
+        const deferKey = unkeyedRun ? `${id}\u0000${noticeMessageId}` : undefined
+        if (bound === undefined && (deferredNotices.size || rt.state.pendingSubagentFailures)) retryDeferredNotices()
+        let noticeState = 'fresh'
+        if (bound === undefined) {
+          if (deferredNotices.has(deferKey) || settledNoticeIds.has(deferKey)) noticeState = 'replayed'
+          else {
+            const deferredStop = unkeyedRun && ((source.stopReason && source.stopReason !== 'completed')
+              || noticeStopReason(source, event.data?.content))
+            const invocation = unkeyedRun ? findSubagentInvocationForNotice(id, source.senderSessionId, undefined) : undefined
+            // Failure and its notice id are published in that order, even when
+            // the journal is writable on first receipt.
+            noticeState = deferredStop && invocation ? 'unsaved' : noticeReplayed(id, source, noticeMessageId)
+            if (noticeState === 'unsaved' && invocation) {
+              const { continuousOwner } = resolveSubagentContinuousOwner(id, source.senderSessionId, invocation.subagentRunId)
+              const failing = Boolean(deferredStop)
+              if (failing) {
+                const bindings = rt.state.pendingSubagentFailures ??= {}
+                bindings[deferKey] = { botId: rt.selfOf(id), childId: source.senderSessionId,
+                  runId: continuousOwner?.runId, stageId: continuousOwner?.stageId, settlementId: continuousOwner?.settlementId }
+              }
+              deferredNotices.set(deferKey, { session, event, invocation, continuousOwner, failing })
+              if (failing) {
+                retryDeferredNotices()
+                void rt.save?.().catch(() => {})
+              }
+              scheduleNoticeRetry()
+            }
           }
         }
         if ((source?.kind === 'subagent-settled' || source?.kind === 'agent-message') && noticeState === 'fresh') {
@@ -1872,6 +1913,7 @@ export function install(rt) {
                       bound?.saves?.push(result)
                       marked = true
                     } else {
+                      if (bound?.saves && continuousOwner) bound.saves.push(result === true)
                       marked = result === true
                     }
                   }

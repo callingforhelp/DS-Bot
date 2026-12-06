@@ -503,6 +503,13 @@ export function install(rt) {
   const pendingFlushFile = join(home, 'withdrawal-flushes.json')
   /** @type {Map<string, {session?: any, items: Map<string, {exchangeId?: string, receiptKey?: string, legacy?: boolean, gen: number}>}>} */
   const withdrawalObligations = new Map()
+  // A receipt observed during a store outage has no verified destination yet.
+  // Keep it separate from inbox withdrawals until its reading part is verified.
+  const uncheckedReceipts = new Map()
+  const rememberUnchecked = (receipt) => {
+    uncheckedReceipts.set(JSON.stringify([receipt.reader, receipt.receiptKey]), receipt)
+  }
+  const hasWithdrawals = () => withdrawalObligations.size > 0 || uncheckedReceipts.size > 0
   let obligationGen = 0
   const obligationKey = item => `${item.exchangeId ?? ''}\u0000${item.receiptKey ?? ''}${item.legacy ? '\u0000legacy' : ''}`
   const addObligation = (sid, session, item) => {
@@ -520,10 +527,16 @@ export function install(rt) {
   // settlement names the receipt it belongs to (key and recipient): a row that has since
   // moved on to another reply or recipient is never consumed by it (W122-01).
   const sameReceipt = (item, key) => (item.receiptKey ?? '') === (key ?? '')
-  const attachSettle = (exchangeId, receiptKey, settle) => {
-    for (const entry of withdrawalObligations.values()) {
-      for (const item of entry.items.values()) if (item.exchangeId === exchangeId && sameReceipt(item, receiptKey)) item.settle = settle
+  const attachSettle = (exchangeId, settle) => {
+    const parts = []
+    for (const [sid, entry] of withdrawalObligations) {
+      const item = entry.items.get(obligationKey({ exchangeId, receiptKey: settle.receiptKey }))
+      if (item !== undefined) {
+        item.settle = settle
+        parts.push(sid)
+      }
     }
+    return parts
   }
   const detachSettle = (exchangeId, receiptKey) => {
     for (const [sid, entry] of withdrawalObligations) {
@@ -556,14 +569,23 @@ export function install(rt) {
     const found = lookupRow(exchangeId)
     if (!found.ok) return false
     const row = found.row
-    if (row !== undefined && receiptKey !== undefined && (receiptKeyOf(row.args) !== receiptKey || (sessionId !== undefined && row.sessionId !== sessionId))) return true
+    if (row === undefined) return true
+    if (!receiptKey) return false
+    if (receiptKeyOf(row.args) !== receiptKey) return true
+    if (!sessionId) return false
+    if (row.sessionId !== sessionId) return true
     // Continuous accounting follows the sender, when one is known; the settlement does not.
-    if (senderSessionId !== undefined) {
-      rt.continuousMarkDispatchEnqueued?.(senderSessionId, { exchangeId })
-      rt.continuousRetireReplay?.(senderSessionId, undefined, undefined, exchangeId)
+    forgetQueued(exchangeId, undefined, { consumed: true, expected: { receiptKey, sessionId } })
+    const reservation = coord?.getContinuousExchange?.(exchangeId)
+    if (senderSessionId && row.args.fromId === senderSessionId && (!reservation || (
+      reservation.state === 'consumed' && reservation.botId === senderSessionId && reservation.toBotId === row.args.toId
+    ))) {
+      const runId = reservation?.runId ?? row.args.continuousRunId
+      const reservationId = reservation?.reservationId ?? row.args.continuousReservationId
+      rt.continuousMarkDispatchEnqueued?.(senderSessionId, { exchangeId, runId, reservationId })
+      rt.continuousRetireReplay?.(senderSessionId, reservationId, runId, exchangeId)
     }
-    forgetQueued(exchangeId, undefined, { consumed: true, expected: receiptKey === undefined ? undefined : { receiptKey, sessionId } })
-    if (row === undefined || coord === undefined || rt.readOnly() !== undefined) return true
+    if (coord === undefined || rt.readOnly() !== undefined) return true
     const after = lookupRow(exchangeId)
     if (!after.ok) return false
     return after.row?.status !== 'queued' && after.row?.status !== 'enqueued'
@@ -601,26 +623,41 @@ export function install(rt) {
     let allSettled = true
     for (const group of groups.values()) {
       if (group.settle === undefined || !group.done) continue
+      const receiptKey = group.settle.receiptKey ?? group.receiptKey
+      if (!receiptKey) {
+        allSettled = false
+        continue
+      }
+      const found = lookupRow(group.exchangeId)
+      if (!found.ok) {
+        allSettled = false
+        continue
+      }
       let sessionId = group.settle.sessionId
-      if (sessionId === undefined) {
-        // A settlement written without its recipient (an earlier journal): only the row's
-        // own receipt parts, which must include every owed Session, establish it. Anything
-        // else is held, never matched as a wildcard (W127-02).
-        const found = lookupRow(group.exchangeId)
-        if (!found.ok) {
-          allSettled = false
-          continue
-        }
-        if (found.row !== undefined && receiptKeyOf(found.row.args) === (group.settle.receiptKey ?? group.receiptKey)) {
-          const parts = receiptParts(found.row.args, found.row.sessionId, resolveReplayTarget(found.row.sessionId, found.row.args)?.sessionId)
+      const row = found.row
+      if (row && receiptKeyOf(row.args) === receiptKey) {
+        const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
+        if (sessionId === undefined) {
+          const parts = receiptParts(row.args, row.sessionId, dest)
           if (![...group.sids].every(sid => parts.includes(sid))) {
             allSettled = false
             continue
           }
-          sessionId = found.row.sessionId
+          sessionId = row.sessionId
+        }
+        // A previously empty receipt part can acquire a copy during a sibling's
+        // flush. Recheck every part synchronously with the final settlement.
+        if (row.sessionId === sessionId) {
+          const before = obligationGen
+          removeLiveCopies(row.args, sessionId, dest)
+          if (before !== obligationGen) {
+            attachSettle(group.exchangeId, { ...group.settle, receiptKey, sessionId })
+            allSettled = false
+            continue
+          }
         }
       }
-      if (settleExchange(group.exchangeId, group.settle.senderSessionId, { receiptKey: group.settle.receiptKey ?? group.receiptKey, sessionId })) detachSettle(group.exchangeId, group.receiptKey)
+      if (settleExchange(group.exchangeId, group.settle.senderSessionId, { receiptKey, sessionId })) detachSettle(group.exchangeId, group.receiptKey)
       else allSettled = false
     }
     return allSettled
@@ -631,6 +668,9 @@ export function install(rt) {
       // An older file listed only Session ids: flush them, with nothing known to remove.
       for (const sid of saved) if (typeof sid === 'string' && sid !== '') addObligation(sid, undefined, { legacy: true })
     } else if (saved && typeof saved === 'object' && saved.sessions && typeof saved.sessions === 'object') {
+      for (const receipt of Array.isArray(saved.uncheckedReceipts) ? saved.uncheckedReceipts : []) {
+        if (typeof receipt?.reader === 'string' && typeof receipt.exchangeId === 'string' && typeof receipt.receiptKey === 'string') rememberUnchecked(receipt)
+      }
       for (const [sid, items] of Object.entries(saved.sessions)) {
         if (typeof sid !== 'string' || sid === '' || !Array.isArray(items)) continue
         if (items.length === 0) addObligation(sid, undefined, { legacy: true })
@@ -638,7 +678,7 @@ export function install(rt) {
           if (typeof item?.exchangeId === 'string' && item.exchangeId !== '') {
             addObligation(sid, undefined, {
               exchangeId: item.exchangeId,
-              receiptKey: typeof item.receiptKey === 'string' ? item.receiptKey : undefined,
+              receiptKey: typeof item.receiptKey === 'string' ? item.receiptKey : (typeof item.settle?.receiptKey === 'string' ? item.settle.receiptKey : undefined),
               // The sender only matters to Continuous accounting; the settlement itself is the
               // receipt (key and recipient), kept whether or not a sender was recorded (W130-02).
               ...(item.settle !== null && typeof item.settle === 'object'
@@ -666,7 +706,8 @@ export function install(rt) {
     for (const [sid, entry] of withdrawalObligations) {
       sessions[sid] = [...entry.items.values()].map(item => (item.legacy ? { legacy: true } : { exchangeId: item.exchangeId, receiptKey: item.receiptKey, ...(item.settle !== undefined ? { settle: item.settle } : {}) }))
     }
-    const empty = withdrawalObligations.size === 0
+    const unchecked = [...uncheckedReceipts.values()]
+    const empty = !hasWithdrawals()
     const run = journalWrite.then(async () => {
       if (empty) {
         await unlink(pendingFlushFile).catch((error) => { if (error?.code !== 'ENOENT') throw error })
@@ -675,7 +716,7 @@ export function install(rt) {
       const temp = `${pendingFlushFile}.${process.pid}.tmp`
       await mkdir(home, { recursive: true })
       try {
-        await writeFile(temp, JSON.stringify({ version: 2, sessions }), 'utf8')
+        await writeFile(temp, JSON.stringify({ version: 2, sessions, ...(unchecked.length ? { uncheckedReceipts: unchecked } : {}) }), 'utf8')
         await replaceFile(temp, pendingFlushFile)
       } catch (error) {
         await unlink(temp).catch(() => {})
@@ -693,7 +734,7 @@ export function install(rt) {
   }
   const copyMatches = (message, item) => {
     const source = message?.source
-    if (source?.exchangeId !== item.exchangeId) return false
+    if (source?.exchangeId !== item.exchangeId || (item.settle && !item.receiptKey)) return false
     return source.role === undefined || item.receiptKey === undefined || receiptKeyOf(source) === item.receiptKey
   }
   // What a legacy (bare Session id) obligation owes is not recorded: rebuild it from the
@@ -722,20 +763,21 @@ export function install(rt) {
     }
     return { owed, unknown }
   }
-  const removeInboxCopies = (agent, items) => {
-    let changed = false
-    let unknown = false
-    let remaining = false
-    const doomed = new Set()
+  const copiesOwed = (agent, items) => {
+    const legacy = items.some(item => item.legacy) ? legacyCopies(agent) : { owed: [], unknown: false }
+    const doomed = new Set(legacy.owed)
     for (const message of [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]) {
       if (items.some(item => !item.legacy && copyMatches(message, item))) doomed.add(message)
     }
-    if (items.some(item => item.legacy)) {
-      const legacy = legacyCopies(agent)
-      unknown = legacy.unknown
-      for (const message of legacy.owed) doomed.add(message)
-    }
+    return { doomed, unknown: legacy.unknown }
+  }
+  const removeInboxCopies = (agent, items) => {
+    let changed = false
+    const { doomed, unknown } = copiesOwed(agent, items)
     for (const message of doomed) {
+      for (const item of items) {
+        if (item.flushed && (item.legacy || copyMatches(message, item))) item.flushed = false
+      }
       if (message?.id !== undefined) withdrawingInboxMessages.add(message.id)
       try {
         if (agent.inbox?.remove?.(message.id)) changed = true
@@ -746,11 +788,8 @@ export function install(rt) {
     // A copy that is still queued after its removal is still runnable: nothing may flush
     // the Session as if it were gone (CM-9DCF-01).
     // By receipt identity, not object identity: a replacement message is still a copy.
-    const left = [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
-    for (const message of left) {
-      if (items.some(item => !item.legacy && copyMatches(message, item)) || [...doomed].some(gone => gone === message || (gone?.id !== undefined && gone.id === message?.id))) remaining = true
-    }
-    return { changed, unknown, remaining }
+    const after = copiesOwed(agent, items)
+    return { changed, unknown: unknown || after.unknown, remaining: after.doomed.size > 0 }
   }
   // One flush at a time per Session; the generation it covers is read at the moment it starts.
   const flushChains = new Map()
@@ -792,6 +831,20 @@ export function install(rt) {
       rt.warn?.('ds-bot: flushing withdrawn messages for %s failed: %s', sid, error)
       return false
     }
+    // A flush can yield to an inbox insertion, including one on a previously
+    // flushed sibling. Such a part owes a new removal and a subsequent flush.
+    let clean = true
+    for (const [part, owed] of withdrawalObligations) {
+      const live = liveAgentOf(part) ?? (part === sid ? agent : undefined)
+      for (const item of owed.items.values()) {
+        const left = copiesOwed(live, [item])
+        if (left.unknown || left.doomed.size) {
+          item.flushed = false
+          clean = false
+        }
+      }
+    }
+    if (!clean) return false
     const current = withdrawalObligations.get(sid)
     if (current !== undefined) {
       for (const [key, item] of current.items) {
@@ -809,7 +862,17 @@ export function install(rt) {
     return run
   }
   const flushPendingWithdrawals = async () => {
-    if (stopped || rt.readOnly() !== undefined || withdrawalObligations.size === 0) return true
+    if (stopped || rt.readOnly() !== undefined || !hasWithdrawals()) return true
+    for (const [key, receipt] of uncheckedReceipts) {
+      const found = lookupRow(receipt.exchangeId)
+      if (!found.ok) continue
+      uncheckedReceipts.delete(key)
+      const row = found.row
+      if (!row || receiptKeyOf(row.args) !== receipt.receiptKey) continue
+      const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
+      if (!receiptParts(row.args, row.sessionId, dest).includes(receipt.reader)) continue
+      prepareReadWithdrawal(row.args, row.sessionId, dest, undefined, receipt.senderSessionId)
+    }
     // Every owed Session is resolved and stripped before the first flush is awaited, so one
     // Session cannot take a stale copy while another is being flushed (CM-9DCF-01).
     const owed = Array.from(withdrawalObligations.keys())
@@ -834,12 +897,12 @@ export function install(rt) {
       }
     }
     await persistObligations().catch(error => rt.warn?.('ds-bot: noting pending withdrawal flushes failed: %s', error))
-    if (allOk && withdrawalObligations.size === 0) withdrawalRetryAttempts = 0
+    if (allOk && !hasWithdrawals()) withdrawalRetryAttempts = 0
     else scheduleWithdrawalFlushRetry()
-    return allOk && withdrawalObligations.size === 0
+    return allOk && !hasWithdrawals()
   }
   function scheduleWithdrawalFlushRetry() {
-    if (stopped || rt.readOnly() !== undefined || withdrawalObligations.size === 0 || withdrawalFlushTimer !== undefined) return
+    if (stopped || rt.readOnly() !== undefined || !hasWithdrawals() || withdrawalFlushTimer !== undefined) return
     const delay = Math.min(100 * 2 ** withdrawalRetryAttempts, 5000)
     withdrawalRetryAttempts += 1
     withdrawalFlushTimer = setTimeout(() => {
@@ -959,6 +1022,7 @@ export function install(rt) {
   // Cleanup for this exchange is still owed by some Session (W99-03).
   const hasPendingObligationFor = (args) => {
     const key = receiptKeyOf(args)
+    if ([...uncheckedReceipts.values()].some(receipt => receipt.receiptKey === key)) return true
     for (const entry of withdrawalObligations.values()) {
       for (const item of entry.items.values()) {
         if (item.exchangeId === args.exchangeId && (item.receiptKey === undefined || item.receiptKey === key)) return true
@@ -983,10 +1047,6 @@ export function install(rt) {
   }
   // `{ ok: false }` when the durable row cannot be read: that is not an absent row.
   const deliveryRowOf = (exchangeId) => {
-    for (const [sid, list] of Object.entries(queued)) {
-      const item = Array.isArray(list) ? list.find(entry => entry?.args?.exchangeId === exchangeId) : undefined
-      if (item !== undefined) return { ok: true, row: { sessionId: sid, args: item.args } }
-    }
     const found = lookupRow(exchangeId)
     if (!found.ok) return found
     if (found.row === undefined || found.row.status === 'consumed') return { ok: true, row: undefined }
@@ -997,51 +1057,32 @@ export function install(rt) {
   // first, and the row is settled only when that cleanup is recorded (CM-9DCF-03, W99-03).
   // A message that only shares the exchange id with the pending delivery settles nothing
   // (CM-9DCF-04).
-  const noteReceipt = (consumerId, info, topLevel) => {
+  const noteReceipt = (consumerId, info) => {
     const exchangeId = info.exchangeId
     const looked = deliveryRowOf(exchangeId)
     if (!looked.ok) {
       // The row cannot be read now: the receipt's own key and the reading Session are kept,
       // and the recipient is established once it can be (W127-01).
-      settleOrHold(consumerId, exchangeId, { receiptKey: receiptKeyOf(info), senderSessionId: info.senderSessionId })
+      rememberUnchecked({ reader: consumerId, exchangeId, receiptKey: receiptKeyOf(info), senderSessionId: info.senderSessionId })
+      persistObligations().catch(error => rt.warn?.('ds-bot: saving an unchecked receipt failed: %s', error))
+      scheduleWithdrawalFlushRetry()
       return
     }
     const row = looked.row
-    // Without a row the receipt still carries its key: the settlement never matches another
-    // delivery's row or reservation (W130-01).
-    const identity = row === undefined ? { receiptKey: receiptKeyOf(info) } : { receiptKey: receiptKeyOf(row.args), sessionId: row.sessionId }
-    if (row !== undefined && !receiptMatches(info, row.args)) return
-    if (row !== undefined && !receiptParts(row.args, row.sessionId, resolveReplayTarget(row.sessionId, row.args)?.sessionId).includes(consumerId)) return
-    if (row === undefined && !topLevel) return
-    if (row === undefined) {
-      settleOrHold(consumerId, exchangeId, { ...identity, senderSessionId: info.senderSessionId })
-      return
-    }
-    const live = removeLiveCopies(row.args, row.sessionId, resolveReplayTarget(row.sessionId, row.args)?.sessionId)
-    const sids = new Set(live)
-    // Cleanup an earlier receipt left unfinished is still owed before the row can settle.
-    const key = identity.receiptKey
-    for (const [sid, entry] of withdrawalObligations) {
-      for (const item of entry.items.values()) if (item.exchangeId === exchangeId && (item.receiptKey === undefined || item.receiptKey === key)) sids.add(sid)
-    }
-    if (sids.size === 0) {
-      settleOrHold(consumerId, exchangeId, { ...identity, senderSessionId: info.senderSessionId })
-      return
-    }
-    // The settlement travels with the obligation until it is carried out: when the cleanup
-    // cannot be recorded now, the flush that finally succeeds settles the row (W99-03).
-    attachSettle(exchangeId, key, { senderSessionId: info.senderSessionId, ...identity })
-    const owed = [...sids]
-    owed.remaining = live.remaining
-    settleWithdrawals(owed).then((settled) => {
-      if (settled.unrecorded) {
-        scheduleWithdrawalFlushRetry()
-        return
-      }
-      // An unconfirmed write leaves the settlement with the obligation, to be tried again.
-      if (settleExchange(exchangeId, info.senderSessionId, identity)) detachSettle(exchangeId, key)
-      else scheduleWithdrawalFlushRetry()
-    }, error => rt.warn?.('ds-bot: withdrawing the other copies of a read message failed: %s', error))
+    if (row === undefined || !receiptMatches(info, row.args)) return
+    const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
+    if (!receiptParts(row.args, row.sessionId, dest).includes(consumerId)) return
+    const owed = prepareReadWithdrawal(row.args, row.sessionId, dest, undefined, info.senderSessionId)
+    if (owed.length) settleWithdrawals(owed).catch(error => rt.warn?.('ds-bot: withdrawing other copies failed: %s', error))
+  }
+  // Attach the read before the first retryable removal/flush returns to its caller.
+  const prepareReadWithdrawal = (args, sessionId, dest, agent, senderSessionId, rowSession = sessionId) => {
+    const identity = { receiptKey: receiptKeyOf(args), sessionId: rowSession, senderSessionId }
+    const removed = removeLiveCopies(args, sessionId, dest, agent)
+    const owed = attachSettle(args.exchangeId, identity)
+    owed.remaining = removed.remaining
+    if (owed.length === 0) settleOrHold(sessionId, args.exchangeId, identity)
+    return owed
   }
   ctx.on('session/event', (session, event) => {
     const id = session?.id
@@ -1056,7 +1097,7 @@ export function install(rt) {
       for (const info of receiptSourcesOf(source)) {
         if (info === source) rt.workNoteTaken?.(session, source)
         noteTaken(info, id)
-        noteReceipt(id, info, info === source)
+        noteReceipt(id, info)
       }
     }
     if (event.type === 'turn/end') {
@@ -1256,14 +1297,14 @@ export function install(rt) {
     const fresh = []
     for (const item of list) {
       const args = item?.args
-      if (args === undefined || rt.botOf(args.toId) === undefined || isTaken(args, sessionId, resolveReplayTarget(sessionId, args)?.sessionId)) {
-        if (args?.exchangeId !== undefined) {
-          // Withdraw every live copy first: the durable row must not be forgotten while a
-          // Session could still run one (CM-9DCF-03).
-          // With no durable record that cleanup is still owed, the row stays (W99-03).
-          if ((await withdrawLiveDeliveryCopies(args, sessionId, resolveReplayTarget(sessionId, args)?.sessionId)).unrecorded) continue
-          forgetQueued(args.exchangeId, undefined, { consumed: isTaken(args, sessionId, resolveReplayTarget(sessionId, args)?.sessionId), expected: { receiptKey: receiptKeyOf(args), sessionId: resolveReplayTarget(sessionId, args)?.sessionId ?? sessionId } })
-        }
+      if (args === undefined) continue
+      const currentPart = resolveReplayTarget(sessionId, args)?.sessionId
+      if (isTaken(args, sessionId, currentPart)) {
+        await settleWithdrawals(prepareReadWithdrawal(args, sessionId, currentPart, undefined, args.fromId, currentPart ?? sessionId))
+        continue
+      }
+      if (rt.botOf(args.toId) === undefined) {
+        if (args.exchangeId && !(await withdrawLiveDeliveryCopies(args, sessionId, currentPart)).unrecorded) forgetQueued(args.exchangeId)
         continue
       }
       const target = resolveReplayTarget(sessionId, args)
@@ -1372,13 +1413,16 @@ export function install(rt) {
       // A receipt can land at any await below (the history read, authorization): the
       // durable row and the taken set are the cheap checks, repeated at enqueue time.
       const consumedNow = () => isTaken(args, sessionId, dest) || coord?.deliveryStatus?.(args.exchangeId) === 'consumed'
-      const settleConsumed = async () => {
-        if ((await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)).unrecorded) return
-        rt.continuousMarkDispatchEnqueued?.(args.fromId, { exchangeId: args.exchangeId })
-        rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
-        // The same confirmed, journaled settlement a live receipt gets (W99-03).
-        settleOrHold(dest ?? sessionId, args.exchangeId, { receiptKey: receiptKeyOf(args), sessionId: dest ?? sessionId })
-      }
+      // A receipt journal is also read evidence across a restart with no retained
+      // history. Keep the queued row while its sibling flush or store write is owed.
+      const key = receiptKeyOf(args)
+      const parts = receiptParts(args, sessionId, dest)
+      if (parts.some(sid => uncheckedReceipts.has(JSON.stringify([sid, key])))) continue
+      if (parts.some(sid => {
+        const item = withdrawalObligations.get(sid)?.items.get(obligationKey({ exchangeId: args.exchangeId, receiptKey: key }))
+        return item?.settle && (item.settle.sessionId === undefined || parts.includes(item.settle.sessionId))
+      })) continue
+      const settleConsumed = () => settleWithdrawals(prepareReadWithdrawal(args, sessionId, dest, agent, args.fromId, dest))
       if (isTaken(args, sessionId, dest)) {
         await settleConsumed()
         continue

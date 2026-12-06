@@ -137,7 +137,9 @@ export function install(rt) {
         updated_at = excluded.updated_at
     `,
     markContinuousExchangeEnqueued: "UPDATE continuous_exchanges SET state = CASE WHEN state = 'consumed' THEN 'consumed' ELSE 'enqueued' END, charged = 1, updated_at = ? WHERE exchange_id = ? AND state NOT IN ('cancelled', 'held')",
-    markContinuousExchangeConsumed: "UPDATE continuous_exchanges SET state = 'consumed', charged = 1, updated_at = ? WHERE exchange_id = ? AND state NOT IN ('cancelled', 'held')",
+    markContinuousExchangeConsumed: `UPDATE continuous_exchanges SET state = 'consumed', charged = 1, updated_at = ?
+      WHERE exchange_id = ? AND bot_id = ? AND to_bot_id = ? AND to_user = ?
+      AND (? IS NULL OR run_id = ?) AND (? IS NULL OR reservation_id = ?) AND state NOT IN ('cancelled', 'held')`,
     markContinuousExchangeCancelled: "UPDATE continuous_exchanges SET state = 'cancelled', updated_at = ? WHERE exchange_id = ? AND charged = 0 AND state NOT IN ('enqueued', 'consumed')",
     markContinuousExchangeHeld: "UPDATE continuous_exchanges SET state = 'held', updated_at = ? WHERE exchange_id = ?",
     markContinuousExchangeSaved: "UPDATE continuous_exchanges SET state_saved = 1, updated_at = ? WHERE exchange_id = ? AND run_id = ?",
@@ -817,19 +819,19 @@ export function install(rt) {
   function markDeliveryConsumed(exchangeId, expected) {
     if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
     return withTx((s) => {
-      if (expected !== undefined && expected !== null) {
-        const found = s.getDeliveryRow.get(exchangeId)
-        // A missing delivery row cannot establish who owns a reservation under the same
-        // exchange id: nothing is consumed or charged (W130-01).
-        if (found === undefined || found === null) return 0
-        const row = deliveryRowOf(found)
-        if ((expected.receiptKey !== undefined && receiptKeyOf(row.args) !== expected.receiptKey)
-          || (expected.sessionId !== undefined && row.sessionId !== expected.sessionId)) return 0
-      }
+      const found = s.getDeliveryRow.get(exchangeId)
+      if (found == null) return 0
+      const row = deliveryRowOf(found)
+      if ((expected?.receiptKey !== undefined && receiptKeyOf(row.args) !== expected.receiptKey)
+        || (expected?.sessionId !== undefined && row.sessionId !== expected.sessionId)) return 0
       const ts = Date.now()
-      const info = s.markDeliveryConsumed.run(ts, exchangeId)
-      const cInfo = s.markContinuousExchangeConsumed.run(ts, exchangeId)
-      if ((info?.changes ?? 0) === 0 && (cInfo?.changes ?? 0) === 0) return 0
+      if (!s.markDeliveryConsumed.run(ts, exchangeId)?.changes) return 0
+      const args = row.args
+      if (args?.role === 'request' && args.fromId && args.toId) {
+        const run = args.continuousRunId ?? null
+        const reservation = args.continuousReservationId ?? null
+        s.markContinuousExchangeConsumed.run(ts, exchangeId, args.fromId, args.toId, args.audience === 'user' ? 1 : 0, run, run, reservation, reservation)
+      }
       s.pruneConsumedDeliveries.run()
       return bumpGen(s)
     }) ?? 0
