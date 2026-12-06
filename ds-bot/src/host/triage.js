@@ -5,6 +5,7 @@ import { replaceFile } from './files.js'
 import { splitRef } from './text.js'
 import { SOURCE_KIND } from './constants.js'
 import { triageDecision } from './triage-decision.js'
+import { threadCurrentOfPart } from './threads.js'
 
 const MAX_CASES = 2000
 const MAX_RULES = 200
@@ -275,7 +276,8 @@ export function triageBank(home, writable = () => {}, rt) {
       if (args.action === 'specialist_feedback') {
         const source = live?.info
         const work = source?.kind === SOURCE_KIND && source.role === 'request' && rt?.state?.works?.[source.exchangeId]
-        if (!customerSource || !work || work.to !== context.botId || work.toSession !== context.sessionId
+        if (!customerSource || !work || work.to !== context.botId
+          || threadCurrentOfPart(rt.botOf(context.botId), work.toSession) !== context.sessionId
           || work.from !== source.senderSessionId || work.fromPart !== source.senderPart) {
           throw new Error('Feedback is available only during an assigned support request')
         }

@@ -181,7 +181,7 @@ test('customer recall and vote use only trusted same-thread case provenance', as
   assert.deepEqual(afterVote.find(item => item.handoff?.sessionId === 'customer-B').customer_source, sourceB)
 })
 
-test('customer routing uses isolated specialist sessions and rejects control arguments', async (t) => {
+test('customer routing and feedback use isolated specialist threads across part switches', async (t) => {
   const s = await votingBank(t)
   const target = { id: 'specialist', name: 'Quote Bot', model: 'p/one' }
   const targetSessions = new Map()
@@ -270,6 +270,7 @@ test('customer routing uses isolated specialist sessions and rejects control arg
     s.customer(work.toSession, identities[index][1])
     s.rt.live.set(work.toSession, { turn: 1, info: { kind: SOURCE_KIND, role: 'request', exchangeId: work.id, senderSessionId: work.from, senderPart: work.fromPart } })
   }
+  target.tasks = openedWorks.map(work => ({ origin: 'customer', sessionId: work.toSession, segments: [] }))
   const record = (sessionId, feedback, reason, botId = target.id) => s.bank({ action: 'specialist_feedback', feedback, reason }, { botId, sessionId })
   await assert.rejects(record('customer-A', 'accepted'), /assigned support request/)
   await assert.rejects(record(workA.toSession, 'accepted', undefined, 'bot'), /assigned support request/)
@@ -281,7 +282,18 @@ test('customer routing uses isolated specialist sessions and rejects control arg
   assert.deepEqual(JSON.parse(await record(workA.toSession, 'accepted')), { recorded: true })
   assert.deepEqual(JSON.parse(await record(workA.toSession, 'accepted')), { recorded: true })
   await assert.rejects(record(workA.toSession, 'rejected', 'override'), /already been recorded/)
-  assert.deepEqual(JSON.parse(await record(workB.toSession, 'rejected', 'PRIVATE_SPECIALIST_NOTE')), { recorded: true })
+  const resumed = 'specialist-resumed'
+  const differentThread = 'specialist-other-thread'
+  target.tasks[1].segments.push({ sessionId: workB.toSession })
+  target.tasks[1].sessionId = resumed
+  target.tasks.push({ origin: 'customer', sessionId: differentThread, segments: [] })
+  for (const sessionId of [resumed, differentThread]) {
+    s.customer(sessionId, identities[1][1])
+    s.rt.live.set(sessionId, { turn: 1, info: { ...s.rt.live.get(workB.toSession).info, resume: true } })
+  }
+  await assert.rejects(record(workB.toSession, 'rejected', 'old part'), /assigned support request/)
+  await assert.rejects(record(differentThread, 'rejected', 'another thread'), /assigned support request/)
+  assert.deepEqual(JSON.parse(await record(resumed, 'rejected', 'PRIVATE_SPECIALIST_NOTE')), { recorded: true })
 
   const reopened = triageBank(s.home)
   const review = JSON.parse(await reopened({ action: 'review' }))
