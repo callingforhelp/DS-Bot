@@ -29,49 +29,57 @@ LABEL = re.compile(
 )
 DELIMITER = re.compile(r"[ \t]*[:=]([ \t]*)")
 LAYOUT_GAP = re.compile(r" {2,}|\t")
-ATTACHED_VALUE_END = re.compile(r"[a-zA-Z0-9]$|[0-9][件个個套台支片]$")
+NOTE_PREFIX = re.compile(r"^(?:[0-9]{1,3}[.)、]|\([0-9]{1,3}\))[ \t]+")
+
+
+def cell_fields(cell):
+    cell = NOTE_PREFIX.sub("", cell.strip())
+    first = LABEL.match(cell)
+    if first is None:
+        return
+    matches = [(first, DELIMITER.match(cell, first.end()), False)]
+    for match in LABEL.finditer(cell, first.end()):
+        previous, separator, _ = matches[-1]
+        start = match.start()
+        value_start = separator.end() if separator else previous.end()
+        if start < value_start:
+            continue
+        between = cell[value_start:start]
+        explicit = DELIMITER.match(cell, match.end())
+        chinese_label = "\u3400" <= cell[start] <= "\u9fff"
+        prefix = cell[previous.end():start]
+        if prefix.endswith((" ", "\t")):
+            column_gap = LAYOUT_GAP.search(prefix[len(prefix.rstrip(" \t")):])
+            if (explicit and (column_gap or chinese_label)) or (
+                    column_gap and previous.lastgroup != "title"):
+                matches.append((match, explicit, explicit is None))
+        elif between and separator and explicit and chinese_label:
+            matches.append((match, explicit, True))
+    for i, (match, separator, inferred) in enumerate(matches):
+        next_label = matches[i + 1] if i + 1 < len(matches) else None
+        end = next_label[0].start() if next_label else len(cell)
+        start = separator.end() if separator else match.end()
+        value = cell[start:end].strip(" \t;")
+        if value and len(value) <= 120 and any(ch.isalnum() for ch in value):
+            direct = (separator is not None and not inferred and not (next_label and next_label[2])
+                      and not LAYOUT_GAP.search(separator[1]) and not LAYOUT_GAP.search(value)
+                      and ":" not in value and "=" not in value)
+            yield match.lastgroup, " ".join(value.split()), direct
 
 
 def drawing_fields(sources):
     values = {key: {} for key in FIELDS}
     for page, source, text in sources:
-        for line in unicodedata.normalize("NFC", text).translate(str.maketrans("：＝　", ":= ")).splitlines():
-            matches = []
-            first_column = len(line) - len(line.lstrip())
-            for match in LABEL.finditer(line):
-                start = match.start()
-                delimiter = DELIMITER.match(line, match.end())
-                follows_word = start > 0 and (line[start - 1].isalnum() or line[start - 1] == "_")
-                if follows_word:
-                    if not (delimiter and matches and matches[-1][1] and "\u3400" <= line[start] <= "\u9fff"
-                            and ATTACHED_VALUE_END.search(line[max(matches[-1][1].end(), start - 2):start])):
-                        continue
-                padding_start = start
-                while padding_start > 0 and line[padding_start - 1] in " \t":
-                    padding_start -= 1
-                at_pipe = padding_start > 0 and line[padding_start - 1] == "|"
-                at_column = bool(LAYOUT_GAP.search(line[padding_start:start]))
-                if not matches and start != first_column and not (at_pipe or at_column):
-                    continue
-                if not delimiter and matches and matches[-1][1] and not at_pipe and not line[match.end():].strip():
-                    continue
-                if delimiter or at_pipe or at_column or start == first_column:
-                    matches.append((match, delimiter))
-            for i, (match, delimiter) in enumerate(matches):
-                end = matches[i + 1][0].start() if i + 1 < len(matches) else len(line)
-                start = delimiter.end() if delimiter else match.end()
-                value = line[start:end].strip(" \t|;")
-                if not value or len(value) > 120 or not any(ch.isalnum() for ch in value):
-                    continue
-                found = values[match.lastgroup]
-                observed = (source == "pdf_text" and delimiter is not None
-                            and not LAYOUT_GAP.search(delimiter[1]) and not LAYOUT_GAP.search(value)
-                            and not any(mark in value for mark in ":=|"))
-                value = " ".join(value.split())
-                previous = found.get(value)
-                if ((previous is None and len(found) < 4)
-                        or (previous and (observed or (not previous[1] and source == "pdf_text")))):
-                    found[value] = ({"text": value, "page": page, "source": source}, observed)
+        normalized = unicodedata.normalize("NFC", text).translate(str.maketrans("：＝　｜", ":= |"))
+        for line in normalized.splitlines():
+            for cell in line.split("|"):
+                for field, value, direct in cell_fields(cell):
+                    found = values[field]
+                    observed = source == "pdf_text" and direct
+                    previous = found.get(value)
+                    if ((previous is None and len(found) < 4)
+                            or (previous and (observed or (not previous[1] and source == "pdf_text")))):
+                        found[value] = ({"text": value, "page": page, "source": source}, observed)
     return {
         field: {
             "status": "not_found" if not entries else

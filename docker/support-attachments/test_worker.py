@@ -168,7 +168,8 @@ class Extraction(unittest.TestCase):
 
     def test_qualified_labels_do_not_supply_unqualified_fields(self):
         fields = drawing_fields([
-            (1, "pdf_text", "最小数量：100件\n替代材料：SUS316\nMinimum quantity: 101"),
+            (1, "pdf_text", "最小数量：100件\n替代材料：SUS316\nMinimum quantity: 101\n"
+                            "TITLE: Bracket Minimum quantity: 101"),
         ])
         self.assertEqual(fields["quantity"]["status"], "not_found")
         self.assertEqual(fields["material"]["status"], "not_found")
@@ -182,6 +183,30 @@ class Extraction(unittest.TestCase):
         self.assertEqual(fields["quantity"]["status"], "uncertain")
         self.assertEqual(fields["title"]["evidence"][0]["text"], "Surface Finish")
         self.assertEqual(fields["finish"]["status"], "not_found")
+
+    def test_adjacent_labels_after_chinese_values_are_uncertain(self):
+        fields = drawing_fields([(1, "pdf_text", "材料：不锈钢图号：A-12")])
+        self.assertEqual(fields["material"]["evidence"][0]["text"], "不锈钢")
+        self.assertEqual(fields["drawing_number"]["evidence"][0]["text"], "A-12")
+        self.assertEqual(fields["material"]["status"], "uncertain")
+        self.assertEqual(fields["drawing_number"]["status"], "uncertain")
+
+    def test_pipe_cells_do_not_capture_unsupported_columns(self):
+        fields = drawing_fields([(1, "pdf_text", "| MATERIAL: | HARDNESS: 52 HRC | REVISION: B |")])
+        self.assertEqual(fields["material"]["status"], "not_found")
+        self.assertEqual(fields["revision"]["evidence"][0]["text"], "B")
+
+    def test_tolerance_in_numbered_note(self):
+        fields = drawing_fields([(1, "pdf_text", "1. General tolerances: ±0.1 mm")])
+        self.assertEqual(fields["tolerance"], {"status": "observed", "evidence": [
+            {"text": "±0.1 mm", "page": 1, "source": "pdf_text"},
+        ]})
+
+    def test_trailing_empty_heading_ends_previous_value(self):
+        fields = drawing_fields([(1, "pdf_text", "MATERIAL: SUS304    REVISION")])
+        self.assertEqual(fields["material"]["evidence"][0]["text"], "SUS304")
+        self.assertEqual(fields["material"]["status"], "uncertain")
+        self.assertEqual(fields["revision"]["status"], "not_found")
 
 
 if __name__ == "__main__":
