@@ -28,8 +28,8 @@ const sanitizeCustomerId = raw => {
   return value
 }
 
-const customerKey = (connId, chatKey) => JSON.stringify([connId, chatKey])
-const outboxFile = (dir, connId, chatKey) => join(dir, `${createHash('sha256').update(`${connId}\0${chatKey}`).digest('hex')}.jsonl`)
+const customerKey = (botId, connId, chatKey) => JSON.stringify([botId, connId, chatKey])
+const outboxFile = (dir, botId, connId, chatKey) => join(dir, `${createHash('sha256').update(`${botId}\0${connId}\0${chatKey}`).digest('hex')}.jsonl`)
 
 const formatQuestionText = question => {
   const options = (question.options ?? []).map((opt, idx) => `${idx + 1}. ${opt.label}`).join('\n')
@@ -65,8 +65,8 @@ export function createSupportWeb(rt) {
     return next
   }
 
-  const readOutbox = (connId, chatKey) => {
-    const file = outboxFile(dir, connId, chatKey)
+  const readOutbox = (botId, connId, chatKey) => {
+    const file = outboxFile(dir, botId, connId, chatKey)
     if (!existsSync(file)) return []
     const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
     const items = []
@@ -76,9 +76,9 @@ export function createSupportWeb(rt) {
     return items
   }
 
-  const writeOutbox = (connId, chatKey, items) => {
+  const writeOutbox = (botId, connId, chatKey, items) => {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const file = outboxFile(dir, connId, chatKey)
+    const file = outboxFile(dir, botId, connId, chatKey)
     const trimmed = items.slice(-MAX_OUTBOX)
     const temp = `${file}.${process.pid}.tmp`
     writeFileSync(temp, trimmed.map(item => JSON.stringify(item)).join('\n') + (trimmed.length ? '\n' : ''), { mode: 0o600 })
@@ -86,26 +86,27 @@ export function createSupportWeb(rt) {
     return trimmed
   }
 
-  const notify = (connId, chatKey, event) => {
-    const key = customerKey(connId, chatKey)
+  const notify = (botId, connId, chatKey, event) => {
+    const key = customerKey(botId, connId, chatKey)
     const set = waiters.get(key)
     if (!set) return
     for (const fn of [...set]) fn(event)
   }
 
-  const appendOutbox = (connId, chatKey, payload) => locked(customerKey(connId, chatKey), () => {
-    const items = readOutbox(connId, chatKey)
+  const appendOutbox = (botId, connId, chatKey, payload) => locked(customerKey(botId, connId, chatKey), () => {
+    const items = readOutbox(botId, connId, chatKey)
     const seq = (items[items.length - 1]?.seq ?? 0) + 1
     const entry = { seq, at: Date.now(), role: 'assistant', ...payload }
-    writeOutbox(connId, chatKey, [...items, entry])
-    notify(connId, chatKey, { type: 'message', entry })
+    writeOutbox(botId, connId, chatKey, [...items, entry])
+    notify(botId, connId, chatKey, { type: 'message', entry })
     return entry
   })
 
-  const openQuestionsFor = (connId, chatKey) => {
+  const openQuestionsFor = (botId, connId, chatKey) => {
     const result = []
     for (const [sessionId, question] of Object.entries(rt.state?.questions ?? {})) {
       if (!question || !rt.isCustomerPart?.(sessionId)) continue
+      if (rt.chatOwners?.get(sessionId) !== botId) continue
       const id = rt.customerIdentityOf?.(sessionId)
       if (id?.connId !== connId || id?.chatKey !== chatKey) continue
       if (!deliveredQuestions.has(question.id)) continue
@@ -115,6 +116,8 @@ export function createSupportWeb(rt) {
   }
 
   const sendWebSupportReply = async (entry, text, question) => {
+    const botId = entry?.support?.bot_id ?? (entry?.support?.session_id ? rt.chatOwners?.get(entry.support.session_id) : undefined)
+    if (!botId) throw supportError('Originating customer Bot is unavailable', 409)
     const saved = entry?.support?.origin
     const identity = rt.customerIdentityOf?.(entry?.support?.session_id)
     if (!saved || saved.channel !== 'website' || !identity
@@ -134,7 +137,7 @@ export function createSupportWeb(rt) {
     }
     const clean = stripSupportCitations(String(text ?? ''))
     if (!clean && !questionPayload) return
-    await appendOutbox(saved.connId, saved.chatKey, {
+    await appendOutbox(botId, saved.connId, saved.chatKey, {
       text: clean,
       ...(questionPayload ? { question: questionPayload } : {}),
     })
@@ -155,7 +158,9 @@ export function createSupportWeb(rt) {
       const held = rt.support ? await rt.support.holdCard(sessionId, `q:${question.id}`, formatted) : false
       if (held) continue
       deliveredQuestions.add(question.id)
-      await appendOutbox(identity.connId, identity.chatKey, {
+      const botId = rt.chatOwners?.get(sessionId)
+      if (!botId) continue
+      await appendOutbox(botId, identity.connId, identity.chatKey, {
         text: stripSupportCitations(formatted),
         question: publicQuestion(question),
       })
@@ -194,7 +199,7 @@ export function createSupportWeb(rt) {
       const done = rt.support
         ? rt.support.finish(session.id).catch(error => rt.warn?.('ds-bot: website support finish failed: %s', error.message))
         : Promise.resolve()
-      void done.finally(() => notify(identity.connId, identity.chatKey, { type: 'turn_end' }))
+      void done.finally(() => notify(botId, identity.connId, identity.chatKey, { type: 'turn_end' }))
     }
     return true
   }
@@ -243,8 +248,8 @@ export function createSupportWeb(rt) {
     return parts
   }
 
-  const waitForReply = (connId, chatKey, afterSeq, waitMs) => new Promise(resolve => {
-    const key = customerKey(connId, chatKey)
+  const waitForReply = (botId, connId, chatKey, afterSeq, waitMs) => new Promise(resolve => {
+    const key = customerKey(botId, connId, chatKey)
     let timer
     const finish = () => {
       if (timer) clearTimeout(timer)
@@ -273,14 +278,14 @@ export function createSupportWeb(rt) {
     if (text.trim()) content.push({ type: 'text', text })
     content.push(...await buildAttachments(sessionId, body.attachments))
     if (!content.length) throw supportError('Message text or attachment is required')
-    const before = readOutbox(connId, customerId)
+    const before = readOutbox(bot.id, connId, customerId)
     const afterSeq = before[before.length - 1]?.seq ?? 0
     const waitMs = Math.max(0, Math.min(MAX_WAIT_MS, Number(body.wait_ms) || 0))
-    const waiting = waitMs > 0 ? waitForReply(connId, customerId, afterSeq, waitMs) : null
+    const waiting = waitMs > 0 ? waitForReply(bot.id, connId, customerId, afterSeq, waitMs) : null
     const requestId = `web:${randomUUID()}`
     await rt.sendUser({ sessionId, content, requestId })
     if (waiting) await waiting
-    const messages = readOutbox(connId, customerId).filter(item => item.seq > afterSeq)
+    const messages = readOutbox(bot.id, connId, customerId).filter(item => item.seq > afterSeq)
     return {
       ok: true,
       tenant,
@@ -288,22 +293,23 @@ export function createSupportWeb(rt) {
       bot_id: bot.id,
       session_id: sessionId,
       messages,
-      open_questions: openQuestionsFor(connId, customerId),
+      open_questions: openQuestionsFor(bot.id, connId, customerId),
     }
   }
 
   const listMessages = (principal, query = {}) => {
     const tenant = sanitizeTenant(query.tenant)
     const customerId = sanitizeCustomerId(query.customer_id)
-    if (query.bot_id) resolveBot(principal, query.bot_id)
+    const bot = resolveBot(principal, query.bot_id)
     const connId = `website:${tenant}`
     const after = Math.max(0, Number(query.after) || 0)
-    const messages = readOutbox(connId, customerId).filter(item => item.seq > after)
+    const messages = readOutbox(bot.id, connId, customerId).filter(item => item.seq > after)
     return {
       tenant,
       customer_id: customerId,
+      bot_id: bot.id,
       messages,
-      open_questions: openQuestionsFor(connId, customerId),
+      open_questions: openQuestionsFor(bot.id, connId, customerId),
     }
   }
 
@@ -318,7 +324,7 @@ export function createSupportWeb(rt) {
       const identity = rt.customerIdentityOf?.(sessionId)
       if (identity?.connId === connId && identity?.chatKey === customerId) {
         const botId = rt.chatOwners?.get(sessionId)
-        if (principal?.canAccessBot && botId && !principal.canAccessBot(botId)) throw supportError('Question not found', 404)
+        if (!botId || (principal?.canAccessBot && !principal.canAccessBot(botId))) throw supportError('Question not found', 404)
         match = { sessionId, question }
         break
       }
