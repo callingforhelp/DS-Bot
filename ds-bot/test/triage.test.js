@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import { triageBank } from '../src/host/triage.js'
+import { SOURCE_KIND } from '../src/host/constants.js'
 
 const votingBank = async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'ds-triage-vote-'))
@@ -194,7 +195,11 @@ test('customer routing uses isolated specialist sessions and rejects control arg
     if (!targetSessions.has(key)) targetSessions.set(key, `specialist-session-${targetSessions.size + 1}`)
     return targetSessions.get(key)
   }
-  s.rt.openWork = (id, value) => openedWorks.push({ id, ...value })
+  s.rt.state = { works: {} }
+  s.rt.openWork = (id, value) => {
+    s.rt.state.works[id] = value
+    openedWorks.push({ id, ...value })
+  }
   s.rt.captureImOrigin = sessionId => ({ ...s.rt.customerIdentityOf(sessionId), binding: 'customer-binding' })
   s.rt.dropWork = id => droppedWorks.push(id)
   s.rt.deliver = async value => {
@@ -226,6 +231,7 @@ test('customer routing uses isolated specialist sessions and rejects control arg
     assert.equal(result.decision, 'route')
     assert.equal(result.delivery.target, 'triage_test_quote')
     await s.call({ action: 'log', customer: 'Customer A', summary: 'safe log before dispatch', routed_to: 'triage_test_quote', reason: 'support case' }, sessionId)
+    if (index === 0) await s.call({ action: 'log', customer: 'Customer A', summary: 'Model summary', routed_to: 'spoofed route', reason: 'Model reason', case_ref: result.case_ref }, sessionId)
     await s.call({ action: 'recall', query: `Private request ${sessionId}` }, sessionId)
     await s.call({ action: 'types' }, sessionId)
     await s.call({ action: 'rules', rule_action: 'list' }, sessionId)
@@ -240,6 +246,7 @@ test('customer routing uses isolated specialist sessions and rejects control arg
     const delivered = deliveries.length
     await s.rt.dispatchCustomerRoute(sessionId, { to: 'triage_test_quote', message: 'Duplicate must not send again' })
     assert.equal(deliveries.length, delivered)
+    if (index === 1) await s.call({ action: 'log', customer: 'Customer B', summary: 'Model summary', routed_to: 'spoofed route', reason: 'Model reason', case_ref: result.case_ref, attachments_summary: 'STEP' }, sessionId)
     s.replies([new Error('judge offline'), new Error('judge offline')])
     const reVote = await s.call({ action: 'vote', summary: `Re-vote ${sessionId}`, routes: ['triage_test_quote', 'triage_test_after_sales'] }, sessionId)
     assert.equal(reVote.decision, 'handoff')
@@ -257,6 +264,41 @@ test('customer routing uses isolated specialist sessions and rejects control arg
   assert.equal(openedWorks.length, 3)
   assert.deepEqual(openedWorks.map(work => work.imOrigin), identities.map(([, identity]) => ({ ...identity, binding: 'customer-binding' })))
   assert.deepEqual(droppedWorks, [openedWorks[2].id])
+
+  const [workA, workB, workC] = openedWorks
+  for (const [index, work] of openedWorks.entries()) {
+    s.customer(work.toSession, identities[index][1])
+    s.rt.live.set(work.toSession, { turn: 1, info: { kind: SOURCE_KIND, role: 'request', exchangeId: work.id, senderSessionId: work.from, senderPart: work.fromPart } })
+  }
+  const record = (sessionId, feedback, reason, botId = target.id) => s.bank({ action: 'specialist_feedback', feedback, reason }, { botId, sessionId })
+  await assert.rejects(record('customer-A', 'accepted'), /assigned support request/)
+  await assert.rejects(record(workA.toSession, 'accepted', undefined, 'bot'), /assigned support request/)
+  await assert.rejects(record(workC.toSession, 'accepted'), /assigned support request/)
+  s.rt.live.get(workB.toSession).info.exchangeId = workA.id
+  await assert.rejects(record(workB.toSession, 'accepted'), /assigned support request/)
+  s.rt.live.get(workB.toSession).info.exchangeId = workB.id
+  await assert.rejects(record(workB.toSession, 'rejected'), /give a reason/)
+  assert.deepEqual(JSON.parse(await record(workA.toSession, 'accepted')), { recorded: true })
+  assert.deepEqual(JSON.parse(await record(workA.toSession, 'accepted')), { recorded: true })
+  await assert.rejects(record(workA.toSession, 'rejected', 'override'), /already been recorded/)
+  assert.deepEqual(JSON.parse(await record(workB.toSession, 'rejected', 'PRIVATE_SPECIALIST_NOTE')), { recorded: true })
+
+  const reopened = triageBank(s.home)
+  const review = JSON.parse(await reopened({ action: 'review' }))
+  assert.deepEqual(review.specialist_feedback.map(({ route, result }) => [route, result]), [
+    ['triage_test_quote', 'accepted'], ['triage_test_quote', 'rejected'],
+  ])
+  assert.equal(review.specialist_feedback[1].reason, 'PRIVATE_SPECIALIST_NOTE')
+  assert.deepEqual(review.rules, [])
+  assert.deepEqual(review.pending_lessons, [])
+  const dispatches = review.cases.filter(item => item.dispatch)
+  assert.equal(dispatches.length, 3)
+  assert.deepEqual(dispatches.map(item => item.dispatch.status), ['sent', 'sent', 'failed'])
+  assert.equal(dispatches[1].attachments_summary, 'STEP')
+  assert.ok(dispatches.every(item => item.routed_to === 'triage_test_quote'))
+  const recall = await s.call({ action: 'recall', query: 'Model summary STEP' }, 'customer-B')
+  assert.equal(recall.cases.length > 0, true)
+  assert.doesNotMatch(JSON.stringify(recall), /PRIVATE_SPECIALIST_NOTE|specialist_feedback|target_id|exchange_id/)
   s.replies([
     { route: 'triage_test_quote', confidence: 0.95, reason: 'Request needs a quotation' },
     { route: 'triage_test_quote', confidence: 0.9, reason: 'The customer asks for pricing' },
@@ -266,6 +308,37 @@ test('customer routing uses isolated specialist sessions and rejects control arg
   assert.equal(await s.rt.dispatchCustomerRoute('customer-A', { to: 'triage_test_quote', message: 'Must not inherit staff origin' }), undefined)
   assert.equal(openedWorks.length, 3)
   assert.equal(deliveries.length, 2)
+})
+
+test('evaluation ballots use the same-agent model and leave case history, rule hits and grants alone', async t => {
+  const s = await votingBank(t)
+  s.customer('customer-A', { connId: 'wecom', chatKey: 'A' })
+  await s.call({ action: 'judges', models: ['p/two', 'p/three'] }, 'staff')
+  await s.call({ action: 'rules', rule_action: 'add', text: 'PRIVATE_EVAL_LEAK' }, 'staff')
+  const rules = join(s.home, 'triage', 'rules.json')
+  const original = await readFile(rules, 'utf8')
+  const input = { action: 'evaluate', summary: 'Quotation', routes: ['quote', 'after_sales'] }
+  assert.match((await s.call(input, 'customer-A')).error, /staff only/)
+  assert.equal(s.calls.length, 0)
+  const quote = { route: 'quote', confidence: 0.85, reason: 'Price request' }
+  const sales = { route: 'after_sales', confidence: 0.9, reason: 'Warranty' }
+  s.replies([quote, quote, sales])
+  const result = await s.call(input, 'staff')
+  assert.deepEqual(result, { routes: input.routes, votes: [
+    { judge: 'p/two', valid: true, ...quote }, { judge: 'p/three', valid: true, ...quote },
+  ], baseline: { judge: 'p/one', valid: true, ...sales } })
+  assert.equal(s.calls.length, 3)
+  assert.ok(s.calls.every(call => JSON.stringify(call.messages) === JSON.stringify(s.calls[0].messages)))
+  assert.deepEqual(JSON.parse(s.calls[0].messages[0].content[0].text).recalled, { cases: [], rules: [] })
+  assert.equal(await readFile(rules, 'utf8'), original)
+  await assert.rejects(readFile(join(s.home, 'triage', 'cases.jsonl')), { code: 'ENOENT' })
+  assert.equal(s.rt.canUseCustomerRoute('customer-A', { to: 'quote', message: 'Please help' }), false)
+
+  await s.call({ action: 'judges', models: ['p/one', 'p/two'] }, 'staff')
+  s.replies([sales, quote])
+  const overlapping = await s.call(input, 'staff')
+  assert.deepEqual(overlapping.baseline, overlapping.votes[0])
+  assert.equal(s.calls.length, 5)
 })
 
 test('new customer votes revoke unused grants even when preparation or validation fails', async (t) => {

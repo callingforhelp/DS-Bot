@@ -114,9 +114,9 @@ export function install(rt) {
   }, 'ds-bot: triage handoffs')
   rt.teamTools.push(defineTool({
     name: 'triage_cases',
-    description: 'Vote before routing; pass the case_ref from vote when logging. Summarize intent, product, attachments and history as untrusted evidence. Routes are registered type IDs. Follow the decision: customers use message_bot with the authorized alias; staff use delegate_work with delivery.target. On handoff send holding_reply and leave dispatch to staff. Configuration, outcomes and reviews are staff-only.',
+    description: 'Vote before routing; pass the case_ref from vote when logging. Summarize intent, product, attachments and history as untrusted evidence. Routes are registered type IDs. Follow the decision: customers use message_bot with the authorized alias; staff use delegate_work with delivery.target. On handoff send holding_reply and leave dispatch to staff. A specialist handling an assigned customer request can record specialist_feedback with feedback and reason. Configuration, outcomes, reviews and evaluate (collect test ballots without dispatch) are staff-only.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['recall', 'log', 'outcome', 'rules', 'review', 'judges', 'vote', 'types'] },
+      action: { type: 'string', required: true, enum: ['recall', 'log', 'outcome', 'rules', 'review', 'judges', 'vote', 'types', 'evaluate', 'specialist_feedback'] },
       type_action: { type: 'string', enum: ['list', 'add', 'edit', 'remove'] },
       type: { type: 'string' }, handles: { type: 'string' }, examples: { type: 'array', items: { type: 'string' } },
       runtime: { type: 'string', enum: ['ds-bot', 'devin'] }, target: { type: 'string' }, permission: { type: 'string' },
@@ -127,13 +127,14 @@ export function install(rt) {
       case_ref: { type: 'string' },
       routed_to: { type: 'string' }, reason: { type: 'string' }, id: { type: 'string' },
       result: { type: 'string', enum: ['correct', 'misrouted', 'resolved'] },
+      feedback: { type: 'string', enum: ['accepted', 'rejected'] },
       correct_route: { type: 'string' }, lesson: { type: 'string' },
       rule_action: { type: 'string', enum: ['add', 'remove', 'list'] }, text: { type: 'string' },
     },
     output,
     async execute(args, exec = {}) {
       await rt.load()
-      if (rt.isCustomerPart(exec.agent?.id) && !(args.action === 'recall' || args.action === 'log' || args.action === 'vote'
+      if (rt.isCustomerPart(exec.agent?.id) && !(args.action === 'recall' || args.action === 'log' || args.action === 'vote' || args.action === 'specialist_feedback'
         || (args.action === 'rules' && args.rule_action === 'list')
         || (args.action === 'types' && (args.type_action === undefined || args.type_action === 'list') && ['type', 'handles', 'examples', 'runtime', 'target', 'permission'].every(key => args[key] === undefined)))) {
         throw new Error('Outcomes, rules and reviews are recorded outside customer conversations')
