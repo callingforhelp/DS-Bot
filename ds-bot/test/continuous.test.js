@@ -14,15 +14,19 @@ import {
   completeContinuousRun,
   draftContinuousRun,
   gateContinuousRun,
+  isExplicitGateApprovalText,
+  markContinuousWorkDelivered,
   pauseContinuousRun,
   passContinuousStage,
   recordContinuousProgress,
+  recordContinuousWorkCompleted,
   resumeContinuousRun,
   reworkContinuousStage,
   startContinuousRun,
   stewardSnapshot,
   stopContinuousRun,
 } from '../src/host/continuous.js'
+import { RESUME_DELAY_MS } from '../src/host/resume.js'
 import { fakeContext } from './fake-ctx.js'
 
 const seedState = () => ({
@@ -69,12 +73,15 @@ const seedState = () => ({
   revision: 0,
 })
 
-async function startHost(t, { home: existingHome } = {}) {
+async function startHost(t, { home: existingHome, sessionEvents, captureResume = false, liveAgents } = {}) {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'ds-bot-continuous-'))
   if (existingHome === undefined) {
     writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
   }
-  const ctx = fakeContext()
+  const services = liveAgents
+    ? { agents: { list: () => liveAgents, get: id => liveAgents.find(a => a?.id === id || a?.session?.id === id) } }
+    : {}
+  const ctx = fakeContext({ services })
   const agents = new Map()
   const agentOf = (sessionId) => {
     if (!agents.has(sessionId)) {
@@ -109,11 +116,33 @@ async function startHost(t, { home: existingHome } = {}) {
   Object.assign(ctx, {
     llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
     workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async path => ({ id: 'w1', path }), archiveSession: async () => {} },
-    sessionController: { create: async () => ({ sessionId: 's1' }), resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }), selectModel: async () => {} },
+    sessionController: {
+      create: async () => ({ sessionId: 's1' }),
+      resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
+      selectModel: async () => {},
+      ...(sessionEvents ? { inspect: async sid => ({ events: sessionEvents(sid) ?? [] }) } : {}),
+    },
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {} },
   })
-  const rt = createRuntime(ctx, { home })
+  const resumeFns = []
+  const origSetTimeout = globalThis.setTimeout
+  if (captureResume) {
+    globalThis.setTimeout = (fn, ms, ...rest) => {
+      if (ms === RESUME_DELAY_MS) {
+        resumeFns.push(fn)
+        return { unref() {} }
+      }
+      return origSetTimeout(fn, ms, ...rest)
+    }
+  }
+  const resumeFn = captureResume ? (async () => { for (const fn of resumeFns) await fn() }) : undefined
+  let rt
+  try {
+    rt = createRuntime(ctx, { home })
+  } finally {
+    if (captureResume) globalThis.setTimeout = origSetTimeout
+  }
   await rt.load()
   t.after(async () => {
     await ctx.dispose()
@@ -129,7 +158,7 @@ async function startHost(t, { home: existingHome } = {}) {
   }
   const tool = (name, args, sessionId = 'driver', exec = {}) =>
     (rt.teamTools.find(d => d.name === name) ?? ctx.registeredTools.get(name)).execute(args, { agent: { id: sessionId }, ...exec })
-  return { home, ctx, rt, agentOf, emit, tool }
+  return { home, ctx, rt, agentOf, emit, tool, resumeFn }
 }
 
 test('1. Restart persistence resumes active stage + open work without duplicate dispatch', async (t) => {
@@ -2134,4 +2163,436 @@ test('31. W53-08: Codex plan item stays visible in activity without extending ov
   assert.ok(run.lastProgressAt > overdueTs, 'recognized work-tool start must extend stall deadline')
   assert.equal(h.rt.liveOf('driver').workToolCount, 1)
   assert.deepEqual(await h.rt.continuousReconcileTick('driver'), { action: 'noop', reason: 'within-window' })
+})
+
+test('32. W53-02: startup replay rejects stopped, replaced, and paused runs while preserving active double-restart replay', async (t) => {
+  // Case A: Run A queues a delegation to Planner, Run A is stopped and replaced by Run B,
+  // then host restarts with empty Planner history -> startup replay must NOT wake Planner.
+  const homeA = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w5302-replay-a-'))
+  writeFileSync(join(homeA, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(homeA, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home: homeA })
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: 'Run A',
+    objective: 'Queue delegation before stop and restart',
+    acceptance: 'Done',
+    max_total_turns: 2,
+    stages: [{ id: 'S1', title: 'Stage A', acceptance: 'Done' }],
+  }, 'driver')
+  const runAId = h1.rt.botOf('driver').continuous.id
+
+  // Hold deliver at ensureCapabilities so the delivery is persisted in coordination.sqlite
+  // with continuousRunId/continuousReservationId/continuousStageId before Planner wakes.
+  const origEnsure = h1.rt.ensureCapabilities
+  let enteredCap
+  const capEntered = new Promise(resolve => { enteredCap = resolve })
+  let releaseCap
+  const capGate = new Promise(resolve => { releaseCap = resolve })
+  let holdOnce = true
+  h1.rt.ensureCapabilities = async (sid) => {
+    if (holdOnce && sid === 'planner') {
+      holdOnce = false
+      enteredCap()
+      await capGate
+    }
+    return await origEnsure(sid)
+  }
+  const pendingDeleg = h1.tool('delegate_work', { to: 'Planner', goal: 'Run A queued work', task_category: 'coordination' }, 'driver')
+  await capEntered
+  const queuedBeforeStop = h1.rt.unreadOf('planner')
+  assert.equal(queuedBeforeStop.length, 1)
+  assert.equal(queuedBeforeStop[0].continuousRunId, runAId)
+  assert.ok(typeof queuedBeforeStop[0].continuousReservationId === 'string' && queuedBeforeStop[0].continuousReservationId !== '')
+  assert.equal(queuedBeforeStop[0].continuousStageId, 'S1')
+  const savedArgs = structuredClone(queuedBeforeStop[0])
+
+  // Stop Run A, start replacement Run B, and simulate crash/restart while savedArgs sits in coordination.sqlite.
+  await h1.tool('continuous_run', { action: 'stop', reason: 'replaced by Run B' }, 'driver')
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: 'Run B',
+    objective: 'Replacement run',
+    acceptance: 'Done',
+    max_total_turns: 2,
+    stages: [{ id: 'S1', title: 'Stage B', acceptance: 'Done' }],
+  }, 'driver')
+  releaseCap()
+  await assert.rejects(pendingDeleg, /superseded|no longer active|stale/i)
+  // Re-insert the pre-crash queued delivery (modeling a crash right after Run B started before cleanup).
+  h1.rt.restoreDelivery('planner', savedArgs)
+  await h1.rt.save()
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home: homeA, captureResume: true, sessionEvents: () => [] })
+  assert.equal(typeof h2.resumeFn, 'function', 'resumeAll must be scheduled for queued delivery')
+  await h2.resumeFn()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h2.agentOf('planner').calls.length, 0, 'startup replay for stopped/replaced Run A must not wake Planner')
+  assert.equal(h2.rt.unreadOf('planner').length, 0, 'stale queued delivery must be dropped')
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 0, 'Run B must not be charged for Run A replay')
+  assert.equal(h2.rt.botOf('driver').pastContinuous.at(-1).totalTurns, 0, 'stopped Run A must not charge unplayed delivery')
+  await h2.ctx.dispose()
+
+  // Case B: Paused run with an unplayed queued delivery must neither charge totalTurns nor wake Planner on restart.
+  const homeB = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w5302-replay-b-'))
+  writeFileSync(join(homeB, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(homeB, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const hb1 = await startHost(t, { home: homeB })
+  await hb1.tool('continuous_run', {
+    action: 'start',
+    title: 'Paused replay guard',
+    objective: 'Paused run must drop unplayed replay',
+    acceptance: 'Done',
+    max_total_turns: 2,
+    stages: [{ id: 'S1', title: 'Stage 1', acceptance: 'Done' }],
+  }, 'driver')
+  const pausedRun = hb1.rt.botOf('driver').continuous
+  const pausedRes = await hb1.rt.continuousBeforeDispatch('driver', { toBotId: 'planner' })
+  await hb1.rt.continuousBindDispatch('driver', { reservationId: pausedRes.reservationId, runId: pausedRun.id, exchangeId: 'ex-paused-1', ref: 'W1', toBotId: 'planner' })
+  hb1.rt.openWork('ex-paused-1', { from: 'driver', to: 'planner', goal: 'Paused work' })
+  hb1.rt.restoreDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    exchangeId: 'ex-paused-1',
+    workRef: 'W1',
+    text: 'Should not replay while paused',
+    continuousRunId: pausedRun.id,
+    continuousReservationId: pausedRes.reservationId,
+    continuousStageId: 'S1',
+  })
+  await hb1.tool('continuous_run', { action: 'pause', reason: 'paused before restart' }, 'driver')
+  await hb1.rt.save()
+  await hb1.ctx.dispose()
+
+  const hb2 = await startHost(t, { home: homeB, captureResume: true, sessionEvents: () => [] })
+  assert.equal(hb2.rt.botOf('driver').continuous.totalTurns, 0, 'reconcilePendingDispatches must not charge unplayed paused delivery')
+  assert.equal(hb2.rt.botOf('driver').continuous.openWorks.length, 0)
+  assert.equal(typeof hb2.resumeFn, 'function')
+  await hb2.resumeFn()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(hb2.agentOf('planner').calls.length, 0, 'paused run must not wake Planner on startup replay')
+  assert.equal(hb2.rt.unreadOf('planner').length, 0)
+  assert.equal(hb2.rt.state.works['ex-paused-1'], undefined)
+  await hb2.ctx.dispose()
+
+  // Case C: Active run with queued deliver_to:user survives DOUBLE restart before replay and charges totalTurns exactly once.
+  const homeC = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w5302-replay-c-'))
+  writeFileSync(join(homeC, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(homeC, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const hc1 = await startHost(t, { home: homeC })
+  await hc1.tool('continuous_run', {
+    action: 'start',
+    title: 'Active double restart replay',
+    objective: 'Replay queued deliver_to:user after two restarts without double counting',
+    acceptance: 'Done',
+    max_total_turns: 1,
+    stages: [{ id: 'S1', title: 'Stage 1', acceptance: 'Done' }],
+  }, 'driver')
+  const activeRun = hc1.rt.botOf('driver').continuous
+  const activeRes = await hc1.rt.continuousBeforeDispatch('driver', { toBotId: 'planner', toUser: true })
+  await hc1.rt.continuousBindDispatch('driver', {
+    reservationId: activeRes.reservationId,
+    runId: activeRun.id,
+    exchangeId: 'ex-active-user-1',
+    toBotId: 'planner',
+    toUser: true,
+  })
+  hc1.rt.restoreDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-active-user-1',
+    text: 'Answer the user after restart',
+    continuousRunId: activeRun.id,
+    continuousReservationId: activeRes.reservationId,
+    continuousStageId: 'S1',
+  })
+  await hc1.rt.save()
+  await hc1.ctx.dispose()
+
+  // Restart #1: syncTimers reconciles pendingDispatch -> totalTurns=1 and persists reconciledReplayDispatches, then crashes before resumeFn runs.
+  const hc2 = await startHost(t, { home: homeC, captureResume: true, sessionEvents: () => [] })
+  assert.equal(hc2.rt.botOf('driver').continuous.totalTurns, 1)
+  assert.equal(hc2.rt.botOf('driver').continuous.reconciledReplayDispatches?.length, 1)
+  await hc2.rt.save()
+  await hc2.ctx.dispose()
+
+  // Restart #2: persisted reconciledReplayDispatches still authorizes replay, wakes Planner once, cleans up ticket, and keeps totalTurns=1.
+  const hc3 = await startHost(t, { home: homeC, captureResume: true, sessionEvents: () => [] })
+  assert.equal(typeof hc3.resumeFn, 'function')
+  await hc3.resumeFn()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(hc3.agentOf('planner').calls.length, 1, 'active deliver_to:user replay must still wake Planner after double restart')
+  assert.equal(hc3.rt.botOf('driver').continuous.totalTurns, 1, 'replay must not double-count totalTurns')
+  assert.equal(hc3.rt.botOf('driver').continuous.reconciledReplayDispatches, undefined)
+  await hc3.ctx.dispose()
+})
+
+test('33. W60-01: subagent ownership persists across Run A->Run B replacement, stage advance, restart/adoptLiveWork, and applies at most once', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w6001-subagent-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const makeSubAgent = id => ({
+    id,
+    status: 'running',
+    session: { id, header: { origin: 'subagent', parentSession: 'driver' } },
+  })
+  const emitSub = (ctx, event, info) => {
+    for (const fn of ctx.listeners.get(event) ?? []) fn.call({ session: { id: 'driver' } }, info)
+  }
+
+  // Start Run A and launch child sub-a under Run A / S1.
+  const h1 = await startHost(t, { home, liveAgents: [makeSubAgent('sub-a')] })
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: 'Run A',
+    objective: 'Spawn subagent under Run A',
+    acceptance: 'Done',
+    stall_timeout_ms: 60_000,
+    max_recovery_attempts: 1,
+    stages: [{ id: 'S1', title: 'Stage A1', acceptance: 'Done' }],
+  }, 'driver')
+  emitSub(h1.ctx, 'subagent/start', { id: 'sub-a', runId: 'r-a1' })
+  await h1.rt.save()
+
+  // Stop Run A and start replacement Run B with max_recovery_attempts=1.
+  await h1.tool('continuous_run', { action: 'stop', reason: 'switch to B' }, 'driver')
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: 'Run B',
+    objective: 'Replacement run must ignore Run A subagent settlement',
+    acceptance: 'Done',
+    stall_timeout_ms: 60_000,
+    max_recovery_attempts: 1,
+    stages: [
+      { id: 'S1', title: 'Stage B1', acceptance: 'Done' },
+      { id: 'S2', title: 'Stage B2', acceptance: 'Done' },
+    ],
+  }, 'driver')
+  await h1.rt.save()
+  await h1.ctx.dispose()
+
+  // Reload host with sub-a (from Run A) and an untracked child still running, then call adoptLiveWork.
+  const h2Agents = [makeSubAgent('sub-a'), makeSubAgent('sub-untracked')]
+  const h2 = await startHost(t, { home, liveAgents: h2Agents })
+  await h2.rt.adoptLiveWork()
+  const runB = h2.rt.botOf('driver').continuous
+  runB.lastProgressAt = Date.now() - 120_000
+  assert.deepEqual(await h2.rt.continuousReconcileTick('driver'), { action: 'nudged', attempt: 1 })
+  assert.equal(runB.recoveryAttempts, 1)
+
+  // Successful settlement from Run A's child (and untracked adopted child) must NOT reset Run B's recoveryAttempts.
+  emitSub(h2.ctx, 'subagent/end', { id: 'sub-a', runId: 'r-a1', stopReason: 'completed' })
+  h2.emit('driver', 'user/message', {
+    source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'sub-a', runId: 'r-a1' },
+    content: [{ type: 'text', text: 'Subagent sub-a finished.' }],
+  })
+  emitSub(h2.ctx, 'subagent/end', { id: 'sub-untracked', stopReason: 'completed' })
+  h2.emit('driver', 'user/message', {
+    source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'sub-untracked' },
+    content: [{ type: 'text', text: 'Subagent sub-untracked finished.' }],
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(runB.recoveryAttempts, 1, 'Run A and untracked adopted subagents must not reset Run B recoveryAttempts')
+
+  // Next overdue tick must gate_stalled instead of nudging at attempt 1 again.
+  runB.lastProgressAt = Date.now() - 120_000
+  assert.deepEqual(await h2.rt.continuousReconcileTick('driver'), { action: 'gated_stalled' })
+  assert.equal(runB.status, 'waiting_gate')
+
+  // Approve gate to resume Run B on S1, spawn a Run B / S1 subagent, then restart while Run B / S1 is still active.
+  await h2.rt.approveContinuousGate('driver', { gateId: runB.pendingGate.id, approved: true, note: 'resume B' })
+  h2Agents.push(makeSubAgent('sub-b'), makeSubAgent('sub-b-late'))
+  emitSub(h2.ctx, 'subagent/start', { id: 'sub-b', runId: 'r-b1' })
+  emitSub(h2.ctx, 'subagent/start', { id: 'sub-b-late', runId: 'r-b-late' })
+  assert.equal(h2.rt.continuousLookupSubagent('driver', { childId: 'sub-b', subagentRunId: 'r-b1' })?.runId, runB.id)
+  await h2.rt.save()
+  await h2.ctx.dispose()
+
+  const h3 = await startHost(t, { home, liveAgents: [makeSubAgent('sub-b'), makeSubAgent('sub-b-late')] })
+  const runB3 = h3.rt.botOf('driver').continuous
+  runB3.lastProgressAt = Date.now() - 120_000
+  assert.deepEqual(await h3.rt.continuousReconcileTick('driver'), { action: 'nudged', attempt: 1 })
+  assert.equal(runB3.recoveryAttempts, 1)
+
+  // First settlement of Run B's persisted S1 child resets recoveryAttempts from 1 -> 0 ONCE.
+  emitSub(h3.ctx, 'subagent/end', { id: 'sub-b', runId: 'r-b1', stopReason: 'completed' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(runB3.recoveryAttempts, 0, 'persisted same-run same-stage subagent settlement resets recoveryAttempts once')
+
+  // Burn recovery attempt again; duplicate subagent-settled notice for the same r-b1 must NOT reset a second time.
+  runB3.lastProgressAt = Date.now() - 120_000
+  assert.deepEqual(await h3.rt.continuousReconcileTick('driver'), { action: 'nudged', attempt: 1 })
+  h3.emit('driver', 'user/message', {
+    source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'sub-b', runId: 'r-b1' },
+    content: [{ type: 'text', text: 'Duplicate notice for r-b1' }],
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(runB3.recoveryAttempts, 1, 'duplicate settlement for the same subagent run must not apply twice')
+
+  // Advance Run B from S1 -> S2; late settlement of sub-b-late (started in S1) must NOT reset S2 recoveryAttempts.
+  h3.emit('driver', 'turn/start', { turn: 2 })
+  h3.emit('driver', 'tool/call', { callId: 'c-s1', name: 'read', arguments: '{}' })
+  h3.emit('driver', 'tool/result', { callId: 'c-s1', name: 'read', isError: false })
+  h3.emit('driver', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.match(await h3.tool('continuous_run', { action: 'stage_pass', evidence: 'S1 read complete' }, 'driver'), /Stage S1 passed/)
+  runB3.lastProgressAt = Date.now() - 120_000
+  assert.deepEqual(await h3.rt.continuousReconcileTick('driver'), { action: 'nudged', attempt: 1 })
+  assert.equal(runB3.recoveryAttempts, 1)
+  // Start a new run r-b2 on the SAME childId sub-b in S2, then deliver a stale notice for r-b1 -> must not hijack r-b2 or reset S2.
+  emitSub(h3.ctx, 'subagent/start', { id: 'sub-b', runId: 'r-b2' })
+  h3.emit('driver', 'user/message', {
+    source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'sub-b', runId: 'r-b1' },
+    content: [{ type: 'text', text: 'Late r-b1 notice while r-b2 is active' }],
+  })
+  emitSub(h3.ctx, 'subagent/end', { id: 'sub-b-late', runId: 'r-b-late', stopReason: 'completed' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(runB3.recoveryAttempts, 1, 'S1 subagent settling during S2 must not reset S2 recoveryAttempts')
+  assert.equal(h3.rt.hasSubagents('driver'), true, 'late r-b1 notice must not clear active r-b2 on same childId')
+  await h3.ctx.dispose()
+})
+
+test('34. W64-01: confirmed deliver_to:user wake retains turn accounting if run completes during held session flush', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Complete during user-delegation flush',
+    objective: 'Account confirmed deliver_to:user wake on completed run',
+    acceptance: 'Done',
+    max_total_turns: 2,
+    stages: [{ id: 'S1', title: 'Final stage', acceptance: 'Done' }],
+  }, 'driver')
+  const run = h.rt.botOf('driver').continuous
+
+  let enteredFlush
+  const flushEntered = new Promise(resolve => { enteredFlush = resolve })
+  let releaseFlush
+  const flushGate = new Promise(resolve => { releaseFlush = resolve })
+  let holdFlushOnce = true
+  const origFlush = h.ctx.sessions.flush
+  h.ctx.sessions.flush = async (session) => {
+    if (holdFlushOnce && session?.id === 'planner') {
+      holdFlushOnce = false
+      enteredFlush()
+      await flushGate
+    }
+    return await origFlush(session)
+  }
+
+  const deleg = h.tool('delegate_work', {
+    to: 'Planner',
+    goal: 'Present final note directly to user',
+    deliver_to: 'user',
+    task_category: 'coordination',
+  }, 'driver')
+  await flushEntered
+  assert.equal(h.agentOf('planner').calls.length, 1, 'Planner already woke before flush resolved')
+
+  // Complete an independent read, pass the final stage, and complete the run while flush is still held.
+  h.emit('driver', 'turn/start', { turn: 1 })
+  h.emit('driver', 'tool/call', { callId: 'c-read', name: 'read', arguments: '{}' })
+  h.emit('driver', 'tool/result', { callId: 'c-read', name: 'read', isError: false })
+  h.emit('driver', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.match(await h.tool('continuous_run', { action: 'stage_pass', evidence: 'Verified read' }, 'driver'), /Every stage passed/)
+  assert.match(await h.tool('continuous_run', { action: 'complete', evidence: 'Verified', summary: 'All done' }, 'driver'), /Complete\./)
+  assert.equal(run.status, 'complete')
+
+  releaseFlush()
+  const out = await deleg
+  assert.match(out, /Delegated to Planner/)
+  assert.equal(run.totalTurns, 1, 'completed run must still record confirmed deliver_to:user wake')
+  assert.equal(run.pendingDispatches, undefined)
+  assert.equal(run.events.some(ev => ev.kind === 'dispatch' && ev.toUser === true && ev.totalTurns === 1), true)
+})
+
+test('35. W53-11: exact exchangeId takes precedence over earlier child matching normalized workRef', async () => {
+  const bot = {
+    id: 'driver',
+    continuous: {
+      id: 'run_match_order',
+      title: 'Exact exchangeId precedence',
+      objective: 'Match exact exchangeId before normalized ref',
+      acceptance: 'Done',
+      status: 'active',
+      gates: [...DEFAULT_GATES],
+      notify: 'gates_and_milestones',
+      stages: [
+        { id: 'S1', title: 'Old stage', acceptance: 'Done', status: 'passed', reworks: 0, progressCount: 0, evidence: 'ok', passedAt: 1, workRefs: ['#W7'] },
+        { id: 'S2', title: 'New stage', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: ['W7'] },
+      ],
+      current: 1,
+      totalTurns: 2,
+      maxTotalTurns: 10,
+      maxReworksPerStage: 2,
+      stallTimeoutMs: 60_000,
+      maxRecoveryAttempts: 1,
+      recoveryAttempts: 0,
+      lastProgressAt: 1,
+      lastNudgeAt: null,
+      pendingGate: null,
+      openWorks: [
+        { ref: '#W7', exchangeId: 'ex-old-7', toBotId: 'planner', stageId: 'S1', status: 'working', updatedAt: 1 },
+        { ref: 'W7', exchangeId: 'ex-new-7', toBotId: 'planner', stageId: 'S2', status: 'working', updatedAt: 2 },
+      ],
+      updatedAt: 2,
+    },
+  }
+
+  // Unmatched exchangeId with matching ref must NOT fall back to ex-old-7.
+  const miss = recordContinuousWorkCompleted(bot, 'ex-missing-7', { exchangeId: 'ex-missing-7', workRef: 'W7', toBotId: 'planner' }, 10)
+  assert.equal(miss.ok, false)
+  const missInferred = recordContinuousWorkCompleted(bot, 'ex-missing-7', { workRef: 'W7', toBotId: 'planner' }, 10)
+  assert.equal(missInferred.ok, false)
+
+  // Completing ex-new-7 must match the second child and credit S2, leaving ex-old-7 untouched.
+  const hit = recordContinuousWorkCompleted(bot, 'W7', { exchangeId: 'ex-new-7', workRef: 'W7', toBotId: 'planner', unread: true }, 20)
+  assert.equal(hit.ok, true)
+  assert.equal(hit.work.exchangeId, 'ex-new-7')
+  assert.equal(bot.continuous.openWorks[0].status, 'working')
+  assert.equal(bot.continuous.openWorks[1].status, 'closed_unread')
+
+  // Delivering ex-new-7 must mark only ex-new-7 delivered and credit S2 only.
+  assert.equal(markContinuousWorkDelivered(bot, { exchangeId: 'ex-new-7', workRef: 'W7', toBotId: 'planner' }, 30), true)
+  assert.equal(bot.continuous.openWorks[0].status, 'working')
+  assert.equal(bot.continuous.openWorks[1].status, 'delivered')
+  assert.deepEqual(bot.continuous.stages.map(s => s.progressCount), [0, 1])
+})
+
+test('36. W64-02: custom gate kinds matching Object.prototype keys do not throw and enforce kind-scoped approval', async (t) => {
+  const h = await startHost(t)
+  await h.tool('continuous_run', {
+    action: 'start',
+    title: 'Prototype-safe custom gates',
+    objective: 'Accept custom gate kinds without prototype lookup bugs',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'Check custom gates', acceptance: 'Done' }],
+  }, 'driver')
+
+  for (const kind of ['constructor', 'toString', '__proto__', 'valueOf', 'hasOwnProperty']) {
+    assert.equal(isExplicitGateApprovalText('Approve merge', { id: 'gate_proto', kind }), false)
+    assert.equal(isExplicitGateApprovalText('Ship it', { id: 'gate_proto', kind }), false)
+    assert.equal(isExplicitGateApprovalText(`Approve ${kind}`, { id: 'gate_proto', kind }), true)
+
+    const gated = await h.tool('continuous_run', { action: 'gate', kind, reason: `Approve custom ${kind} gate?` }, 'driver')
+    assert.match(gated, new RegExp(`Waiting on gate \\(${kind}\\)`))
+    // Even with an unrelated open ask_user question, continuousUserMessage must not throw.
+    await h.tool('ask_user', { question: 'Unrelated?', options: [{ label: 'Yes' }, { label: 'No' }] }, 'driver')
+    h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Approve merge' }] })
+    assert.equal(h.rt.botOf('driver').continuous.gateApproval, undefined)
+    assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: 'wrong kind' }, 'driver'), /Cannot self-approve gate/)
+
+    h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: `Approve ${kind}` }] })
+    assert.equal(h.rt.botOf('driver').continuous.gateApproval?.gateId, h.rt.botOf('driver').continuous.pendingGate.id)
+    assert.match(await h.tool('continuous_run', { action: 'approve_gate', note: `approved ${kind}` }, 'driver'), new RegExp(`Gate \\(${kind}\\) approved`))
+  }
 })

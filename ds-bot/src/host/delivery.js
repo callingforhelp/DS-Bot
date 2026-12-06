@@ -573,6 +573,12 @@ export function install(rt) {
     const recipient = rt.botOf(toId)
     if (recipient === undefined) return args
     const room = rt.roomOf(routing?.roomId ?? roomId ?? fromRoomId)
+    if (queuedReplay !== undefined) {
+      const continuousCheck = rt.continuousVerifyReplay?.(queuedReplay)
+      if (continuousCheck?.ok === false) {
+        throw new BotResponseRefusal(continuousCheck.reason ?? 'stale-run-reservation', recipient, rt.botOf(sender), room)
+      }
+    }
     const result = isResult(role, args.resultFrom) || routing?.result === true
     if (result && rt.ledger.records(pairBook(sender, toId)).some(record => record.event === 'delivered' && record.id === exchangeId && record.passive)) {
       return { ...args, passive: true }

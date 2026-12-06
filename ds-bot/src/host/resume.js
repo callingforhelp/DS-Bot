@@ -372,11 +372,12 @@ export function install(rt) {
       // obligation is visible to unreadOf (batch liveness, room reports) while the policy
       // gate runs, and a turn taking it up or a crash mid-send never loses track of it.
       const at = Date.now()
+      const { beforeEnqueue: _beforeEnqueue, ...persistedArgs } = noted
       const waiting = queued[sessionId] ?? []
       const idx = waiting.findIndex(item => item.args?.exchangeId === noted.exchangeId)
-      const note = { at, args: noted }
+      const note = { at, args: persistedArgs }
       queued = { ...queued, [sessionId]: idx === -1 ? [...waiting, note] : waiting.with(idx, note) }
-      coord?.upsertDelivery?.(sessionId, noted, at)
+      coord?.upsertDelivery?.(sessionId, persistedArgs, at)
       persist()
       const retryRouting = repeat ? failed.get(key) : undefined
       let authorized
@@ -398,12 +399,13 @@ export function install(rt) {
       }
       if (authorized.routing !== undefined) {
         noted.routing = authorized.routing
-        const noteWithRouting = { at, args: noted }
+        persistedArgs.routing = authorized.routing
+        const noteWithRouting = { at, args: persistedArgs }
         const current = queued[sessionId] ?? []
         const atIdx = current.findIndex(item => item.args?.exchangeId === noted.exchangeId)
         if (atIdx !== -1) {
           queued = { ...queued, [sessionId]: current.with(atIdx, noteWithRouting) }
-          coord?.upsertDelivery?.(sessionId, noted, at)
+          coord?.upsertDelivery?.(sessionId, persistedArgs, at)
         }
       }
       try {
@@ -637,7 +639,7 @@ export function install(rt) {
         || (args.role === 'answer' && workState !== 'open')
       )
       if (isSilent || cancelled || staleWorkState) {
-        forgetQueued(args.exchangeId)
+        forgetQueued(args.exchangeId, args.routing?.key)
         continue
       }
       fresh.push(item)
@@ -661,16 +663,28 @@ export function install(rt) {
       const dest = target.sessionId
       if (!agents.has(dest)) agents.set(dest, await rt.resolveAgent(dest))
       const agent = agents.get(dest)
+      const dropStaleContinuous = () => {
+        for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
+          if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
+        }
+        forgetQueued(args.exchangeId, args.routing?.key)
+        void rt.continuousReleaseDispatch?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
+        if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
+      }
+      if (taken?.has(args.exchangeId) === true) {
+        forgetQueued(args.exchangeId)
+        continue
+      }
       const inInbox = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].some(m =>
         m?.source?.exchangeId === args.exchangeId
         && (m.source.role === undefined || receiptKeyOf(m.source) === receiptKeyOf(args)),
       )
       if (inInbox) {
-        active.add(dest)
-        continue
-      }
-      if (taken?.has(args.exchangeId) === true) {
-        forgetQueued(args.exchangeId)
+        if (rt.continuousVerifyReplay?.(args)?.ok === false) {
+          dropStaleContinuous()
+        } else {
+          active.add(dest)
+        }
         continue
       }
       const destEvidence = await readEvidence(dest)
@@ -679,6 +693,10 @@ export function install(rt) {
         || (origEvidence.status === 'ok' && origEvidence.events.some(ev => eventMatchesReceipt(ev, args)))
       if (alreadyConsumed) {
         forgetQueued(args.exchangeId)
+        continue
+      }
+      if (rt.continuousVerifyReplay?.(args)?.ok === false) {
+        dropStaleContinuous()
         continue
       }
       if (destEvidence.status === 'error' || origEvidence.status === 'error') {
@@ -715,10 +733,17 @@ export function install(rt) {
             if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
           }
           forgetQueued(args.exchangeId, args.routing?.key)
+          if (args.continuousRunId !== undefined || args.continuousReservationId !== undefined) {
+            void rt.continuousReleaseDispatch?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
+          }
           if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
         } else {
           rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error)
         }
+        continue
+      }
+      if (authorizedResend === undefined) {
+        dropStaleContinuous()
         continue
       }
       if (authorizedResend.passive === true) {
@@ -727,10 +752,39 @@ export function install(rt) {
         }
         forgetQueued(args.exchangeId, args.routing?.key)
       }
-      const ok = await deliver(authorizedResend)
-        .then(() => true, (error) => { rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error); return false })
+      if (rt.continuousVerifyReplay?.(args)?.ok === false) {
+        dropStaleContinuous()
+        continue
+      }
+      const verifyContinuousReplay = () => {
+        const check = rt.continuousVerifyReplay?.(args)
+        if (check?.ok === false) {
+          throw Object.assign(new Error(check.message ?? 'Stale continuous replay'), { code: check.reason ?? 'stale-run-reservation', delivered: false, continuousRejected: true })
+        }
+      }
+      const ok = await deliver({ ...authorizedResend, beforeEnqueue: verifyContinuousReplay })
+        .then(() => true, (error) => {
+          if (error?.continuousRejected === true) {
+            dropStaleContinuous()
+            return false
+          }
+          rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error)
+          return false
+        })
       if (ok) {
         active.add(dest)
+        if (args.continuousRunId !== undefined || args.continuousReservationId !== undefined) {
+          rt.continuousNoteDispatch?.(args.fromId, {
+            ...(args.continuousReservationId ? { reservationId: args.continuousReservationId } : {}),
+            ...(args.continuousRunId ? { runId: args.continuousRunId } : {}),
+            ...(args.continuousStageId !== undefined ? { stageId: args.continuousStageId } : {}),
+            exchangeId: args.exchangeId,
+            ...(args.workRef ? { ref: args.workRef } : {}),
+            toBotId: args.toId,
+            routing: authorizedResend.routing ?? args.routing,
+            toUser: args.audience === 'user',
+          })
+        }
       }
     }
     return active
