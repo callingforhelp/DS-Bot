@@ -61,9 +61,10 @@ Customer-only `support_policy` has `search` and `escalate` actions. Search accep
 `query` and returns up to three `{id, version, title, text}` snippets. The shared
 lexical scorer uses character bigrams and Latin words; a scorer can be injected
 without changing the contract. There are no embeddings. Customer prompts require
-cited snippets for policy answers and escalation when none apply. Each customer
-turn has a case-bank record with retrieved `{id, version, sha}` provenance. Native
-tool searches add to that turn only. Published routing-rule items augment the
+cited snippets for policy answers and escalation when none apply. The host checks
+`[id@version]` markers against snippets returned in that turn and removes the
+markers before delivery. The case bank records retrieved and cited
+`{id, version, sha}` separately. Published routing-rule items augment the
 existing triage recall rules; legacy triage routing configuration is unchanged.
 
 ## Host reply gate

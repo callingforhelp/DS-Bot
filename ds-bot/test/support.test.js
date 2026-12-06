@@ -143,13 +143,28 @@ test('retrieval records only this customer turn citations; customer tool output 
   await s.begin('customer-A', 'hello')
   const snippets = await s.support.search('customer-A', 'refund 退款')
   assert.deepEqual(Object.keys(snippets[0]).sort(), ['id', 'text', 'title', 'version'])
-  await s.finish('customer-A', 'cited answer')
+  await s.finish('customer-A', 'cited answer [example-refund@1]')
   await s.begin('customer-B', 'hello')
   await s.finish('customer-B', 'hello B')
   const cases = await s.bank.supportCases()
   assert.deepEqual(cases[0].provenance, [{ id: 'example-refund', version: '1', sha: null }])
+  assert.deepEqual(cases[0].support.citations, cases[0].provenance)
+  assert.equal(cases[0].support.draft, 'cited answer')
+  assert.ok(s.delivered.every(entry => !entry.text.includes('[example-refund@1]')))
   assert.deepEqual(cases[1].provenance, [])
   assert.ok(s.delivered.some(entry => entry.customer === 'customer-B' && entry.text === 'hello B'))
+})
+
+test('successful policy search does not clear missing or incorrect citations', async t => {
+  const s = runtime(t)
+  for (const [id, answer] of [['customer-A', 'Eligible.'], ['customer-B', 'Eligible. [example-refund@99]']]) {
+    await s.begin(id, 'hello')
+    await s.support.search(id, 'refund 退款')
+    await s.finish(id, answer)
+  }
+  const cases = await s.bank.supportCases()
+  assert.ok(cases.every(entry => entry.support.status === 'pending' && entry.support.triggers.includes('missing_policy_citation')))
+  assert.ok(s.delivered.every(entry => entry.text === SUPPORT_HOLDING))
 })
 
 for (const action of ['approve', 'edit', 'reject', 'replace']) test(`${action} holds the draft, prevents customer approval and sends only staff-authorized text to A`, async t => {

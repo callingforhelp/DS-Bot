@@ -53,6 +53,8 @@ export function supportRisk(text, policies, config = {}) {
 }
 
 const provenance = items => [...new Map(items.map(item => [`${item.id}:${item.version}:${item.sha}`, { id: item.id, version: item.version, sha: item.sha }])).values()]
+const citationToken = /\[([a-zA-Z0-9][a-zA-Z0-9._-]{0,99})@([^\]\r\n]{1,64})\]/g
+export const stripSupportCitations = text => text.replace(citationToken, '').trim()
 const reviewable = status => ['pending', 'rejected', 'undeliverable', 'delivery_unknown'].includes(status)
 const needsReplyReview = state => state.record.support.triggers.some(trigger => trigger !== 'vote_handoff')
 const policyQuestion = text => /policy|warranty|refund|compensation|concession|return policy|政策|保修|退货|退款|赔偿|补偿|让利|运费/i.test(text)
@@ -107,7 +109,7 @@ export function createSupport(rt, bank, options = {}) {
         id: randomUUID(), created: Date.now(), summary: String(text).slice(0, 4000), customer_source: identity,
         provenance: provenance(policies),
         support: { session_id: sessionId, bot_id: botId, origin, status: 'collecting', draft: '', draft_version: 0, triggers: supportRisk(text, policies, knowledge.config()), decisions: [] },
-      }, policies, bodies: [], cards: new Map(), searched: false }
+      }, policies, bodies: [], cards: new Map(), snippets: new Map() }
       const triggers = unavailable ? ['lookup_unavailable'] : []
       if (policyQuestion(text) && !policies.length) triggers.push('no_applicable_policy')
       if (/\b(?:order|refunds?)\b|订单|退款/i.test(text)) {
@@ -134,7 +136,7 @@ export function createSupport(rt, bank, options = {}) {
     let items
     try { items = knowledge.search(query) } catch (error) { await addTriggers(state, ['lookup_unavailable']); throw error }
     state.policies = [...state.policies, ...items]
-    state.searched ||= items.length > 0
+    for (const item of items) state.snippets.set(`${item.id}@${item.version}`, item)
     await update(state, entry => { entry.provenance = provenance([...entry.provenance, ...items]); return entry })
     await addTriggers(state, [...supportRisk(`${state.record.summary}\n${query}`, state.policies, knowledge.config()), ...(!items.length ? ['no_applicable_policy'] : [])])
     return items.map(({ id, version, title, text }) => ({ id, version, title, text }))
@@ -145,6 +147,19 @@ export function createSupport(rt, bank, options = {}) {
     if (votes !== undefined) await update(state, entry => { entry.votes = votes; return entry })
     await addTriggers(state, triggers)
   })
+  const verifyCitations = async (state, text, isAnswer) => {
+    const citations = []
+    let invalid = false
+    const visible = text.replace(citationToken, (_, id, version) => {
+      const item = state.snippets.get(`${id}@${version}`)
+      if (item) citations.push(item)
+      else invalid = true
+      return ''
+    }).trim()
+    const required = policyQuestion(text) || (isAnswer && (policyQuestion(state.record.summary) || state.snippets.size > 0))
+    if (invalid || (required && !citations.length)) await addTriggers(state, [state.snippets.size ? 'missing_policy_citation' : 'no_applicable_policy'])
+    return { visible, citations: provenance(citations) }
+  }
   const capture = (sessionId, text) => {
     void locked(sessionId, async () => {
       const state = stateOf(sessionId)
@@ -152,7 +167,6 @@ export function createSupport(rt, bank, options = {}) {
       state.bodies.push(String(text))
       if (state.bodies.join('\n\n').length > 64_000) { state.bodies = [state.bodies.join('\n\n').slice(0, 64_000)]; await addTriggers(state, ['draft_too_long']) }
       await addTriggers(state, supportRisk(text, state.policies, knowledge.config()))
-      if (policyQuestion(`${state.record.summary}\n${text}`) && (!state.searched || !state.record.provenance.length)) await addTriggers(state, ['no_applicable_policy'])
       await update(state, entry => {
         if (entry.support.status !== 'pending') entry.support.status = 'collecting'
         entry.support.draft = state.bodies.join('\n\n')
@@ -170,8 +184,9 @@ export function createSupport(rt, bank, options = {}) {
   const finish = sessionId => locked(sessionId, async () => {
     const state = stateOf(sessionId)
     if (!state || (!state.bodies.length && state.record.support.status !== 'collecting')) return
-    const draft = state.bodies.join('\n\n')
+    const { visible: draft, citations } = await verifyCitations(state, state.bodies.join('\n\n'), true)
     state.bodies = []
+    await update(state, entry => { entry.support.citations = citations; entry.support.draft = draft; return entry })
     if (needsReplyReview(state)) {
       await update(state, entry => { entry.support.status = 'pending'; return entry })
       await syncCards()
@@ -187,11 +202,12 @@ export function createSupport(rt, bank, options = {}) {
     if (!state) return true
     if (state.cards.get(id) === text) return true
     await addTriggers(state, supportRisk(text, state.policies, knowledge.config()))
-    if (policyQuestion(text) && (!state.searched || !state.record.provenance.length)) await addTriggers(state, ['no_applicable_policy'])
+    const { visible, citations } = await verifyCitations(state, text, false)
     if (!state.record.support.triggers.length) return false
     state.cards.set(id, text)
     await update(state, entry => {
-      entry.support.draft = text
+      entry.support.draft = visible
+      entry.support.citations = citations
       entry.support.draft_version++
       entry.support.status = 'pending'
       entry.support.question = { sessionId, id: id.slice(2) }

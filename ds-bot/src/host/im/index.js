@@ -9,6 +9,7 @@ import { replaceFile } from '../files.js'
 import { viewCardText } from '../parts.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { isSilentTurnText, REPLY_KIND, SOURCE_KIND } from '../constants.js'
+import { stripSupportCitations } from '../support.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
 import { adapters } from './platforms/index.js'
@@ -1711,7 +1712,7 @@ export function install(rt) {
           continue
         }
         if (rt.state.questions[sessionId]?.id !== question.id) continue
-        await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.question(cardSpeaker(sessionId, bot), question), buttons, true)
+        await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], customer ? stripSupportCitations(body) : body, buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
       for (const entry of rt.approvalsView?.() ?? []) {
