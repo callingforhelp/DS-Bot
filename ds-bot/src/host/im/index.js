@@ -13,6 +13,7 @@ import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
 import { adapters } from './platforms/index.js'
 import { summarizeStep } from './step.js'
+import { customerAttachmentEvidence } from './attachment-evidence.js'
 import { imText } from './texts.js'
 import { CustomerFailures } from './customer-failures.js'
 import { readWecomEnv } from './env.js'
@@ -1435,9 +1436,10 @@ export function install(rt) {
         const said = quoted === undefined ? effectiveBody : composeQuoted(effectiveBody, quoted)
         if (said !== '') content.push({ type: 'text', text: said })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
+        if (customer) content.push(...await customerAttachmentEvidence(msg))
         const env = await envFor(conn)
         for (const file of msg.files ?? []) {
-          const summary = summarizeStep(file.name, file.data)
+          const summary = customer ? '' : summarizeStep(file.name, file.data)
           if (summary) content.push({ type: 'text', text: summary })
           try {
             const receiptId = await env.uploadFile(uploadTo, file)
