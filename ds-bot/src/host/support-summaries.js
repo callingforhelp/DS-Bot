@@ -185,7 +185,7 @@ export async function ensureSupportSchedules(rt, options = {}) {
   const timeZone = typeof options.time_zone === 'string' && options.time_zone.trim() ? options.time_zone.trim() : 'Asia/Shanghai'
   const dailyTime = typeof options.daily_time === 'string' && options.daily_time.trim() ? options.daily_time.trim() : '09:00'
   const weeklyTime = typeof options.weekly_time === 'string' && options.weekly_time.trim() ? options.weekly_time.trim() : '09:30'
-  const weeklyWeekdays = Array.isArray(options.weekly_weekdays) && options.weekly_weekdays.length ? options.weekly_weekdays : ['mon']
+  const weeklyWeekdays = Array.isArray(options.weekly_weekdays) && options.weekly_weekdays.length ? options.weekly_weekdays : [1]
 
   const specs = [
     {
