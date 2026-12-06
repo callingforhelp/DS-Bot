@@ -476,7 +476,7 @@ export function install(rt) {
   let noticeRetryTimer
   let noticeRetryAttempts = 0
   const retryDeferredNotices = () => {
-    for (const [key, entry] of [...deferredNotices]) {
+    for (const [key, entry] of Array.from(deferredNotices)) {
       if (settledNoticeIds.has(key)) {
         deferredNotices.delete(key)
         continue
@@ -488,7 +488,7 @@ export function install(rt) {
       }
       deferredNotices.delete(key)
       try {
-        sessionEventHandler?.(entry.session, entry.event, { invocation: entry.invocation })
+        sessionEventHandler?.(entry.session, entry.event, { invocation: entry.invocation, continuousOwner: entry.continuousOwner })
       } catch (error) {
         rt.warn?.('ds-bot: settling a deferred notice failed: %s', error)
       }
@@ -506,7 +506,11 @@ export function install(rt) {
     }, delay)
     noticeRetryTimer?.unref?.()
   }
+  // A state snapshot is a point a reload can come back to: ids that could not be written
+  // earlier are written before it, not left to the timer or the stop hook (CM-9DCF-05).
+  const offSaved = rt.onSaved?.(() => { if (deferredNotices.size > 0) retryDeferredNotices() })
   ctx.effect(() => () => {
+    offSaved?.()
     if (noticeRetryTimer !== undefined) clearTimeout(noticeRetryTimer)
     noticeRetryTimer = undefined
     retryDeferredNotices()
@@ -1757,7 +1761,10 @@ export function install(rt) {
           const pendingInvocation = findSubagentInvocationForNotice(id, source.senderSessionId, undefined)
           const deferKey = `${id}\u0000${noticeMessageId}`
           if (pendingInvocation !== undefined && !deferredNotices.has(deferKey)) {
-            deferredNotices.set(deferKey, { session, event, invocation: pendingInvocation })
+            // The owner is taken now, while it is the one this notice belongs to: a replacement
+            // on the same child id must not be credited when the retry runs (W118-01).
+            const { continuousOwner: pendingOwner } = resolveSubagentContinuousOwner(id, source.senderSessionId, pendingInvocation.subagentRunId)
+            deferredNotices.set(deferKey, { session, event, invocation: pendingInvocation, continuousOwner: pendingOwner })
             scheduleNoticeRetry()
           }
         }
@@ -1794,7 +1801,10 @@ export function install(rt) {
               }
             } else {
               const effectiveSettledRunId = settledSubagentRunId ?? settledInvocation?.subagentRunId
-              const { activeChild, activeMatchesRun, continuousOwner } = resolveSubagentContinuousOwner(id, childId, effectiveSettledRunId)
+              const resolvedOwner = resolveSubagentContinuousOwner(id, childId, effectiveSettledRunId)
+              const { activeChild, activeMatchesRun } = resolvedOwner
+              // A retried notice keeps the owner it was deferred with (W118-01).
+              const continuousOwner = bound !== undefined && 'continuousOwner' in bound ? bound.continuousOwner : resolvedOwner.continuousOwner
               const history = subagentHistoryOf(id, childId)
               const matchesActive = unmatchedSettledRun ? false : (settledInvocation !== undefined
                 ? (activeChild === undefined || settledInvocation === history?.at(-1) || (settledInvocation.subagentRunId !== undefined && settledInvocation.subagentRunId === activeChild.subagentRunId))
