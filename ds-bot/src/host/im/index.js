@@ -2572,7 +2572,7 @@ export function install(rt) {
     for (const item of rt.displayItems(session.id, [event])) {
       if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
       if (origin === undefined) {
-        warnWithheldOrigin(session.id)
+        if (!rt.customerIdentityOf?.(session.id)?.connId?.startsWith('website:')) warnWithheldOrigin(session.id)
         continue
       }
       const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')
@@ -2583,7 +2583,7 @@ export function install(rt) {
       }
       sendReply(origin, body, { sessionId: session.id, botId })
     }
-    if (customerTask && event.type === 'turn/end' && rt.support) {
+    if (customerTask && origin !== undefined && event.type === 'turn/end' && rt.support) {
       void trackOutbound(rt.support.finish(session.id).catch(error => rt.warn('ds-bot: customer draft delivery failed: %s', error.message)))
     }
   })

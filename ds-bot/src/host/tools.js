@@ -23,6 +23,7 @@ import { checkShownView, showViewDescription, showViewParameters } from 'deep-vi
 import { triageBank } from './triage.js'
 import { createSupport } from './support.js'
 import { createSupportChannels } from './support-channels.js'
+import { createSupportWeb } from './support-web.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -102,10 +103,12 @@ export function install(rt) {
   }, rt)
   rt.supportChannels ??= createSupportChannels()
   rt.support = createSupport(rt, triage)
+  rt.supportWeb = createSupportWeb(rt)
   rt.syncTriageHandoffs = rt.support.syncQueue
   ctx.effect(() => {
     let active = true
     const failed = error => rt.warn('ds-bot: support queue sync failed: %s', error.message)
+    const offWeb = rt.supportWeb.installEvents()
     const off = rt.onSaved(() => {
       if (rt.support.hasPendingCards() || triage.hasPendingHandoffs?.()) void rt.support.syncQueue().catch(failed)
     })
@@ -120,7 +123,7 @@ export function install(rt) {
       }
       return undefined
     }).catch(failed)
-    return async () => { active = false; off(); await rt.support.idle(); await triage.idle() }
+    return async () => { active = false; off(); offWeb(); await rt.support.idle(); await triage.idle() }
   }, 'ds-bot: triage handoffs')
   rt.teamTools.push(defineTool({
     name: 'support_policy',
