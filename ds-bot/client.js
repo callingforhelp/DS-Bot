@@ -312,7 +312,7 @@ var JA = {
   "Private Bots (excluded by default)": "プライベート Bot（既定で除外）",
   "Confirm granting this token access to selected private Bots.": "選択したプライベート Bot へのアクセス権をこのトークンに付与することを確認します。",
   "Scopes": "スコープ",
-  "Confirm granting high-risk permissions (approval or team management).": "高リスク権限（承認またはチーム管理）の付与を確認します。",
+  "Confirm granting the selected high-risk permissions.": "選択した高リスク権限の付与を確認します。",
   "Expires in days (optional)": "有効期限（日数・任意）",
   "Max concurrent runs": "最大同時実行数",
   "Requests / min": "1分あたりのリクエスト上限",
@@ -4074,7 +4074,7 @@ var KO = {
   "Private Bots (excluded by default)": "비공개 Bot (기본 제외)",
   "Confirm granting this token access to selected private Bots.": "선택한 비공개 Bot에 대한 접근 권한을 이 토큰에 부여함을 확인합니다.",
   "Scopes": "권한 범위",
-  "Confirm granting high-risk permissions (approval or team management).": "고위험 권한(승인 또는 팀 관리) 부여를 확인합니다.",
+  "Confirm granting the selected high-risk permissions.": "선택한 고위험 권한 부여를 확인합니다.",
   "Expires in days (optional)": "만료 일수 (선택)",
   "Max concurrent runs": "최대 동시 실행 수",
   "Requests / min": "분당 요청 제한",
@@ -7881,7 +7881,7 @@ var ES = {
   "Private Bots (excluded by default)": "Bots privados (excluidos por defecto)",
   "Confirm granting this token access to selected private Bots.": "Confirmar acceso de este token a los Bots privados seleccionados.",
   "Scopes": "Permisos",
-  "Confirm granting high-risk permissions (approval or team management).": "Confirmar la concesión de permisos de alto riesgo (aprobación o gestión del equipo).",
+  "Confirm granting the selected high-risk permissions.": "Confirmar la concesión de los permisos de alto riesgo seleccionados.",
   "Expires in days (optional)": "Expira en días (opcional)",
   "Max concurrent runs": "Ejecuciones simultáneas máx.",
   "Requests / min": "Solicitudes / min",
@@ -11688,7 +11688,7 @@ var FR = {
   "Private Bots (excluded by default)": "Bots privés (exclus par défaut)",
   "Confirm granting this token access to selected private Bots.": "Confirmer l’accès de ce jeton aux Bots privés sélectionnés.",
   "Scopes": "Portées",
-  "Confirm granting high-risk permissions (approval or team management).": "Confirmer l’octroi de permissions à haut risque (approbation ou gestion d’équipe).",
+  "Confirm granting the selected high-risk permissions.": "Confirmer l’octroi des permissions à haut risque sélectionnées.",
   "Expires in days (optional)": "Expire dans (jours, facultatif)",
   "Max concurrent runs": "Exécutions simultanées max",
   "Requests / min": "Requêtes / min",
@@ -15450,7 +15450,7 @@ var DE = {
   "Private Bots (excluded by default)": "Private Bots (standardmäßig ausgeschlossen)",
   "Confirm granting this token access to selected private Bots.": "Zugriff dieses Tokens auf ausgewählte private Bots bestätigen.",
   "Scopes": "Berechtigungen",
-  "Confirm granting high-risk permissions (approval or team management).": "Erteilung von Hochrisiko-Berechtigungen (Freigabe oder Teamverwaltung) bestätigen.",
+  "Confirm granting the selected high-risk permissions.": "Erteilung der ausgewählten Hochrisiko-Berechtigungen bestätigen.",
   "Expires in days (optional)": "Läuft ab in Tagen (optional)",
   "Max concurrent runs": "Max. gleichzeitige Läufe",
   "Requests / min": "Anfragen / Min.",
@@ -20177,7 +20177,7 @@ var ZH = {
   "Private Bots (excluded by default)": "隐私 Bot（默认排除）",
   "Confirm granting this token access to selected private Bots.": "确认授予此令牌访问所选隐私 Bot 的权限。",
   Scopes: "能力域",
-  "Confirm granting high-risk permissions (approval or team management).": "确认授予高危权限（审批或团队管理）。",
+  "Confirm granting the selected high-risk permissions.": "确认授予所选的高危权限。",
   "Expires in days (optional)": "过期天数（可选）",
   "Max concurrent runs": "最大并发 Run",
   "Requests / min": "每分钟请求上限",
@@ -56583,7 +56583,8 @@ var SCOPE_ITEMS = [
   { id: "event:ingest", label: "event:ingest", highRisk: false },
   { id: "memory:write", label: "memory:write", highRisk: false },
   { id: "approval", label: "approval", highRisk: true },
-  { id: "team:manage", label: "team:manage", highRisk: true }
+  { id: "team:manage", label: "team:manage", highRisk: true },
+  { id: "support:admin", label: "support:admin", highRisk: true }
 ];
 function isLoopback(host) {
   const clean = String(host ?? "").trim().toLowerCase();
@@ -56696,7 +56697,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
   const toggleItem = (list, setter, id) => {
     setter(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   };
-  const hasHighRisk = scopes.includes("approval") || scopes.includes("team:manage");
+  const hasHighRisk = SCOPE_ITEMS.some((item) => item.highRisk && scopes.includes(item.id));
   const submitToken = async () => {
     if (busy || readOnly) return;
     const payload = {
@@ -56960,7 +56961,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
             "label",
             { className: "bt-api-warn-check" },
             (0, import_react56.createElement)("input", { type: "checkbox", checked: confirmHighRisk, onChange: (e) => setConfirmHighRisk(e.target.checked) }),
-            (0, import_react56.createElement)("span", null, t("Confirm granting high-risk permissions (approval or team management)."))
+            (0, import_react56.createElement)("span", null, t("Confirm granting the selected high-risk permissions."))
           ) : null
         ),
         (0, import_react56.createElement)(

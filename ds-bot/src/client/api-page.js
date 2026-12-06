@@ -24,6 +24,7 @@ const SCOPE_ITEMS = [
   { id: 'memory:write', label: 'memory:write', highRisk: false },
   { id: 'approval', label: 'approval', highRisk: true },
   { id: 'team:manage', label: 'team:manage', highRisk: true },
+  { id: 'support:admin', label: 'support:admin', highRisk: true },
 ]
 
 function isLoopback(host) {
@@ -153,7 +154,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
     setter(list.includes(id) ? list.filter(x => x !== id) : [...list, id])
   }
 
-  const hasHighRisk = scopes.includes('approval') || scopes.includes('team:manage')
+  const hasHighRisk = SCOPE_ITEMS.some(item => item.highRisk && scopes.includes(item.id))
 
   const submitToken = async () => {
     if (busy || readOnly) return
@@ -347,7 +348,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
           hasHighRisk
             ? h('label', { className: 'bt-api-warn-check' },
               h('input', { type: 'checkbox', checked: confirmHighRisk, onChange: e => setConfirmHighRisk(e.target.checked) }),
-              h('span', null, t('Confirm granting high-risk permissions (approval or team management).')))
+              h('span', null, t('Confirm granting the selected high-risk permissions.')))
             : null),
         h('div', { className: 'bt-api-limits' },
           h('label', { className: 'bt-api-field' },

@@ -182,7 +182,7 @@ export const JA = {
   "Private Bots (excluded by default)": "プライベート Bot（既定で除外）",
   "Confirm granting this token access to selected private Bots.": "選択したプライベート Bot へのアクセス権をこのトークンに付与することを確認します。",
   "Scopes": "スコープ",
-  "Confirm granting high-risk permissions (approval or team management).": "高リスク権限（承認またはチーム管理）の付与を確認します。",
+  "Confirm granting the selected high-risk permissions.": "選択した高リスク権限の付与を確認します。",
   "Expires in days (optional)": "有効期限（日数・任意）",
   "Max concurrent runs": "最大同時実行数",
   "Requests / min": "1分あたりのリクエスト上限",

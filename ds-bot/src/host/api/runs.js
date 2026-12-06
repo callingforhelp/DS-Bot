@@ -387,7 +387,7 @@ export function createRunCoordinator(rt, auth) {
     // 2. Open ask_user question cards
     for (const sid of sessionIds) {
       const q = rt.own(state.questions, sid)
-      if (q !== undefined) {
+      if (q !== undefined && q.supportDraft === undefined) {
         return {
           kind: 'question',
           actionId: q.id,
@@ -1158,11 +1158,14 @@ export function createRunCoordinator(rt, auth) {
     }
 
     if (action.kind === 'question') {
+      const question = rt.own(state.questions, action.sessionId)
+      if (question.supportDraft !== undefined) {
+        return { ok: false, status: 403, code: 'api/action-not-permitted', message: 'Support drafts must be answered through the support admin API or by staff in the app' }
+      }
       if (!principal.hasScope('message')) {
         return { ok: false, status: 403, code: 'api/scope-required', message: 'The "message" scope is required to answer questions' }
       }
       let normalized = body.answer
-      const question = rt.own(state.questions, action.sessionId)
       const labels = new Set((question.options ?? []).map(opt => typeof opt === 'string' ? opt : opt?.label).filter(label => typeof label === 'string'))
       const customAllowed = question.allowCustom === true || labels.size === 0
       if (typeof normalized === 'string') {

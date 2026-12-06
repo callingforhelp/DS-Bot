@@ -1090,7 +1090,7 @@ const ZH = {
   'Private Bots (excluded by default)': '隐私 Bot（默认排除）',
   'Confirm granting this token access to selected private Bots.': '确认授予此令牌访问所选隐私 Bot 的权限。',
   Scopes: '能力域',
-  'Confirm granting high-risk permissions (approval or team management).': '确认授予高危权限（审批或团队管理）。',
+  'Confirm granting the selected high-risk permissions.': '确认授予所选的高危权限。',
   'Expires in days (optional)': '过期天数（可选）',
   'Max concurrent runs': '最大并发 Run',
   'Requests / min': '每分钟请求上限',

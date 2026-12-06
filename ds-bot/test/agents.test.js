@@ -393,7 +393,7 @@ test('TEAM_TOOLS names exactly the tools ds-bot defines for Bot sessions', async
   // read_browser exists only in the Desktop profile; the flag stands in for it.
   const { stop } = start(TEAM, { config: { browser: true } })
   t.after(stop)
-  assert.deepEqual(rt.teamTools.map(d => d.name).sort(), [...TEAM_TOOLS, ...CLOUD_TOOLS].filter(name => name !== 'read_document').sort())
+  assert.deepEqual(rt.teamTools.map(d => d.name).sort(), [...TEAM_TOOLS, ...CLOUD_TOOLS, 'support_policy'].filter(name => name !== 'read_document').sort())
 })
 
 test('agent-session honors a known workspace and falls back to the team workspace', async (t) => {

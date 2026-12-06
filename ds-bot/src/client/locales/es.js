@@ -182,7 +182,7 @@ export const ES = {
   "Private Bots (excluded by default)": "Bots privados (excluidos por defecto)",
   "Confirm granting this token access to selected private Bots.": "Confirmar acceso de este token a los Bots privados seleccionados.",
   "Scopes": "Permisos",
-  "Confirm granting high-risk permissions (approval or team management).": "Confirmar la concesión de permisos de alto riesgo (aprobación o gestión del equipo).",
+  "Confirm granting the selected high-risk permissions.": "Confirmar la concesión de los permisos de alto riesgo seleccionados.",
   "Expires in days (optional)": "Expira en días (opcional)",
   "Max concurrent runs": "Ejecuciones simultáneas máx.",
   "Requests / min": "Solicitudes / min",

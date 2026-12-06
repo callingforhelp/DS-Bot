@@ -165,7 +165,7 @@ test('missing PTC runtime starts the team with a logged, user-visible fallback d
 
 test('customer sessions stay native under code-only mode, including late customer ownership', async t => {
   const { ctx, agent, register } = await boot(t)
-  for (const name of ['triage_cases', 'ask_user', 'message_bot']) register(name)
+  for (const name of ['triage_cases', 'ask_user', 'message_bot', 'support_policy']) register(name)
   const scope = createScope(ctx, agent)
   agent.ctx = scope.ctx
   t.after(() => scope.dispose())
@@ -176,7 +176,7 @@ test('customer sessions stay native under code-only mode, including late custome
     installBotCodeMode(rt, { ctx: child, plugin: codeMode, config: Config({ mode: 'code-only' }) })
   } })
   await rt.scopeCodeMode(agent)
-  const expected = ['ask_user', 'message_bot', 'triage_cases']
+  const expected = ['ask_user', 'message_bot', 'support_policy', 'triage_cases']
   assert.deepEqual((await ctx.systemPrompt.assemble({ scope: agent })).tools.map(tool => tool.name).sort(), expected)
   for (const name of expected) assert.equal(content(await ctx.tools.execute({ calls: [call(name)], agent, signal: AbortSignal.timeout(5000) })), 'ok')
   customer = false

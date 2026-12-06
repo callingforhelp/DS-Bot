@@ -389,7 +389,9 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
       }
       if (sid && rt.own(state.questions, sid)) {
         const q = state.questions[sid]
-        pendingActions.push({ kind: 'question', actionId: q.id, sessionId: sid, summary: String(q.question ?? q.title ?? '') })
+        if (q.supportDraft === undefined) {
+          pendingActions.push({ kind: 'question', actionId: q.id, sessionId: sid, summary: String(q.question ?? q.title ?? '') })
+        }
       }
       if (sid && rt.own(state.views, sid)) {
         const v = state.views[sid]
@@ -1060,6 +1062,41 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
     const id = segments[2] ? decodePath(segments[2]) : undefined
     const sub = segments[3]
     const subId = segments[4] ? decodePath(segments[4]) : undefined
+
+    if (resource === 'support') {
+      if (segments[2] !== 'admin') {
+        requireScope(principal, 'support:customer')
+        throw httpError(404, 'api/not-found', 'Public support API is reserved for a later release')
+      }
+      requireScope(principal, 'support:admin')
+      const context = { staff: true, actor: `api:${principal.keyId}`, canAccessBot: botId => principal.canAccessBot(botId) }
+      const collection = segments[3]
+      const kind = segments[4] ? decodePath(segments[4]) : undefined
+      const itemId = segments[5] ? decodePath(segments[5]) : undefined
+      const action = segments[6]
+      let operation, args = {}
+      if (collection === 'items') {
+        args = { kind, id: itemId }
+        if (method === 'GET' && segments.length === 4) operation = 'list'
+        else if (method === 'GET' && segments.length === 6) operation = 'get'
+        else if (segments.length === 6 && ['POST', 'PATCH', 'DELETE'].includes(method)) operation = { POST: 'create', PATCH: 'update', DELETE: 'retire' }[method]
+        else if (method === 'POST' && segments.length === 7 && ['submit', 'publish', 'retire', 'rollback'].includes(action)) operation = action
+      } else if (collection === 'reindex' && method === 'POST' && segments.length === 4) operation = 'reindex'
+      else if (collection === 'escalations') {
+        if (method === 'GET' && segments.length === 4) operation = 'escalations'
+        else if (method === 'POST' && segments.length === 6 && ['approve', 'edit', 'reject', 'replace', 'close'].includes(itemId)) {
+          operation = 'decide'
+          args = { id: kind, action: itemId }
+        }
+      }
+      if (!operation) throw httpError(404, 'api/not-found', 'Support admin endpoint not found')
+      if (method !== 'GET') args.body = await readJsonBody(req)
+      audit.targetKind = 'support'
+      audit.targetId = args.id
+      const result = await rt.support.admin(operation, args, context)
+      sendJson(res, operation === 'create' ? 201 : 200, result)
+      return true
+    }
 
     // Meta
     if (method === 'GET' && resource === 'health' && segments.length === 2) {
