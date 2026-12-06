@@ -310,7 +310,7 @@ test('customer routing uses isolated specialist sessions and rejects control arg
   assert.equal(deliveries.length, 2)
 })
 
-test('evaluation ballots use the same-agent model and leave case history, rule hits and grants alone', async t => {
+test('evaluation ballots use the intake model and leave case history, rule hits and grants alone', async t => {
   const s = await votingBank(t)
   s.customer('customer-A', { connId: 'wecom', chatKey: 'A' })
   await s.call({ action: 'judges', models: ['p/two', 'p/three'] }, 'staff')
@@ -326,7 +326,7 @@ test('evaluation ballots use the same-agent model and leave case history, rule h
   const result = await s.call(input, 'staff')
   assert.deepEqual(result, { routes: input.routes, votes: [
     { judge: 'p/two', valid: true, ...quote }, { judge: 'p/three', valid: true, ...quote },
-  ], baseline: { judge: 'p/one', valid: true, ...sales } })
+  ], intake_only: { judge: 'p/one', valid: true, ...sales } })
   assert.equal(s.calls.length, 3)
   assert.ok(s.calls.every(call => JSON.stringify(call.messages) === JSON.stringify(s.calls[0].messages)))
   assert.deepEqual(JSON.parse(s.calls[0].messages[0].content[0].text).recalled, { cases: [], rules: [] })
@@ -337,7 +337,7 @@ test('evaluation ballots use the same-agent model and leave case history, rule h
   await s.call({ action: 'judges', models: ['p/one', 'p/two'] }, 'staff')
   s.replies([sales, quote])
   const overlapping = await s.call(input, 'staff')
-  assert.deepEqual(overlapping.baseline, overlapping.votes[0])
+  assert.deepEqual(overlapping.intake_only, overlapping.votes[0])
   assert.equal(s.calls.length, 5)
 })
 
