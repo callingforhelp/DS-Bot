@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { replaceFile } from './files.js'
@@ -257,26 +257,6 @@ export function triageBank(home, writable = () => {}, rt) {
       const live = rt?.live?.get(context.sessionId)
       const turn = live?.turn
       const customerSource = customerSession ? rt.customerIdentityOf?.(context.sessionId) : undefined
-      const sameTurn = voted => voted !== undefined && voted.live === live && voted.turn === turn && voted.customerSession === customerSession
-        && voted.customerSource?.connId === customerSource?.connId && voted.customerSource?.chatKey === customerSource?.chatKey
-      let voteEntry
-      if (args.action === 'vote') {
-        if (live === undefined) turnVotes.delete(context.sessionId)
-        else {
-          let voted = turnVotes.get(context.sessionId)
-          if (!sameTurn(voted)) {
-            if (turnVotes.size >= MAX_CASES) turnVotes.delete(turnVotes.keys().next().value)
-            voted = { live, turn, customerSession, customerSource: { ...customerSource }, cases: new Map() }
-            turnVotes.set(context.sessionId, voted)
-          }
-          if (voted.cases.size >= MAX_RULES) { voted.overflow = true; voted.cases.clear() }
-          if (!voted.overflow) {
-            const summary = clean(args.summary)
-            voteEntry = { ambiguous: voted.cases.has(summary) }
-            voted.cases.set(summary, voteEntry)
-          }
-        }
-      }
       if (customerSession && args.action === 'vote') customerRouteGrants.delete(context.sessionId)
       writable()
       const cases = await read('cases.jsonl', [], true)
@@ -374,6 +354,7 @@ export function triageBank(home, writable = () => {}, rt) {
         const config = await read('config.json', { judges: [], threshold: 0.7 })
         const routes = args.routes ?? typesOf(config).map(entry => entry.type)
         result = await judgeVotes(rt, config, { ...args, routes }, context, await recall(config))
+        do { result.case_ref = randomBytes(9).toString('base64url') } while (turnVotes.has(result.case_ref))
         if (result.decision === 'route') {
           const type = typesOf(config).find(entry => entry.type === result.route)
           const target = type?.runtime === 'ds-bot' && type.target ? rt.findBot?.(type.target) : undefined
@@ -425,9 +406,9 @@ export function triageBank(home, writable = () => {}, rt) {
             : 'Do not dispatch automatically. Send the customer the warm Chinese holding reply; staff will handle this case from the Bot main chat.'
           result.holding_reply = '您好，已收到您的需求，正在为您安排专人跟进，请稍候。'
         }
-        if (voteEntry !== undefined) {
-          voteEntry.votes = compactVotes(result.votes)
-          voteEntry.decision = result.decision
+        if (live !== undefined) {
+          if (turnVotes.size >= MAX_CASES) turnVotes.delete(turnVotes.keys().next().value)
+          turnVotes.set(result.case_ref, { sessionId: context.sessionId, live, turn, customerSession, customerSource: { ...customerSource }, votes: compactVotes(result.votes), decision: result.decision })
         }
       } else if (args.action === 'recall') {
         result = await recall()
@@ -440,9 +421,10 @@ export function triageBank(home, writable = () => {}, rt) {
           if (!['route', 'handoff'].includes(args.decision)) throw new Error('decision must be route or handoff')
           entry.decision = args.decision
         }
-        const votedTurn = turnVotes.get(context.sessionId)
-        const voted = sameTurn(votedTurn) ? votedTurn.cases.get(entry.summary) : undefined
-        if (voted?.votes !== undefined && !voted.ambiguous) {
+        const voted = turnVotes.get(args.case_ref)
+        if (voted !== undefined && voted.sessionId === context.sessionId && voted.live === live && voted.turn === turn && voted.customerSession === customerSession
+          && voted.customerSource?.connId === customerSource?.connId && voted.customerSource?.chatKey === customerSource?.chatKey) {
+          entry.case_ref = args.case_ref
           entry.votes = voted.votes
           entry.decision = voted.decision
         }
@@ -485,6 +467,7 @@ export function triageBank(home, writable = () => {}, rt) {
         if (args.action === 'vote') {
           result = {
             decision: result.decision,
+            case_ref: result.case_ref,
             ...(result.route ? { route: result.route, delivery: { target: result.route } } : {}),
             ...(result.selected_type ? { route: result.selected_type } : {}),
             votes: (result.votes ?? []).map(vote => ({ valid: vote.valid, ...(vote.valid ? { route: vote.route, confidence: vote.confidence } : {}) })),
