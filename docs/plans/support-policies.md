@@ -73,7 +73,8 @@ The host checks customer input and outgoing text, independently of judge confide
 `legal_regulatory`, `safety_compliance`, `lookup_unavailable`, `data_mismatch` and
 `policy_conflict`; bilingual defaults are exported as `SUPPORT_KEYWORDS`.
 Monetary intent enforces applicable retrieved policy limits conservatively (the
-smallest limit; conflicting values also escalate). A missing amount escalates.
+smallest limit; conflicting values also escalate). Missing or unrecognized
+amounts escalate.
 `escalate_when` names can add policy-specific keyword triggers; `always` always
 escalates. Missing citations and explicit uncertainty require reply review;
 a routing vote handoff alone stays in the routing review queue. Lookup requests

@@ -11,6 +11,20 @@ export const SUPPORT_KEYWORDS = {
   policy_conflict: ['policy conflict', 'conflicting policies', '政策冲突', '政策不一致'],
 }
 
+const currencyPrefix = String.raw`(?:¥|\b(?:cny|rmb)\b|人民币)`
+const currencySuffix = String.raw`(?:元|块|人民币|\b(?:cny|rmb)\b)`
+const moneyAmount = String.raw`(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s*([千万亿]))?`
+const amountPattern = new RegExp(String.raw`(?:${currencyPrefix}\s*${moneyAmount}(?:\s*${currencySuffix})?|(?<![\w.,+\-零〇一二两三四五六七八九十百千万亿])${moneyAmount}\s*${currencySuffix})(?![\w千万亿角分]|[.,]\d|\s*\d+\s*[角分])`, 'g')
+const unmatchedCurrency = new RegExp(String.raw`${currencyPrefix}|${currencySuffix}|\d\s*[百千万亿角分]`)
+const cnyAmounts = text => {
+  const amounts = []
+  const rest = text.normalize('NFKC').replace(amountPattern, (_, prefixed, prefixScale, suffixed, suffixScale) => {
+    amounts.push(Number((prefixed ?? suffixed).replaceAll(',', '')) * ({ 千: 1e3, 万: 1e4, 亿: 1e8 }[prefixScale ?? suffixScale] ?? 1))
+    return ''
+  })
+  return unmatchedCurrency.test(rest) ? [] : amounts
+}
+
 export function supportRisk(text, policies, config = {}) {
   const value = String(text ?? '').toLowerCase()
   const triggers = new Set()
@@ -28,8 +42,7 @@ export function supportRisk(text, policies, config = {}) {
         .filter(limit => typeof limit === 'number' && Number.isFinite(limit))
       return values.length ? Math.min(...values) : undefined
     })
-    const amounts = [...value.matchAll(/(?:[¥￥]\s*|\bcny\s*|\brmb\s*)(\d+(?:,\d{3})*(?:\.\d+)?)|(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:元|块|人民币|cny\b|rmb\b)/g)]
-      .map(match => Number((match[1] ?? match[2]).replaceAll(',', '')))
+    const amounts = cnyAmounts(value)
     if (!limits.length || limits.some(limit => typeof limit !== 'number' || !Number.isFinite(limit))) triggers.add(`${kind}_limit_unset`)
     else if (!amounts.length || Math.max(...amounts) > Math.min(...limits)) triggers.add(`${kind}_over_limit`)
     if (new Set(limits.filter(limit => limit !== undefined)).size > 1

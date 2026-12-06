@@ -131,6 +131,10 @@ test('risk triggers cover both languages, configurable keywords, amounts, unset 
   assert.ok(supportRisk('concession 11 CNY', [{ ...policy, limits: { concession: { max_auto_cny: 10 } } }]).includes('compensation_over_limit'))
   for (const [kind, request] of [['refund', 'refund 1 CNY'], ['compensation', '补偿1元']]) assert.ok(supportRisk(request, []).includes(`${kind}_limit_unset`))
   assert.equal(supportRisk('退款20元', [policy]).includes('refund_over_limit'), false)
+  assert.equal(supportRisk('退款￥１．５元。', [policy]).includes('refund_over_limit'), false)
+  for (const request of ['退款￥1万元', '退款1万元', '退款￥1.5 万元', '退款￥1e4元', '退款￥1,50', '退款1元和一万元']) {
+    assert.ok(supportRisk(request, [policy]).includes('refund_over_limit'), request)
+  }
   assert.ok(supportRisk('退款1元', [policy, { ...policy, limits: { refund: { max_auto_cny: 10 } } }]).includes('policy_conflict'))
 })
 
