@@ -953,9 +953,7 @@ export function install(rt) {
       }
       // Before the snapshot is taken, so what these write is on disk before state.json is
       // published: a copy of the files taken right after the rename already holds it.
-      for (const listener of beforeSaveListeners) {
-        try { listener() } catch (error) { warn('ds-bot: before-save listener failed: %s', error) }
-      }
+      runBeforeSave()
       // The snapshot is taken here, so a save made while an adopt was pending
       // writes the adopted state, not the stale one it had.
       const epoch = lockEpoch
@@ -1103,6 +1101,7 @@ export function install(rt) {
             receipt = { resultNotice: acceptance.resultNotice, evidence: acceptance.evidence, acceptedAt: Date.now() }
           }
         }
+        runBeforeSave()
         const before = JSON.stringify(state)
         const revision = state.revision + 1
         // Only this queued write sees the receipt until replacement succeeds. Other
@@ -1184,6 +1183,7 @@ export function install(rt) {
         await mkdir(home, { recursive: true })
         for (let attempt = 0; attempt < 20; attempt += 1) {
           check()
+          runBeforeSave()
           const before = JSON.stringify(state)
           const copy = JSON.parse(before)
           const savedRoom = copy.rooms[room.id]
@@ -1431,6 +1431,11 @@ export function install(rt) {
   const isAdminOf = (room, id) => id !== undefined && room.admin === id
 
   const beforeSaveListeners = new Set()
+  const runBeforeSave = () => {
+    for (const listener of beforeSaveListeners) {
+      try { listener() } catch (error) { warn('ds-bot: before-save listener failed: %s', error) }
+    }
+  }
   const onBeforeSave = (listener) => {
     beforeSaveListeners.add(listener)
     return () => beforeSaveListeners.delete(listener)

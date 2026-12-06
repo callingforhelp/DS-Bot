@@ -5378,3 +5378,148 @@ test('94. W122 CM-9DCF-05: the deferred notice id is on disk before state.json i
   assert.equal(h2.rt.hasSubagents('driver'), true, 'the old notice must not clear the replacement')
   await h2.ctx.dispose()
 })
+
+// ---- #W128 targeted fix (W127 findings) -------------------------------------------------
+test('95. W127 W122-01: startup does not consume a reply that reuses a read request\'s exchange id', async (t) => {
+  const h2 = await w113ReadRace(t, 'ds-bot-continuous-w127-01-', 'ex-w127-01', (h) => {
+    // Driver's reply is queued under the request's exchange id, then Planner's request is read.
+    h.rt.coordination.upsertDelivery('driver', w83Delivery('ex-w127-01', { role: 'reply', fromId: 'planner', toId: 'driver', receiptSessions: undefined }), Date.now())
+    h.emit('planner', 'user/message', { source: w83Src('ex-w127-01'), content: [{ type: 'text', text: 'x' }] })
+  })
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-w127-01'), 'queued', 'Driver\'s reply is unread: startup must not consume it')
+  await h2.ctx.dispose()
+})
+
+test('96. W127 W127-01: an unavailable coordination lookup is neither absence nor confirmation', async (t) => {
+  const { h2, journal, state } = await w125Unrecorded(t, 'ds-bot-continuous-w127-02-', 'ex-w127-02')
+  h2.rt.coordination.upsertDelivery('planner', w83Delivery('ex-w127-02', { role: 'reply' }), Date.now())   // the unread reply
+  const realList = h2.rt.coordination.listAllDeliveries
+  const realLookup = h2.rt.coordination.lookupDelivery
+  h2.rt.coordination.listAllDeliveries = () => []              // what an unavailable store reads as
+  h2.rt.coordination.lookupDelivery = () => ({ ok: false })
+  rmSync(journal, { recursive: true })
+  state.fail = false
+  assert.equal(await h2.rt.flushPendingWithdrawals(), false, 'the lookup is unavailable: nothing is confirmed')
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-w127-02'), 'queued', 'the reply must not be consumed')
+  assert.equal(existsSync(journal), true, 'the journal stays')
+  h2.rt.coordination.lookupDelivery = realLookup
+  assert.equal(await h2.rt.flushPendingWithdrawals(), true)
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-w127-02'), 'queued', 'a stale settlement never consumes the replacement')
+  h2.rt.coordination.listAllDeliveries = realList
+  await h2.ctx.dispose()
+})
+
+test('97. W127 W127-02: a parent-format settlement without a recipient does not consume another recipient\'s request', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w127-03-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('reviewer', w83Delivery('ex-w127-03', { toId: 'reviewer', receiptSessions: undefined }), Date.now() - 10_000)
+  await h1.ctx.dispose()
+  const receiptKey = JSON.stringify(['ex-w127-03', 'request', false, false, false])
+  const journal = join(home, 'withdrawal-flushes.json')
+  writeFileSync(journal, JSON.stringify({ version: 2, sessions: { 'planner-part-1': [{ exchangeId: 'ex-w127-03', receiptKey, settle: { senderSessionId: 'driver', receiptKey } }] } }))
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  assert.equal(await h2.rt.flushPendingWithdrawals(), false, 'the recipient cannot be established: the settlement is held')
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-w127-03'), 'queued', 'Reviewer\'s unread request must not be consumed')
+  assert.equal(existsSync(journal), true, 'the journal stays')
+  await h2.ctx.dispose()
+})
+
+test('98. W127 W99-03: a read request with no copies left keeps its settlement when the consumed write changes nothing', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w127-04-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-w127-04', { receiptSessions: undefined }), Date.now() - 10_000)
+  await h1.ctx.dispose()
+  const journal = join(home, 'withdrawal-flushes.json')
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const realMark = h2.rt.coordination.markDeliveryConsumed
+  h2.rt.coordination.markDeliveryConsumed = () => 0
+  h2.emit('planner', 'user/message', { source: w83Src('ex-w127-04'), content: [{ type: 'text', text: 'x' }] })
+  await h2.waitUntil(() => existsSync(journal))
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-w127-04'), 'queued')
+  assert.equal(existsSync(journal), true, 'the unfinished settlement is on record')
+  assert.equal(await h2.rt.flushPendingWithdrawals(), false, 'not durably consumed yet')
+  h2.rt.coordination.markDeliveryConsumed = realMark
+  assert.equal(await h2.rt.flushPendingWithdrawals(), true)
+  assert.equal(h2.rt.coordination.deliveryStatus('ex-w127-04'), 'consumed')
+  assert.equal(existsSync(journal), false)
+  await h2.ctx.dispose()
+})
+
+test('99. W127 CM-9DCF-01: no Session is flushed on the first receipt while a matching copy stays runnable', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w127-05-')
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', w83Delivery('ex-w127-05'), Date.now() - 10_000)
+  await h1.ctx.dispose()
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const { current, prior } = w83TwoParts(h2, 'ex-w127-05')
+  const realRemove = prior.inbox.remove
+  prior.inbox.remove = () => false
+  const flushed = []
+  h2.ctx.sessions.flush = async (session) => { flushed.push(session?.id) }
+  current.inbox.nextStep.push({ id: 'dup-ex-w127-05', source: w83Src('ex-w127-05') })   // Planner's own duplicate
+  current.inbox.nextTurn.length = 0
+  h2.emit('planner', 'user/message', { source: w83Src('ex-w127-05'), content: [{ type: 'text', text: 'x' }] })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.deepEqual(flushed, [], 'the prior Session still holds a runnable copy: nothing is flushed')
+  assert.equal(existsSync(join(home, 'withdrawal-flushes.json')), true, 'the obligations are journaled')
+  assert.notEqual(h2.rt.coordination.deliveryStatus('ex-w127-05'), 'consumed')
+  prior.inbox.remove = realRemove
+  assert.equal(await h2.rt.flushPendingWithdrawals(), true)
+  assert.ok(flushed.includes('planner') && flushed.includes('planner-part-1'))
+  await h2.ctx.dispose()
+})
+
+test('100. W127 W127-03: the original owner\'s failed flag reaches disk after a deferred failure notice is retried', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w127-06-')
+  const noticeJournal = join(home, 'settled-notices.json')
+  mkdirSync(noticeJournal)
+  const sub = { id: 'sub-w127', status: 'running', session: { id: 'sub-w127', header: { origin: 'subagent', parentSession: 'driver' } } }
+  const h = await startHost(t, { home, liveAgents: [sub] })   // run A: adopted at startup
+  const fire = (name, info) => { for (const fn of h.ctx.listeners.get(name) ?? []) fn.call({ session: { id: 'driver' } }, info) }
+  const failed = w119Notice('notice-w127', 'sub-w127')
+  failed.source = { ...failed.source, stopReason: 'failed' }
+  h.emit('driver', 'user/message', failed)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  fire('subagent/end', { id: 'sub-w127' })
+  fire('subagent/start', { id: 'sub-w127', runId: 'rb' })
+  await h.rt.save({ required: true })
+  const onDisk = () => Object.values(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).bots ?? {}).flatMap(bot => bot.continuousSubagents ?? [])
+  assert.equal(onDisk().find(r => r.subagentRunId === undefined)?.failed, false, 'nothing has failed yet')
+  rmSync(noticeJournal, { recursive: true })                  // writes recover; the retry runs
+  await h.waitUntil(() => onDisk().some(r => r.failed === true))
+  assert.equal(onDisk().find(r => r.subagentRunId === undefined)?.failed, true, 'run A\'s failure is saved')
+  assert.equal(onDisk().find(r => r.subagentRunId === 'rb')?.failed, false, 'run B is untouched')
+  await h.ctx.dispose()
+})
+
+test('101. W127 CM-9DCF-05: a room switch publishes the deferred notice id before it renames state.json', async (t) => {
+  const home = w102PlainHome(t, 'ds-bot-continuous-w127-07-')
+  const noticeJournal = join(home, 'settled-notices.json')
+  mkdirSync(noticeJournal)
+  const sub = () => ({ id: 'sub-w127b', status: 'running', session: { id: 'sub-w127b', header: { origin: 'subagent', parentSession: 'driver' } } })
+  const startSub = (h) => { for (const fn of h.ctx.listeners.get('subagent/start') ?? []) fn.call({ session: { id: 'driver' } }, { id: 'sub-w127b' }) }
+  const notice = w119Notice('notice-w127b', 'sub-w127b')
+  const h1 = await startHost(t, { home, liveAgents: [sub()] })
+  startSub(h1)
+  h1.emit('driver', 'user/message', notice)
+  assert.equal(h1.rt.hasSubagents('driver'), true, 'the unrecorded notice is deferred')
+  await h1.rt.save({ required: true })
+  rmSync(noticeJournal, { recursive: true })                  // writes recover
+  const room = { id: 'room-w127', name: 'W127', sessionId: 'room-old', parts: [] }
+  h1.rt.state.rooms['room-w127'] = room
+  const snapshot = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w127-07s-'))
+  t.after(() => rmSync(snapshot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  let taken = false
+  h1.rt.capabilitiesStateSaved = () => { if (!taken) { taken = true; cpSync(home, snapshot, { recursive: true }) } }
+  await h1.rt.commitRoomPart(room, 'room-old', 'room-new', { id: 'seg-w127', sessionId: 'room-old' })
+  assert.equal(taken, true)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home: snapshot, liveAgents: [sub()] })
+  startSub(h2)
+  h2.emit('driver', 'user/message', notice)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(h2.rt.hasSubagents('driver'), true, 'the old notice must not clear the replacement')
+  await h2.ctx.dispose()
+})

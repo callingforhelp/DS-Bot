@@ -1825,17 +1825,19 @@ export function install(rt) {
                 const botId = rt.selfOf(id)
                 const subagentWorked = stopReason === undefined && !suppressed && continuousOwner?.failed !== true
                 if (!subagentWorked) {
-                  if (continuousOwner !== undefined) continuousOwner.failed = true
-                  if (bound !== undefined && continuousOwner === undefined) {
-                    // A retried notice whose owner was never known must not mark whatever child
-                    // now holds this id (W118-01).
-                  } else {
-                    rt.continuousMarkSubagentFailed?.(botId, {
+                  // The Continuous Mode record is marked (and saved) first: setting the flag on
+                  // the owner beforehand would make that call see nothing to change and skip the
+                  // save (W127-03). A retried notice whose owner was never known marks nothing:
+                  // whatever child now holds this id is not its (W118-01).
+                  let marked = false
+                  if (!(bound !== undefined && continuousOwner === undefined)) {
+                    marked = rt.continuousMarkSubagentFailed?.(botId, {
                       childId,
                       subagentRunId: effectiveSettledRunId,
                       ...(bound !== undefined ? { runId: continuousOwner.runId, settlementId: continuousOwner.settlementId } : {}),
-                    })
+                    }) === true
                   }
+                  if (!marked && continuousOwner !== undefined) continuousOwner.failed = true
                 }
                 void rt.continuousSettled?.(botId, {
                   sessionId: id,

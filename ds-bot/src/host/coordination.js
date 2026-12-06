@@ -103,6 +103,7 @@ export function install(rt) {
     clearPendingDeliveries: "DELETE FROM deliveries WHERE status NOT IN ('consumed', 'held')",
     listDeliveries: 'SELECT exchange_id, session_id, address_json, role, bot_id, room_id, task_id, work_id, args_json, status, reason, created_at, updated_at FROM deliveries ORDER BY created_at ASC',
     getDelivery: 'SELECT exchange_id, session_id, status, reason, work_id, created_at FROM deliveries WHERE exchange_id = ?',
+    getDeliveryRow: 'SELECT exchange_id, session_id, status, args_json FROM deliveries WHERE exchange_id = ?',
     markDeliveryEnqueued: "UPDATE deliveries SET status = 'enqueued', updated_at = ? WHERE exchange_id = ? AND status = 'queued'",
     markDeliveryConsumed: "UPDATE deliveries SET status = 'consumed', updated_at = ? WHERE exchange_id = ? AND status NOT IN ('cancelled', 'held')",
     markDeliveryHeld: "UPDATE deliveries SET status = 'held', reason = ?, updated_at = ? WHERE exchange_id = ? AND status NOT IN ('consumed', 'cancelled')",
@@ -793,9 +794,37 @@ export function install(rt) {
     }) ?? 0
   }
 
-  function markDeliveryConsumed(exchangeId) {
+  const deliveryRowOf = (row) => {
+    const args = parseJson(row.args_json)
+    return { exchangeId: row.exchange_id, sessionId: row.session_id || args?.sessionId || args?.toId, status: row.status, args }
+  }
+  // The durable row, told apart from an unreadable store: `{ ok: false }` is never absence.
+  function lookupDelivery(exchangeId) {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return { ok: false }
+    try {
+      return withRead((s) => {
+        const row = s.getDeliveryRow.get(exchangeId)
+        return { ok: true, row: row === undefined || row === null ? undefined : deliveryRowOf(row) }
+      }, { ok: false })
+    } catch {
+      return { ok: false }
+    }
+  }
+
+  // With `expected` ({ receiptKey, sessionId }) the write happens only while the row is still
+  // that receipt's: a settlement for an old request never consumes a reply or another
+  // recipient's request that reuses the exchange id (W127-01).
+  function markDeliveryConsumed(exchangeId, expected) {
     if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
     return withTx((s) => {
+      if (expected !== undefined && expected !== null) {
+        const found = s.getDeliveryRow.get(exchangeId)
+        if (found !== undefined && found !== null) {
+          const row = deliveryRowOf(found)
+          if ((expected.receiptKey !== undefined && receiptKeyOf(row.args) !== expected.receiptKey)
+            || (expected.sessionId !== undefined && row.sessionId !== expected.sessionId)) return 0
+        }
+      }
       const ts = Date.now()
       const info = s.markDeliveryConsumed.run(ts, exchangeId)
       const cInfo = s.markContinuousExchangeConsumed.run(ts, exchangeId)
@@ -1276,6 +1305,7 @@ export function install(rt) {
     markDeliveryConsumed,
     markDeliveryHeld,
     listAllDeliveries,
+    lookupDelivery,
     listHeldDeliveries,
     upsertContinuousExchange,
     markContinuousExchangeCancelled,
