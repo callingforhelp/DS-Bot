@@ -2584,7 +2584,7 @@ export function install(rt) {
       }
       sendReply(origin, body, { sessionId: session.id, botId })
     }
-    if (customerTask && origin !== undefined && event.type === 'turn/end' && rt.support) {
+    if (customerTask && event.type === 'turn/end' && rt.support) {
       void trackOutbound(rt.support.finish(session.id).catch(error => rt.warn('ds-bot: customer draft delivery failed: %s', error.message)))
     }
   })
