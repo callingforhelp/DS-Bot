@@ -1115,6 +1115,22 @@ test('reply delivery uses a generic header for customer sessions and preserves s
   assert.match(staffReply, /^\[Work #W\d+ completed by Writer · closed · for the work Chief asked you for; your answer goes to Chief once everything you handed on is back; reply \[PASS\] if nothing needs to be told to the user\]\n/)
 })
 
+test('idle customer specialist replies return to the current customer part, never staff', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-idle-customer-reply-'))
+  const seed = baseSeed()
+  seed.bots.a.tasks = [{ id: 'customer-task', origin: 'customer', title: 'Customer conversation', status: 'waiting_customer', sessionId: 'customer-now', segments: [{ sessionId: 'customer-before', endedAt: 1 }], customer: { connId: 'wecom', chatKey: 'customer-A' }, startedAt: 1, updatedAt: 1 }]
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  const host = await createRestartHost(t, home, new Map())
+  t.after(async () => { await host.stop(); rmSync(home, { recursive: true, force: true }) })
+  const { rt, agentOf } = host
+  rt.openWork('idle-customer-work', { from: 'a', to: 'b', fromPart: 'customer-before' })
+  answerSender(rt, 'b', { senderSessionId: 'a', senderPart: 'customer-before', exchangeId: 'idle-customer-work' }, 'Customer-only specialist result')
+  await settle(() => agentOf('customer-now').calls.length + agentOf('a').calls.length > 0)
+  assert.equal(agentOf('a').calls.length, 0, 'the staff foreground must receive no customer reply')
+  assert.equal(agentOf('customer-now').calls.length, 1)
+  assert.match(textOf(agentOf('customer-now').calls[0]), /^\[Reply from Customer support\]\nCustomer-only specialist result/)
+})
+
 test('customer turn failure notices omit internal Bot and provider details', async (t) => {
   const { rt, agents, tool, stepGate, modes, deliveries } = await createLoopRig(t)
   modes.requestId = 'customer-failure-id'

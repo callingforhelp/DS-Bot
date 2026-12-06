@@ -83,7 +83,7 @@ export function addressedSession(rt, toId, address) {
     return room?.members.includes(toId) ? room.sessions?.[toId] : undefined
   }
   if (address.taskId) {
-    return bot.tasks?.find(task => task.id === address.taskId && isActiveTask(task))?.sessionId
+    return bot.tasks?.find(task => task.id === address.taskId && isLiveTask(task))?.sessionId
   }
   return address.foreground ? (rt.chatOf?.(toId) ?? currentSession(bot)) : undefined
 }
