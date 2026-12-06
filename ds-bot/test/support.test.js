@@ -240,6 +240,19 @@ test('holding a customer question after buffered prose keeps the choices on fini
   assert.deepEqual(sent[1].question, { sessionId: 'customer-A', id: 'q-1' })
 })
 
+test('uncited policy question card is still held when preceded by cited prose', async t => {
+  const s = runtime(t)
+  await s.support.admin('create', { kind: 'policy', id: 'warranty', body: { id: 'warranty', title: 'Warranty', body: 'Standard warranty is 12 months.' } }, { staff: true, actor: 'staff' })
+  await s.support.admin('publish', { kind: 'policy', id: 'warranty' }, { staff: true, actor: 'staff' })
+  await s.begin('customer-A', 'warranty check')
+  await s.support.search('customer-A', 'warranty')
+  s.support.capture('customer-A', 'Standard warranty is 12 months [warranty@1].')
+  assert.equal(await s.support.holdCard('customer-A', 'q:q-2', 'Which warranty option do you prefer?\n1. Standard\n2. Extended'), true)
+  const card = s.rt.state.questions['staff-main']
+  assert.ok(card.detail.includes('Standard warranty is 12 months'))
+  assert.ok(card.detail.includes('Which warranty option do you prefer?'))
+})
+
 test('routing-only triage cases do not break escalation list, cards or recovery', async t => {
   const s = runtime(t)
   await s.bank({ action: 'log', customer: 'customer-A', summary: 'plain routing case', routed_to: 'quote', reason: 'matched' }, { botId: 'main', sessionId: 'staff-main' })
