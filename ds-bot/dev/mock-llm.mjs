@@ -212,7 +212,7 @@ function decide(body) {
     }
     const latestContent = textOf(last?.content)
     const stepSummary = system.includes('# Customer service')
-      ? /STEP summary \(triage-part\.step\):[\s\S]*?Cylindrical surfaces are only a hole\/boss hint, not a hole count\./.exec(latestContent)?.[0]
+      ? /STEP summary \(attachment\.step\):[\s\S]*?Cylindrical surfaces are only a hole\/boss hint, not a hole count\./.exec(latestContent)?.[0]
       : undefined
     if (stepSummary) return [text(`您好，已收到 STEP 图纸摘要，我会按这些信息核对：\n${stepSummary}`)]
     const routedCase = JSON.stringify(messages).includes('E2E_ROUTED_CASE')
