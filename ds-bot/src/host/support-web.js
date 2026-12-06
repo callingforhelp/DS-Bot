@@ -162,51 +162,41 @@ export function createSupportWeb(rt) {
     }
   }
 
-  const installEvents = () => {
-    const offs = []
-    if (typeof rt.ctx?.on === 'function') {
-      offs.push(rt.ctx.on('session/event', (session, event) => {
-        if (!isWebsiteCustomer(rt, session.id)) return
-        const identity = rt.customerIdentityOf(session.id)
-        const botId = rt.chatOwners?.get(session.id)
-        if (!identity || !botId) return
-        const source = event.data?.source
-        if (event.type === 'user/message'
-          && (source?.rpcId?.startsWith('web:') || source?.kind === REPLY_KIND
-            || (source?.kind === SOURCE_KIND && ['message', 'reply', 'report', 'request'].includes(source.role)))) {
-          const content = event.data?.content
-          const text = typeof content === 'string'
-            ? content
-            : Array.isArray(content) ? content.filter(part => part.type === 'text').map(part => part.text).join('\n') : ''
-          if (rt.support) {
-            void rt.support.begin(session.id, text, {
-              channel: 'website',
-              connId: identity.connId,
-              chatKey: identity.chatKey,
-              binding: `bot:${botId}`,
-            }, botId).catch(error => rt.warn?.('ds-bot: website support begin failed: %s', error.message))
-          }
-        }
-        for (const item of rt.displayItems?.(session.id, [event]) ?? []) {
-          if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
-          const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')
-          if (item.kind === 'bot' && rt.live?.get(session.id)?.info?.kind === SOURCE_KIND && isSilentTurnText(body)) continue
-          if (rt.support) rt.support.capture(session.id, body)
-        }
-        if (event.type === 'turn/end') {
-          const done = rt.support
-            ? rt.support.finish(session.id).catch(error => rt.warn?.('ds-bot: website support finish failed: %s', error.message))
-            : Promise.resolve()
-          void done.finally(() => notify(identity.connId, identity.chatKey, { type: 'turn_end' }))
-        }
-      }))
+  const handleSessionEvent = (session, event) => {
+    if (!session?.id || !isWebsiteCustomer(rt, session.id)) return false
+    const identity = rt.customerIdentityOf(session.id)
+    const botId = rt.chatOwners?.get(session.id)
+    if (!identity || !botId) return true
+    const source = event.data?.source
+    if (event.type === 'user/message'
+      && (source?.rpcId?.startsWith('web:') || source?.kind === REPLY_KIND
+        || (source?.kind === SOURCE_KIND && ['message', 'reply', 'report', 'request'].includes(source.role)))) {
+      const content = event.data?.content
+      const text = typeof content === 'string'
+        ? content
+        : Array.isArray(content) ? content.filter(part => part.type === 'text').map(part => part.text).join('\n') : ''
+      if (rt.support) {
+        void rt.support.begin(session.id, text, {
+          channel: 'website',
+          connId: identity.connId,
+          chatKey: identity.chatKey,
+          binding: `bot:${botId}`,
+        }, botId).catch(error => rt.warn?.('ds-bot: website support begin failed: %s', error.message))
+      }
     }
-    if (typeof rt.onSaved === 'function') {
-      offs.push(rt.onSaved(() => {
-        void syncWebsiteQuestions().catch(error => rt.warn?.('ds-bot: website question sync failed: %s', error.message))
-      }))
+    for (const item of rt.displayItems?.(session.id, [event]) ?? []) {
+      if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
+      const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')
+      if (item.kind === 'bot' && rt.live?.get(session.id)?.info?.kind === SOURCE_KIND && isSilentTurnText(body)) continue
+      if (rt.support) rt.support.capture(session.id, body)
     }
-    return () => { for (const off of offs) if (typeof off === 'function') off() }
+    if (event.type === 'turn/end') {
+      const done = rt.support
+        ? rt.support.finish(session.id).catch(error => rt.warn?.('ds-bot: website support finish failed: %s', error.message))
+        : Promise.resolve()
+      void done.finally(() => notify(identity.connId, identity.chatKey, { type: 'turn_end' }))
+    }
+    return true
   }
 
   const resolveBot = (principal, requestedBotId) => {
@@ -348,6 +338,6 @@ export function createSupportWeb(rt) {
     listMessages,
     answerQuestion,
     syncWebsiteQuestions,
-    installEvents,
+    handleSessionEvent,
   }
 }

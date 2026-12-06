@@ -2418,6 +2418,7 @@ export function install(rt) {
 
   // ----------------------------------------------------------------- outbound
   ctx.on('session/event', (session, event) => {
+    if (rt.supportWeb?.handleSessionEvent?.(session, event)) return
     if (event.type === 'turn/start') {
       turnWork.set(session.id, { jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
