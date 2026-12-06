@@ -1082,7 +1082,7 @@ export function install(rt) {
     if (row === undefined || !receiptMatches(info, row.args)) return
     const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
     if (!receiptParts(row.args, row.sessionId, dest).includes(consumerId)) return
-    const owed = prepareRecoveredRead(row.args, row.sessionId, dest, undefined, info.senderSessionId)
+    const owed = prepareRecoveredRead(row.args, row.sessionId, dest, undefined, info.senderSessionId, row.sessionId, consumerId)
     if (owed.length) settleWithdrawals(owed).catch(error => rt.warn?.('ds-bot: withdrawing other copies failed: %s', error))
   }
   // Attach the read before the first retryable removal/flush returns to its caller.
@@ -1094,11 +1094,12 @@ export function install(rt) {
     if (owed.length === 0) settleOrHold(sessionId, args.exchangeId, identity)
     return owed
   }
-  // After restart even an unloaded receipt part can own a runnable copy.
-  // Journal it with the settlement so a failed resolve can retry across restarts.
-  const prepareRecoveredRead = (args, sessionId, dest, agent, senderSessionId, rowSession = sessionId) => {
+  // An unloaded receipt part can own a runnable copy. Journal it so a failed
+  // resolve can retry across restarts. A live receipt already identifies its active
+  // reader; removeLiveCopies still checks any registered inbox for that Session.
+  const prepareRecoveredRead = (args, sessionId, dest, agent, senderSessionId, rowSession = sessionId, activeReader) => {
     for (const sid of receiptParts(args, sessionId, dest)) {
-      if ((sid === dest && agent) || liveAgentOf(sid)) continue
+      if (sid === activeReader || (sid === dest && agent) || liveAgentOf(sid)) continue
       addObligation(sid, undefined, { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args) })
     }
     return prepareReadWithdrawal(args, sessionId, dest, agent, senderSessionId, rowSession)

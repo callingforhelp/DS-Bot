@@ -2918,7 +2918,6 @@ test('39. W69-01: active run retains unread deliver_to:user replay identity acro
   h3.emit('planner', 'turn/start', { turn: 1 })
   h3.emit('planner', 'user/message', { source: sentCall.source, content: sentCall.content })
   h3.emit('planner', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
-  await h3.waitUntil(() => h3.rt.botOf('driver').continuous.userDispatches === undefined)
   assert.equal(h3.rt.botOf('driver').continuous.userDispatches, undefined, 'consumed deliver_to:user retires replay identity')
   await h3.ctx.dispose()
 })
@@ -5985,4 +5984,35 @@ test('W142-02: fast startup settles an unchecked-receipt-only journal', async t 
   await h.waitUntil(() => !existsSync(journal))
   assert.equal(h.rt.coordination.deliveryStatus(id), 'consumed')
   assert.equal(existsSync(journal), false)
+})
+
+test('W143-01: a live receipt settles without reopening the reading Session', async t => {
+  const id = 'active-reader-receipt'
+  const { h, home, db } = await w139Host(t, { failResolve: sid => sid === 'planner' })
+  db.upsertDelivery('planner', w83Delivery(id, { receiptSessions: [] }))
+  w139Read(h, id)
+  assert.equal(db.deliveryStatus(id), 'consumed')
+  assert.equal(existsSync(join(home, 'withdrawal-flushes.json')), false)
+})
+
+test('W143-01: the reading prior part still withdraws its live duplicate and cold destination copy', async t => {
+  const id = 'active-prior-receipt'
+  const { h, home, db } = await w139Host(t)
+  const { current, prior } = w83TwoParts(h, id)
+  h.ctx.agents.delete('planner')
+  db.upsertDelivery('planner', w83Delivery(id))
+  const flushed = []
+  h.ctx.sessions.flush = async session => {
+    flushed.push(session.id)
+    assert.equal(w102Copies(current, id), 0)
+    assert.equal(w102Copies(prior, id), 0)
+    assert.equal(db.deliveryStatus(id), 'queued')
+  }
+
+  h.emit(prior.id, 'user/message', { source: w83Src(id), content: [] })
+  assert.equal(w102Copies(prior, id), 0)
+  await h.waitUntil(() => db.deliveryStatus(id) === 'consumed' && !existsSync(join(home, 'withdrawal-flushes.json')))
+  assert.deepEqual(flushed.sort(), ['planner', 'planner-part-1'])
+  assert.equal(db.deliveryStatus(id), 'consumed')
+  assert.equal(existsSync(join(home, 'withdrawal-flushes.json')), false)
 })
