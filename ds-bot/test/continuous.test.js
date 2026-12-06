@@ -5892,3 +5892,42 @@ test('117. W139 CM-9DCF-05: room publication preserves the failed invocation acr
   const bot = JSON.parse(readFileSync(join(snapshot, 'state.json'), 'utf8')).bots.driver
   assert.equal(bot.continuousSubagents.find(row => row.settlementId === owner).failed, true)
 })
+
+for (const retry of [false, true]) {
+  test(`W139-01: restart resolves a cold receipt part (retry=${retry})`, async t => {
+    const id = 'cold-receipt'
+    const home = w102PlainHome(t, 'ds-bot-cold-receipt-')
+    const journal = join(home, 'withdrawal-flushes.json')
+    const first = await startHost(t, { home, captureResume: true })
+    first.rt.coordination.upsertDelivery('planner', w83Delivery(id))
+    first.rt.coordination.lookupDelivery = () => ({ ok: false })
+    w139Read(first, id)
+    assert.equal(await first.rt.flushPendingWithdrawals(), false)
+    assert.equal(JSON.parse(readFileSync(journal)).uncheckedReceipts[0].reader, 'planner')
+    await first.ctx.dispose()
+
+    let unavailable = retry
+    const old = 'planner-part-1'
+    const host = await startHost(t, { home, captureResume: true, failResolve: sid => sid === old && unavailable })
+    t.after(() => host.ctx.dispose())
+    const prior = host.agentOf(old)
+    prior.inbox.nextTurn.push({ id, source: w83Src(id) })
+    const db = host.rt.coordination
+    const flushed = []
+    host.ctx.sessions.flush = async session => {
+      if (session.id === old) flushed.push([db.deliveryStatus(id), w102Copies(prior, id)])
+    }
+    if (retry) {
+      assert.equal(await host.rt.flushPendingWithdrawals(), false)
+      assert.equal(db.deliveryStatus(id), 'queued')
+      assert.ok(existsSync(journal))
+      assert.equal(w102Copies(prior, id), 1)
+      unavailable = false
+    }
+    assert.equal(await host.rt.flushPendingWithdrawals(), true)
+    assert.deepEqual(flushed, [['queued', 0]])
+    assert.equal(w102Copies(prior, id), 0)
+    assert.equal(db.deliveryStatus(id), 'consumed')
+    assert.equal(existsSync(journal), false)
+  })
+}

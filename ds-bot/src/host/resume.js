@@ -813,6 +813,7 @@ export function install(rt) {
     const resolved = await resolveOwedAgent(sid)
     if (resolved.failed) return false
     const agent = resolved.agent
+    entry.agent = agent
     const session = agent?.session ?? entry.session
     if (session === undefined) {
       rt.warn?.('ds-bot: %s is not available to flush its withdrawn messages yet', sid)
@@ -835,7 +836,7 @@ export function install(rt) {
     // flushed sibling. Such a part owes a new removal and a subsequent flush.
     let clean = true
     for (const [part, owed] of withdrawalObligations) {
-      const live = liveAgentOf(part) ?? (part === sid ? agent : undefined)
+      const live = liveAgentOf(part) ?? owed.agent ?? (part === sid ? agent : undefined)
       for (const item of owed.items.values()) {
         const left = copiesOwed(live, [item])
         if (left.unknown || left.doomed.size) {
@@ -866,12 +867,14 @@ export function install(rt) {
     for (const [key, receipt] of uncheckedReceipts) {
       const found = lookupRow(receipt.exchangeId)
       if (!found.ok) continue
-      uncheckedReceipts.delete(key)
       const row = found.row
-      if (!row || receiptKeyOf(row.args) !== receipt.receiptKey) continue
-      const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
-      if (!receiptParts(row.args, row.sessionId, dest).includes(receipt.reader)) continue
-      prepareReadWithdrawal(row.args, row.sessionId, dest, undefined, receipt.senderSessionId)
+      if (row && receiptKeyOf(row.args) === receipt.receiptKey) {
+        const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
+        if (receiptParts(row.args, row.sessionId, dest).includes(receipt.reader)) {
+          prepareRecoveredRead(row.args, row.sessionId, dest, undefined, receipt.senderSessionId)
+        }
+      }
+      uncheckedReceipts.delete(key)
     }
     // Every owed Session is resolved and stripped before the first flush is awaited, so one
     // Session cannot take a stale copy while another is being flushed (CM-9DCF-01).
@@ -887,6 +890,7 @@ export function install(rt) {
       if (entry === undefined || [...entry.items.values()].every(item => item.flushed === true)) return true
       const resolved = await resolveOwedAgent(sid)
       if (resolved.failed || (resolved.agent?.session ?? entry.session) === undefined) return false
+      entry.agent = resolved.agent
       const stripped = removeInboxCopies(resolved.agent, [...entry.items.values()])
       return !stripped.unknown && !stripped.remaining
     }))
@@ -919,7 +923,7 @@ export function install(rt) {
     // `remaining`: a matching copy is still queued after its removal, so it is still runnable.
     candidates.remaining = false
     for (const sid of receiptParts(args, sessionId, dest)) {
-      const live = (sid === dest ? resolvedAgent : undefined) ?? liveAgentOf(sid)
+      const live = (sid === dest ? resolvedAgent : undefined) ?? liveAgentOf(sid) ?? withdrawalObligations.get(sid)?.agent
       const found = []
       for (const message of [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])]) {
         const source = message?.source
@@ -967,9 +971,15 @@ export function install(rt) {
     let blocked = false
     for (const sid of new Set(sids)) {
       const entry = withdrawalObligations.get(sid)
+      if (entry === undefined) continue
       const live = liveAgentOf(sid)
-      if (entry === undefined || live === undefined) continue
-      const stripped = removeInboxCopies(live, [...entry.items.values()])
+      const resolved = live ? { agent: live } : await resolveOwedAgent(sid)
+      if (resolved.failed || !resolved.agent) {
+        blocked = true
+        continue
+      }
+      entry.agent = resolved.agent
+      const stripped = removeInboxCopies(resolved.agent, [...entry.items.values()])
       if (stripped.remaining || stripped.unknown) blocked = true
     }
     if (blocked) {
@@ -1083,6 +1093,15 @@ export function install(rt) {
     owed.remaining = removed.remaining
     if (owed.length === 0) settleOrHold(sessionId, args.exchangeId, identity)
     return owed
+  }
+  // After restart even an unloaded receipt part can own a runnable copy.
+  // Journal it with the settlement so a failed resolve can retry across restarts.
+  const prepareRecoveredRead = (args, sessionId, dest, agent, senderSessionId, rowSession = sessionId) => {
+    for (const sid of receiptParts(args, sessionId, dest)) {
+      if ((sid === dest && agent) || liveAgentOf(sid)) continue
+      addObligation(sid, undefined, { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args) })
+    }
+    return prepareReadWithdrawal(args, sessionId, dest, agent, senderSessionId, rowSession)
   }
   ctx.on('session/event', (session, event) => {
     const id = session?.id
@@ -1300,7 +1319,7 @@ export function install(rt) {
       if (args === undefined) continue
       const currentPart = resolveReplayTarget(sessionId, args)?.sessionId
       if (isTaken(args, sessionId, currentPart)) {
-        await settleWithdrawals(prepareReadWithdrawal(args, sessionId, currentPart, undefined, args.fromId, currentPart ?? sessionId))
+        await settleWithdrawals(prepareRecoveredRead(args, sessionId, currentPart, undefined, args.fromId, currentPart ?? sessionId))
         continue
       }
       if (rt.botOf(args.toId) === undefined) {
@@ -1422,7 +1441,7 @@ export function install(rt) {
         const item = withdrawalObligations.get(sid)?.items.get(obligationKey({ exchangeId: args.exchangeId, receiptKey: key }))
         return item?.settle && (item.settle.sessionId === undefined || parts.includes(item.settle.sessionId))
       })) continue
-      const settleConsumed = () => settleWithdrawals(prepareReadWithdrawal(args, sessionId, dest, agent, args.fromId, dest))
+      const settleConsumed = () => settleWithdrawals(prepareRecoveredRead(args, sessionId, dest, agent, args.fromId, dest))
       if (isTaken(args, sessionId, dest)) {
         await settleConsumed()
         continue
