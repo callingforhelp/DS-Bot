@@ -60,8 +60,8 @@ export function createSupportWeb(rt) {
   const locked = (key, fn) => {
     const prev = locks.get(key) ?? Promise.resolve()
     const next = prev.then(fn, fn)
-    locks.set(key, next)
-    void next.finally(() => { if (locks.get(key) === next) locks.delete(key) })
+    const tail = next.then(() => {}, () => {}).then(() => { if (locks.get(key) === tail) locks.delete(key) })
+    locks.set(key, tail)
     return next
   }
 
