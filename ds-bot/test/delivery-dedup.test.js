@@ -207,6 +207,97 @@ async function createRestartHost(t, home, logs, services, inspectOverride) {
   return host
 }
 
+// Exercise startup through its real timer and SQLite journal. Each boot discards the
+// previous controller/inbox; only the fixture's on-disk team and session logs survive.
+function recoveryBoots(t, team, queued, turns = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-recovery-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(team))
+  writeFileSync(join(home, 'inflight.json'), JSON.stringify({ queued, turns }))
+  let host
+  t.after(async () => { await host?.stop(); rmSync(home, { recursive: true, force: true }) })
+  return async (inspect, prepare) => {
+    await host?.stop()
+    host = await createRestartHost(t, home, new Map(), undefined, inspect)
+    await prepare?.(host)
+    const sweep = t.mock.method(host.rt, 'reconcileTasksAfterRestart')
+    t.mock.timers.tick(3000)
+    await settle(() => sweep.mock.callCount() > 0)
+    await sweep.mock.calls[0].result
+    await host.rt.flushInflight()
+    return host
+  }
+}
+
+const queuedItem = (toId, role, exchangeId, extra = {}) => ({ at: 1, args: { toId, role, exchangeId, text: exchangeId, ...extra } })
+
+test('normal-chat recovery: a closed request is withdrawn from the live inbox, not its result', async t => {
+  const team = baseSeed()
+  team.closedWorks = { done: { id: 'done', status: 'closed', from: 'a', to: 'b' } }
+  const boot = recoveryBoots(t, team, { b: [queuedItem('b', 'request', 'done')], a: [queuedItem('a', 'reply', 'result', { replyTo: 'done', fromId: 'b' })] })
+  const host = await boot(undefined, h => {
+    const agent = h.agentOf('b')
+    h.ctx.agents = new Map([['b', agent]])
+    const inbox = agent.inbox
+    inbox.nextTurn.push({ id: 'old', source: { kind: 'bot', role: 'request', exchangeId: 'done' } }, { id: 'unrelated', source: { kind: 'user' } })
+    inbox.remove = id => { const i = inbox.nextTurn.findIndex(m => m.id === id); return i >= 0 && !!inbox.nextTurn.splice(i, 1).length }
+  })
+  assert.deepEqual(host.agentOf('b').inbox.nextTurn.map(m => m.id), ['unrelated'])
+  assert.deepEqual(host.agentOf('b').calls, [])
+  assert.deepEqual(host.rt.unreadOf('b'), [])
+  assert.deepEqual(host.agentOf('a').calls.map(m => m.source.replyTo), ['done'])
+})
+
+for (const consumed of [true, false]) test(`normal-chat recovery: recheck unreadable earlier part (receipt: ${consumed})`, async t => {
+  const team = baseSeed()
+  team.bots.b.segments = [{ sessionId: 'b0' }]
+  const boot = recoveryBoots(t, team, { b0: [queuedItem('b', 'update', 'x')] })
+  const held = await boot(async sid => { if (sid === 'b0') throw Error('temporarily unreadable'); return { events: [] } })
+  assert.deepEqual(held.agentOf('b').calls, [])
+  assert.equal(held.rt.unreadOf('b').length, 1)
+  const reads = []
+  const host = await boot(async sid => {
+    reads.push(sid)
+    return { events: consumed && sid === 'b0' ? [{ type: 'user/message', data: { source: { kind: 'bot', role: 'update', exchangeId: 'x' } } }] : [] }
+  })
+  assert.ok(reads.includes('b0'), 'the retry checked the original receipt location')
+  assert.deepEqual(host.agentOf('b').calls.map(m => m.source.exchangeId), consumed ? [] : ['x'])
+})
+
+test('normal-chat recovery: unknown destination is held until its own lineage becomes known', async t => {
+  const boot = recoveryBoots(t, baseSeed(), { missing: [queuedItem('b', 'update', 'u'), queuedItem('b', 'reply', 'r', { replyTo: 'parent' })] })
+  const held = await boot()
+  assert.deepEqual(held.agentOf('b').calls, [])
+  assert.deepEqual(held.rt.unreadOf('missing').map(x => x.exchangeId).sort(), ['r', 'u'])
+  held.rt.botOf('b').segments = [{ sessionId: 'missing' }]
+  await held.rt.save({ required: true })
+  const host = await boot()
+  assert.deepEqual(host.agentOf('b').calls.map(m => m.source.exchangeId).sort(), ['r', 'u'])
+})
+
+test('normal-chat recovery: conflicting legacy trigger keeps its work open; only the logged request failed', async t => {
+  const team = baseSeed()
+  team.bots.c = { id: 'c', name: 'Other', sessionId: 'c', createdAt: 1 }
+  team.works = Object.fromEntries([['old', 'a'], ['actual', 'c']].map(([id, from]) => [id, { to: 'b', from, open: [], results: [], at: 1 }]))
+  const request = (exchangeId, senderSessionId) => ({ kind: 'bot', role: 'request', exchangeId, senderSessionId })
+  const boot = recoveryBoots(t, team, {}, { b: { botId: 'b', since: 1, trigger: request('old', 'a') } })
+  const events = [{ type: 'turn/start', data: { turn: 7 } }, { type: 'user/message', data: { source: request('actual', 'c') } }, { type: 'turn/end', data: { turn: 7, reason: { kind: 'error', error: { code: 'MODEL_ERROR', message: 'actual only' } } } }]
+  for (let i = 0; i < 2; i++) {
+    const host = await boot(async sid => ({ events: sid === 'b' ? events : [] }))
+    assert.deepEqual(host.agentOf('a').calls, [])
+    assert.deepEqual(host.agentOf('b').calls, [])
+    assert.ok(host.rt.resolveWork('old'))
+    assert.ok(host.rt.hasPendingRecovery('b'))
+    if (!i) {
+      await settle(() => host.agentOf('c').calls.length > 0)
+      assert.deepEqual(host.agentOf('c').calls.map(m => m.source.replyTo), ['actual'])
+      host.emit('c', 'user/message', { source: host.agentOf('c').calls[0].source })
+      await host.rt.save({ required: true })
+      await host.rt.flushInflight()
+    } else assert.deepEqual(host.agentOf('c').calls, [])
+  }
+})
+
 test('a failed turn with steered follow-ups pushes only one failure notice per request_id and settles open works', async (t) => {
   const { home, rt, agents, tool, stepGate, modes, deliveries } = await createLoopRig(t)
 

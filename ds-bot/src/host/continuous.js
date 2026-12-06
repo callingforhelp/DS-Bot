@@ -255,6 +255,19 @@ export function validateContinuousRun(run) {
       return { ok: false, reason: 'invalid appliedSettlements array' }
     }
   }
+  if (run.chargedExchanges !== undefined) {
+    if (!Array.isArray(run.chargedExchanges) || run.chargedExchanges.some(id => typeof id !== 'string' || id === '')) {
+      return { ok: false, reason: 'invalid chargedExchanges array' }
+    }
+  }
+  if (run.heldDispatches !== undefined) {
+    if (!Array.isArray(run.heldDispatches) || run.heldDispatches.some(item => !isPlainObject(item) || typeof item.exchangeId !== 'string' || item.exchangeId === '')) {
+      return { ok: false, reason: 'invalid heldDispatches array' }
+    }
+  }
+  if (run.startedAt !== undefined && typeof run.startedAt !== 'number') {
+    return { ok: false, reason: 'invalid startedAt' }
+  }
   if (run.pendingGate !== undefined && run.pendingGate !== null) {
     if (!isPlainObject(run.pendingGate) || typeof run.pendingGate.kind !== 'string' || run.pendingGate.kind.trim() === '') {
       return { ok: false, reason: 'invalid pendingGate' }
@@ -482,7 +495,10 @@ export function startContinuousRun(bot, input = {}, now = Date.now()) {
     lastNudgeAt: null,
     pendingGate: null,
     openWorks: [],
+    chargedExchanges: [],
     userDispatchesTracked: true,
+    exchangeMigrationDone: true,
+    startedAt: now,
     updatedAt: now,
   })
   delete run.brief
@@ -494,6 +510,7 @@ export function startContinuousRun(bot, input = {}, now = Date.now()) {
   delete run.reconciledReplayDispatches
   delete run.userDispatches
   delete run.legacyUserDispatchRecovered
+  delete run.heldDispatches
   delete run.appliedSettlements
   touchContinuous(run, { kind: 'start', title: run.title, stages: run.stages.length }, now)
   bot.continuous = run
@@ -918,6 +935,9 @@ export function formatContinuousLedger(run) {
   if (open.length > 0) {
     lines.push(`Open works: ${open.map(work => `${work.ref} (${work.status})`).join(', ')}`)
   }
+  if (Array.isArray(run.heldDispatches) && run.heldDispatches.length > 0) {
+    lines.push(`Held legacy dispatches: ${run.heldDispatches.map(item => item.exchangeId).join(', ')}`)
+  }
   return lines.join('\n')
 }
 
@@ -958,10 +978,8 @@ export function install(rt, options = {}) {
   const inFlightReservations = new Map()
   /** @type {Set<string>} */
   const committedReservations = new Set()
-  /** @type {Set<string>} */
-  const nonLegacyUserDispatchRuns = new Set()
-  /** @type {Set<string>} */
-  const legacyUserDispatchRecoveredRuns = new Set()
+  /** @type {Map<string, number>} */
+  const chargedAtRevision = new Map()
   /** @type {Set<string>} */
   const flushingReplies = new Set()
 
@@ -1010,10 +1028,56 @@ export function install(rt, options = {}) {
     return true
   }
 
+  const isExchangeCharged = (run, exchangeId) => {
+    if (run === undefined || typeof exchangeId !== 'string' || exchangeId === '') return false
+    if (Array.isArray(run.chargedExchanges) && run.chargedExchanges.includes(exchangeId)) return true
+    if (Array.isArray(run.openWorks) && run.openWorks.some(w => w?.exchangeId === exchangeId)) return true
+    if (Array.isArray(run.userDispatches) && run.userDispatches.some(u => u?.exchangeId === exchangeId)) return true
+    if (Array.isArray(run.reconciledReplayDispatches) && run.reconciledReplayDispatches.some(r => r?.exchangeId === exchangeId)) return true
+    return false
+  }
+
+  const addChargedExchangeId = (run, exchangeId) => {
+    if (run === undefined || typeof exchangeId !== 'string' || exchangeId === '') return false
+    run.chargedExchanges ??= []
+    if (run.chargedExchanges.includes(exchangeId)) return false
+    run.chargedExchanges.push(exchangeId)
+    return true
+  }
+
+  const persistExchangeRow = (botId, runId, exchangeId, meta = {}) => {
+    if (typeof botId !== 'string' || typeof runId !== 'string' || typeof exchangeId !== 'string' || exchangeId === '') return
+    rt.coordination?.upsertContinuousExchange?.({
+      exchangeId,
+      botId,
+      runId,
+      stageId: meta.stageId ?? null,
+      reservationId: meta.reservationId,
+      toBotId: meta.toBotId,
+      toUser: meta.toUser === true,
+      workRef: meta.ref ?? meta.workRef,
+      requestId: meta.requestId,
+      state: meta.state ?? 'enqueued',
+      charged: meta.charged === true,
+      stateSaved: meta.stateSaved === true,
+    })
+  }
+
+  const recordChargedExchange = (bot, run, exchangeId, meta = {}) => {
+    if (bot === undefined || run === undefined || typeof exchangeId !== 'string' || exchangeId === '') return
+    addChargedExchangeId(run, exchangeId)
+    if (meta.stateSaved !== true) {
+      chargedAtRevision.set(`${run.id}\0${exchangeId}`, rt.state?.revision ?? 0)
+    }
+    persistExchangeRow(bot.id, run.id, exchangeId, { ...meta, charged: true })
+  }
+
   const hasConfirmedWake = (botId, pending) => {
     const exchangeId = pending?.exchangeId
     if (typeof exchangeId !== 'string' || exchangeId === '') return false
     if (pending.enqueued === true) return true
+    const ce = rt.coordination?.getContinuousExchange?.(exchangeId)
+    if (ce !== undefined && (ce.charged === true || ce.state === 'enqueued' || ce.state === 'consumed')) return true
     const dStatus = rt.coordination?.deliveryStatus?.(exchangeId)
     if (dStatus === 'enqueued' || dStatus === 'consumed') return true
     if (rt.hasConfirmedExchangeRecord?.(exchangeId, botId, pending.toBotId) === true) return true
@@ -1035,6 +1099,332 @@ export function install(rt, options = {}) {
     if (existing.some(item => item.exchangeId === exchangeId && (reservationId === undefined || item.reservationId === reservationId))) return
     const entry = { ...(typeof reservationId === 'string' && reservationId !== '' ? { reservationId } : {}), exchangeId }
     run.userDispatches = [...existing, entry]
+  }
+
+  const classifyLegacyUserDelivery = (run, delivery, queuedAt) => {
+    if (run === undefined || !validateContinuousRun(run).ok || (run.totalTurns ?? 0) <= 0) {
+      return { match: false, ambiguous: false }
+    }
+    const endBound = (run.status === 'stopped' || run.status === 'complete')
+      ? (run.endedAt ?? run.updatedAt)
+      : undefined
+    if (typeof queuedAt === 'number' && typeof endBound === 'number' && queuedAt > endBound) {
+      return { match: false, ambiguous: false }
+    }
+    if (typeof queuedAt === 'number' && typeof run.createdAt === 'number' && queuedAt < run.createdAt) {
+      return { match: false, ambiguous: false }
+    }
+    const events = Array.isArray(run.events) ? run.events : []
+    const startEv = events.find(ev => ev?.kind === 'start' && typeof ev.at === 'number')
+    let knownStartAt
+    if (typeof run.startedAt === 'number') {
+      knownStartAt = run.startedAt
+    } else if (startEv !== undefined) {
+      knownStartAt = startEv.at
+    } else if (events.length < EVENTS_MAX && !events.some(ev => ev?.kind === 'draft')) {
+      knownStartAt = run.createdAt
+    }
+    if (knownStartAt !== undefined) {
+      if (typeof queuedAt === 'number') {
+        if (queuedAt < knownStartAt) return { match: false, ambiguous: false }
+        return { match: true, ambiguous: false }
+      }
+      const toId = delivery?.args?.toId
+      const hasEventMatch = events.some(ev =>
+        ev?.kind === 'dispatch'
+        && ev.toUser === true
+        && (toId === undefined || ev.toBotId === undefined || ev.toBotId === toId),
+      )
+      return hasEventMatch ? { match: true, ambiguous: false } : { match: false, ambiguous: true }
+    }
+    // Rotated 50-event window without a recorded start timestamp: any delivery at or after
+    // the oldest retained event is provably in the active phase; anything between createdAt
+    // and the oldest retained event could have been draft-phase normal chat.
+    const oldestRetainedAt = typeof events[0]?.at === 'number' ? events[0].at : undefined
+    if (typeof queuedAt === 'number' && oldestRetainedAt !== undefined && queuedAt >= oldestRetainedAt) {
+      return { match: true, ambiguous: false }
+    }
+    return { match: false, ambiguous: true }
+  }
+
+  const recordHeldLegacyDispatch = (run, { exchangeId, toBotId, at, reason }) => {
+    if (run === undefined || typeof exchangeId !== 'string' || exchangeId === '') return false
+    run.heldDispatches ??= []
+    if (run.heldDispatches.some(item => item?.exchangeId === exchangeId)) return false
+    run.heldDispatches.push({
+      exchangeId,
+      ...(toBotId !== undefined ? { toBotId } : {}),
+      ...(typeof at === 'number' ? { at } : {}),
+      reason: reason ?? 'legacy-ownership-unverified',
+    })
+    return true
+  }
+
+  const ensureContinuousExchangeMigration = (bot, { markDone = false } = {}) => {
+    if (bot === undefined || rt.readOnly?.() !== undefined) return false
+    const allRuns = [bot.continuous, ...(bot.pastContinuous ?? [])].filter(r => r && validateContinuousRun(r).ok)
+    if (allRuns.length === 0) return false
+    let changed = false
+    const unmigrated = allRuns.filter(r => r.exchangeMigrationDone !== true)
+    if (unmigrated.length > 0) {
+      for (const r of unmigrated) {
+        for (const w of r.openWorks ?? []) {
+          if (typeof w?.exchangeId !== 'string' || w.exchangeId === '') continue
+          addChargedExchangeId(r, w.exchangeId)
+          if (rt.coordination?.getContinuousExchange?.(w.exchangeId) === undefined) {
+            persistExchangeRow(bot.id, r.id, w.exchangeId, {
+              stageId: w.stageId ?? null,
+              reservationId: w.reservationId,
+              toBotId: w.toBotId,
+              toUser: false,
+              workRef: w.ref,
+              requestId: w.requestId,
+              state: w.status === 'delivered' ? 'consumed' : 'enqueued',
+              charged: true,
+              stateSaved: true,
+            })
+          }
+        }
+        for (const u of r.userDispatches ?? []) {
+          if (typeof u?.exchangeId !== 'string' || u.exchangeId === '') continue
+          addChargedExchangeId(r, u.exchangeId)
+          if (rt.coordination?.getContinuousExchange?.(u.exchangeId) === undefined) {
+            persistExchangeRow(bot.id, r.id, u.exchangeId, {
+              reservationId: u.reservationId,
+              toUser: true,
+              state: 'enqueued',
+              charged: true,
+              stateSaved: true,
+            })
+          }
+        }
+        for (const item of r.reconciledReplayDispatches ?? []) {
+          if (typeof item?.exchangeId !== 'string' || item.exchangeId === '') continue
+          addChargedExchangeId(r, item.exchangeId)
+          if (rt.coordination?.getContinuousExchange?.(item.exchangeId) === undefined) {
+            persistExchangeRow(bot.id, r.id, item.exchangeId, {
+              reservationId: item.reservationId,
+              toUser: false,
+              state: 'enqueued',
+              charged: true,
+              stateSaved: true,
+            })
+          }
+        }
+        for (const p of r.pendingDispatches ?? []) {
+          if (typeof p?.exchangeId !== 'string' || p.exchangeId === '') continue
+          if (rt.coordination?.getContinuousExchange?.(p.exchangeId) === undefined) {
+            persistExchangeRow(bot.id, r.id, p.exchangeId, {
+              stageId: p.stageId ?? null,
+              reservationId: p.reservationId,
+              toBotId: p.toBotId,
+              toUser: p.toUser === true,
+              workRef: p.ref,
+              requestId: p.requestId,
+              state: p.enqueued === true ? 'enqueued' : 'reserved',
+              charged: false,
+              stateSaved: false,
+            })
+          }
+        }
+      }
+    }
+    const deliveries = rt.coordination?.listAllDeliveries?.({ statuses: ['queued', 'enqueued', 'consumed'] }) ?? []
+    for (const d of deliveries) {
+      const args = d?.args
+      if (!args || args.fromId !== bot.id) continue
+      if (args.audience !== 'user' && args.role !== 'request') continue
+      if (rt.coordination?.getContinuousExchange?.(d.exchangeId) !== undefined) continue
+      const explicitRunId = typeof args.continuousRunId === 'string' && args.continuousRunId !== '' ? args.continuousRunId : undefined
+      if (explicitRunId !== undefined) {
+        const targetRun = allRuns.find(r => r.id === explicitRunId)
+        if (targetRun === undefined) {
+          persistExchangeRow(bot.id, explicitRunId, d.exchangeId, {
+            reservationId: args.continuousReservationId,
+            toBotId: args.toId,
+            toUser: args.audience === 'user',
+            workRef: args.workRef,
+            state: d.status === 'consumed' ? 'consumed' : 'enqueued',
+            charged: true,
+            stateSaved: true,
+          })
+          continue
+        }
+        const inPending = Array.isArray(targetRun.pendingDispatches) && targetRun.pendingDispatches.some(p => p?.exchangeId === d.exchangeId)
+        const alreadyAccounted = isExchangeCharged(targetRun, d.exchangeId) || (!inPending && (targetRun.totalTurns ?? 0) > 0)
+        if (alreadyAccounted) {
+          addChargedExchangeId(targetRun, d.exchangeId)
+          if (args.audience === 'user' && d.status !== 'consumed' && runAllowsReplay(bot, targetRun)) {
+            recordUserDispatch(targetRun, { reservationId: args.continuousReservationId, exchangeId: d.exchangeId })
+          }
+          persistExchangeRow(bot.id, targetRun.id, d.exchangeId, {
+            reservationId: args.continuousReservationId,
+            toBotId: args.toId,
+            toUser: args.audience === 'user',
+            workRef: args.workRef,
+            state: d.status === 'consumed' ? 'consumed' : 'enqueued',
+            charged: true,
+            stateSaved: true,
+          })
+          changed = true
+        } else {
+          const enqueuedOrConsumed = d.status === 'enqueued' || d.status === 'consumed'
+          persistExchangeRow(bot.id, targetRun.id, d.exchangeId, {
+            reservationId: args.continuousReservationId,
+            toBotId: args.toId,
+            toUser: args.audience === 'user',
+            workRef: args.workRef,
+            state: d.status === 'consumed' ? 'consumed' : (enqueuedOrConsumed ? 'enqueued' : 'reserved'),
+            charged: enqueuedOrConsumed,
+            stateSaved: false,
+          })
+        }
+        continue
+      }
+      if (args.audience === 'user' && unmigrated.length > 0) {
+        const queuedAt = d.createdAt ?? args.queuedAt
+        let matchedRun
+        let ambiguousRun
+        for (const r of unmigrated) {
+          const res = classifyLegacyUserDelivery(r, d, queuedAt)
+          if (res.match) { matchedRun = r; break }
+          if (res.ambiguous && ambiguousRun === undefined) ambiguousRun = r
+        }
+        if (matchedRun !== undefined) {
+          addChargedExchangeId(matchedRun, d.exchangeId)
+          if (d.status !== 'consumed' && runAllowsReplay(bot, matchedRun)) {
+            recordUserDispatch(matchedRun, { exchangeId: d.exchangeId })
+          }
+          persistExchangeRow(bot.id, matchedRun.id, d.exchangeId, {
+            toBotId: args.toId,
+            toUser: true,
+            state: d.status === 'consumed' ? 'consumed' : 'enqueued',
+            charged: true,
+            stateSaved: true,
+          })
+          changed = true
+        } else if (ambiguousRun !== undefined && d.status !== 'consumed') {
+          rt.coordination?.markDeliveryHeld?.(d.exchangeId, 'legacy-ownership-unverified')
+          if (recordHeldLegacyDispatch(ambiguousRun, { exchangeId: d.exchangeId, toBotId: args.toId, at: queuedAt, reason: 'legacy-ownership-unverified' })) {
+            changed = true
+          }
+          rt.noteFailure?.({
+            level: 'warn',
+            source: 'delivery',
+            code: 'LEGACY_OWNERSHIP_UNVERIFIED',
+            text: 'Could not prove whether a legacy queued request predates or belongs to a continuous run. The delivery is held, not repeated.',
+            sessionId: rt.chatOf?.(args.toId),
+          })
+        }
+      }
+    }
+    if (markDone || changed) {
+      for (const r of unmigrated) {
+        r.exchangeMigrationDone = true
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  const reconcileDurableContinuousExchanges = (bot) => {
+    if (bot === undefined) return false
+    const rows = rt.coordination?.listContinuousExchanges?.(bot.id) ?? []
+    if (rows.length === 0) return false
+    const allRuns = [bot.continuous, ...(bot.pastContinuous ?? [])].filter(r => r && validateContinuousRun(r).ok)
+    if (allRuns.length === 0) return false
+    let changed = false
+    const ts = now()
+    const alreadySavedPairs = []
+    for (const row of rows) {
+      if (row.state === 'cancelled') continue
+      if (!row.charged && row.state !== 'enqueued' && row.state !== 'consumed') continue
+      const run = allRuns.find(r => r.id === row.runId)
+      if (run === undefined) continue
+      if (Array.isArray(run.pendingDispatches)) {
+        const nextPending = run.pendingDispatches.filter(item => item?.exchangeId !== row.exchangeId)
+        if (nextPending.length !== run.pendingDispatches.length) {
+          if (nextPending.length > 0) run.pendingDispatches = nextPending
+          else delete run.pendingDispatches
+          changed = true
+        }
+      }
+      const dStatus = rt.coordination?.deliveryStatus?.(row.exchangeId)
+      const isConsumed = row.state === 'consumed' || dStatus === 'consumed'
+      if (!isExchangeCharged(run, row.exchangeId)) {
+        run.totalTurns = (run.totalTurns ?? 0) + 1
+        recordChargedExchange(bot, run, row.exchangeId, { ...row, state: isConsumed ? 'consumed' : 'enqueued', stateSaved: false })
+        if (isActiveLike(run.status)) {
+          run.lastProgressAt = ts
+          run.recoveryAttempts = 0
+        }
+        if (row.toUser) {
+          if (!isConsumed && runAllowsReplay(bot, run) && rt.coordination?.hasDelivery?.(row.exchangeId) === true) {
+            recordUserDispatch(run, { reservationId: row.reservationId, exchangeId: row.exchangeId })
+          }
+        } else {
+          run.openWorks ??= []
+          const liveWork = rt.state?.works?.[row.exchangeId]
+          const closedWork = rt.closedWorkOf?.(row.exchangeId)
+          const workRef = row.workRef ?? liveWork?.ref ?? closedWork?.ref ?? row.exchangeId
+          const status = liveWork !== undefined
+            ? 'working'
+            : closedWork?.status === 'cancelled'
+              ? 'cancelled'
+              : (closedWork !== undefined || isConsumed)
+                ? 'delivered'
+                : (rt.coordination?.hasDelivery?.(row.exchangeId) === true ? 'working' : 'delivered')
+          const stageId = row.stageId ?? null
+          const stage = stageId === null ? undefined : run.stages.find(item => item.id === stageId)
+          run.openWorks.push({
+            ref: workRef,
+            exchangeId: row.exchangeId,
+            ...(row.reservationId ? { reservationId: row.reservationId } : {}),
+            ...(row.toBotId !== undefined || liveWork?.to !== undefined || closedWork?.to !== undefined
+              ? { toBotId: row.toBotId ?? liveWork?.to ?? closedWork?.to }
+              : {}),
+            stageId,
+            ...(row.requestId !== undefined ? { requestId: row.requestId } : {}),
+            status,
+            updatedAt: ts,
+          })
+          if (stage !== undefined && workRef !== undefined) {
+            stage.workRefs ??= []
+            if (!stage.workRefs.includes(workRef)) stage.workRefs.push(workRef)
+          }
+        }
+        touchContinuous(run, {
+          kind: 'dispatch',
+          stageId: row.stageId ?? null,
+          toBotId: row.toBotId,
+          ...(row.toUser ? { toUser: true } : { ref: row.workRef ?? row.exchangeId }),
+          totalTurns: run.totalTurns,
+        }, ts)
+        changed = true
+      } else {
+        if (isConsumed && Array.isArray(run.userDispatches)) {
+          const nextUser = run.userDispatches.filter(u => u?.exchangeId !== row.exchangeId)
+          if (nextUser.length !== run.userDispatches.length) {
+            if (nextUser.length > 0) run.userDispatches = nextUser
+            else delete run.userDispatches
+            changed = true
+          }
+        }
+        if (!row.stateSaved) {
+          if (Array.isArray(run.chargedExchanges) && run.chargedExchanges.includes(row.exchangeId)) {
+            alreadySavedPairs.push({ exchangeId: row.exchangeId, runId: run.id })
+          } else {
+            addChargedExchangeId(run, row.exchangeId)
+            chargedAtRevision.set(`${run.id}\0${row.exchangeId}`, rt.state?.revision ?? 0)
+            changed = true
+          }
+        }
+      }
+    }
+    if (alreadySavedPairs.length > 0) {
+      rt.coordination?.markContinuousExchangesSaved?.(alreadySavedPairs)
+    }
+    return changed
   }
 
   const reconcileRunPendingDispatches = (bot, run) => {
@@ -1077,16 +1467,32 @@ export function install(rt, options = {}) {
         if (!pending.toUser && liveWork !== undefined && liveWork.from === bot.id && liveWork.toTaskId === undefined && liveWork.child === undefined) {
           rt.dropWork?.(pending.exchangeId)
         }
+        rt.coordination?.markContinuousExchangeCancelled?.(pending.exchangeId)
         continue
       }
       changed = true
+      if (isExchangeCharged(run, pending.exchangeId)) {
+        continue
+      }
+      const dStatus = rt.coordination?.deliveryStatus?.(pending.exchangeId)
+      const consumed = dStatus === 'consumed'
+      recordChargedExchange(bot, run, pending.exchangeId, {
+        stageId: pending.stageId ?? null,
+        reservationId: pending.reservationId,
+        toBotId: pending.toBotId,
+        toUser: pending.toUser === true,
+        workRef: pending.ref,
+        requestId: pending.requestId,
+        state: consumed ? 'consumed' : 'enqueued',
+        stateSaved: false,
+      })
       if (pending.toUser === true) {
         run.totalTurns = (run.totalTurns ?? 0) + 1
         if (isActiveLike(run.status)) {
           run.lastProgressAt = ts
           run.recoveryAttempts = 0
         }
-        if (allowsReplay && queuedForReplay) {
+        if (allowsReplay && queuedForReplay && !consumed) {
           recordUserDispatch(run, { reservationId: pending.reservationId, exchangeId: pending.exchangeId })
         }
         touchContinuous(run, {
@@ -1147,6 +1553,8 @@ export function install(rt, options = {}) {
   const reconcilePendingDispatches = (bot) => {
     if (bot === undefined) return false
     let changed = false
+    if (ensureContinuousExchangeMigration(bot)) changed = true
+    if (reconcileDurableContinuousExchanges(bot)) changed = true
     for (const run of [bot.continuous, ...(bot.pastContinuous ?? [])]) {
       if (reconcileRunPendingDispatches(bot, run)) changed = true
     }
@@ -1179,16 +1587,32 @@ export function install(rt, options = {}) {
   }
 
   let offAdopted
+  let offSaved
   const disposeTimers = () => {
     disposed = true
     offAdopted?.()
     offAdopted = undefined
+    offSaved?.()
+    offSaved = undefined
     inFlightReservations.clear()
+    chargedAtRevision.clear()
     flushingReplies.clear()
     for (const botId of timers.keys()) stopTimer(botId)
   }
 
   offAdopted = rt.onAdopted?.(() => syncTimers())
+  offSaved = rt.onSaved?.((savedRevision) => {
+    if (disposed || rt.readOnly?.() !== undefined || chargedAtRevision.size === 0) return
+    const pairs = []
+    for (const [key, rev] of chargedAtRevision.entries()) {
+      if (typeof savedRevision === 'number' && rev >= savedRevision) continue
+      const sep = key.indexOf('\0')
+      if (sep === -1) continue
+      pairs.push({ runId: key.slice(0, sep), exchangeId: key.slice(sep + 1) })
+      chargedAtRevision.delete(key)
+    }
+    if (pairs.length > 0) rt.coordination?.markContinuousExchangesSaved?.(pairs)
+  })
   if (typeof ctx?.effect === 'function') {
     ctx.effect(() => {
       syncTimers()
@@ -1299,21 +1723,7 @@ export function install(rt, options = {}) {
   }
 
   function removeUserDispatch(botId, reservationId, runId, exchangeId) {
-    const removed = removeRunReplayList(botId, 'userDispatches', reservationId, runId, exchangeId)
-    if (removed) {
-      const bots = typeof botId === 'string' && botId !== ''
-        ? [rt.botOf?.(botId)].filter(Boolean)
-        : Object.values(rt.state?.bots ?? {}).filter(Boolean)
-      for (const bot of bots) {
-        for (const run of [bot?.continuous, ...(bot?.pastContinuous ?? [])]) {
-          if (run?.id && (runId === undefined || run.id === runId) && !legacyUserDispatchRecoveredRuns.has(run.id) && run.legacyUserDispatchRecovered !== true) {
-            nonLegacyUserDispatchRuns.add(run.id)
-            run.userDispatchesTracked = true
-          }
-        }
-      }
-    }
-    return removed
+    return removeRunReplayList(botId, 'userDispatches', reservationId, runId, exchangeId)
   }
 
   function continuousMarkDispatchEnqueued(botId, { reservationId, runId, exchangeId } = {}) {
@@ -1363,6 +1773,9 @@ export function install(rt, options = {}) {
     const { removedInFlight, removedPersisted } = removeDispatchReservation(botId, reservationId, runId, exchangeId)
     const removedUser = removeUserDispatch(botId, reservationId, runId, exchangeId)
     const removedReplay = removeReconciledReplay(botId, reservationId, runId, exchangeId)
+    if (typeof exchangeId === 'string' && exchangeId !== '') {
+      rt.coordination?.markContinuousExchangeCancelled?.(exchangeId)
+    }
     if (removedPersisted || removedUser || removedReplay) await rt.save?.().catch(() => {})
     return removedInFlight || removedPersisted || removedUser || removedReplay
   }
@@ -1436,36 +1849,26 @@ export function install(rt, options = {}) {
     return { ok: true, runId: run.id }
   }
 
-  const runHasLegacyUserDispatch = (run, args) => {
-    if (run === undefined || !validateContinuousRun(run).ok) return false
-    if (run.userDispatchesTracked === true || nonLegacyUserDispatchRuns.has(run.id)) return false
-    if (Array.isArray(run.userDispatches) && run.legacyUserDispatchRecovered !== true && !legacyUserDispatchRecoveredRuns.has(run.id)) return false
-    if (args?.audience !== 'user' && args?.role !== 'request') return false
-    if ((run.totalTurns ?? 0) <= 0) return false
-    if (typeof args?.exchangeId === 'string' && args.exchangeId !== '' && rt.coordination?.deliveryStatus?.(args.exchangeId) === 'cancelled') return false
-    const toId = args?.toId
-    const hasEventMatch = Array.isArray(run.events) && run.events.some(ev =>
-      ev?.kind === 'dispatch'
-      && ev.toUser === true
-      && (toId === undefined || ev.toBotId === undefined || ev.toBotId === toId),
-    )
-    if (args?.audience === 'user') {
-      const queuedAt = args?.queuedAt
-      if (typeof queuedAt === 'number' && typeof run.createdAt === 'number') {
-        const endBound = run.endedAt ?? (run.status === 'stopped' || run.status === 'complete' ? run.updatedAt : undefined)
-        const inWindow = queuedAt >= run.createdAt && (endBound === undefined || queuedAt <= endBound)
-        if (!inWindow) return false
-        return hasEventMatch || endBound !== undefined || args?.continuousRunId === run.id
-      }
-      return hasEventMatch || args?.continuousRunId === run.id
-    }
-    return false
-  }
-
   const findMatchedRunForExchange = (bot, args) => {
     const exchangeId = typeof args === 'string' ? args : args?.exchangeId
     if (bot === undefined || typeof exchangeId !== 'string' || exchangeId === '') return undefined
     const allRuns = [bot.continuous, ...(bot.pastContinuous ?? [])].filter(Boolean)
+    const ce = rt.coordination?.getContinuousExchange?.(exchangeId)
+    if (ce !== undefined && ce.state !== 'cancelled') {
+      const matchedRun = allRuns.find(candidate => candidate.id === ce.runId && validateContinuousRun(candidate).ok)
+      if (matchedRun !== undefined) {
+        const openMatch = Array.isArray(matchedRun.openWorks)
+          ? matchedRun.openWorks.find(item => item?.exchangeId === exchangeId)
+          : undefined
+        return {
+          run: matchedRun,
+          kind: ce.charged ? 'charged' : 'pending',
+          item: openMatch ?? ce,
+          ce,
+        }
+      }
+      return { run: { id: ce.runId, title: ce.runId, status: 'stopped' }, kind: 'archived', item: ce, ce }
+    }
     for (const candidate of allRuns) {
       if (!validateContinuousRun(candidate).ok) continue
       const pendingMatch = Array.isArray(candidate.pendingDispatches)
@@ -1484,12 +1887,8 @@ export function install(rt, options = {}) {
         ? candidate.userDispatches.find(item => item?.exchangeId === exchangeId)
         : undefined
       if (userMatch !== undefined) return { run: candidate, kind: 'user', item: userMatch }
-    }
-    if (typeof args === 'object' && args !== null) {
-      for (const candidate of allRuns) {
-        if (runHasLegacyUserDispatch(candidate, args)) {
-          return { run: candidate, kind: 'legacy-user', item: undefined }
-        }
+      if (Array.isArray(candidate.chargedExchanges) && candidate.chargedExchanges.includes(exchangeId)) {
+        return { run: candidate, kind: 'charged', item: { exchangeId } }
       }
     }
     return undefined
@@ -1500,6 +1899,21 @@ export function install(rt, options = {}) {
     const reservationId = args?.continuousReservationId
     const botId = args?.fromId
     const bot = typeof botId === 'string' ? rt.botOf?.(botId) : undefined
+    let migratedOrReconciled = false
+    if (bot !== undefined) {
+      if (ensureContinuousExchangeMigration(bot)) migratedOrReconciled = true
+      if (reconcileDurableContinuousExchanges(bot)) migratedOrReconciled = true
+      if (migratedOrReconciled) void rt.save?.().catch(() => {})
+    }
+    const exchangeId = args?.exchangeId
+    if (typeof exchangeId === 'string' && exchangeId !== '' && rt.coordination?.deliveryStatus?.(exchangeId) === 'held') {
+      return {
+        ok: false,
+        hold: true,
+        reason: 'legacy-ownership-unverified',
+        message: 'Could not verify whether this legacy request predates or belongs to a continuous run. The delivery is held, not repeated.',
+      }
+    }
     const run = bot?.continuous
     if (runId === undefined && reservationId === undefined) {
       const matched = findMatchedRunForExchange(bot, args)
@@ -1515,10 +1929,17 @@ export function install(rt, options = {}) {
         return {
           ok: false,
           reason: 'stale-run-reservation',
-          message: `Not sent: work (${args.exchangeId}) for continuous run (${matched.run.id}) is no longer active.`,
+          message: `Not sent: work (${exchangeId}) for continuous run (${matched.run.id}) is no longer active.`,
         }
       }
-      const alreadyCharged = matched.kind === 'open' || matched.kind === 'replay' || matched.kind === 'user' || matched.kind === 'legacy-user'
+      if (matched.kind === 'charged' && !matched.ce?.toUser && matched.item?.status !== undefined && matched.item.status !== 'working') {
+        return {
+          ok: false,
+          reason: 'stale-run-reservation',
+          message: `Not sent: work (${exchangeId}) for continuous run (${matched.run.id}) is no longer active.`,
+        }
+      }
+      const alreadyCharged = matched.kind === 'open' || matched.kind === 'replay' || matched.kind === 'user' || matched.kind === 'charged' || isExchangeCharged(matched.run, exchangeId)
       if (!alreadyCharged && (matched.run.totalTurns ?? 0) >= (matched.run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
         return {
           ok: false,
@@ -1555,6 +1976,9 @@ export function install(rt, options = {}) {
         message: `Not sent: originating continuous run (${runId}) reservation is missing.`,
       }
     }
+    const ce = typeof exchangeId === 'string' && exchangeId !== '' ? rt.coordination?.getContinuousExchange?.(exchangeId) : undefined
+    const hasDurableExchange = ce !== undefined && ce.runId === run.id && ce.state !== 'cancelled'
+      && (ce.reservationId === undefined || ce.reservationId === reservationId)
     const inflight = inFlightReservations.get(botId)?.get(reservationId)
     const hasInFlight = inflight !== undefined && inflight.runId === run.id
     const hasPending = Array.isArray(run.pendingDispatches) && run.pendingDispatches.some(item =>
@@ -1563,31 +1987,25 @@ export function install(rt, options = {}) {
     const hasWorkingOpenWork = Array.isArray(run.openWorks) && run.openWorks.some(item =>
       item?.status === 'working'
       && ((item.reservationId !== undefined && item.reservationId === reservationId)
-        || (args.exchangeId !== undefined && item.exchangeId === args.exchangeId && (item.reservationId === undefined || item.reservationId === reservationId))),
+        || (exchangeId !== undefined && item.exchangeId === exchangeId && (item.reservationId === undefined || item.reservationId === reservationId))),
     )
     const hasPersistedReplay = Array.isArray(run.reconciledReplayDispatches) && run.reconciledReplayDispatches.some(item =>
       item?.reservationId === reservationId
-      && (args.exchangeId === undefined || item.exchangeId === args.exchangeId),
+      && (exchangeId === undefined || item.exchangeId === exchangeId),
     )
     const hasRetainedUserDispatch = Array.isArray(run.userDispatches) && run.userDispatches.some(item =>
-      (item?.reservationId !== undefined && item.reservationId === reservationId && (args.exchangeId === undefined || item.exchangeId === args.exchangeId))
-      || (args.exchangeId !== undefined && item?.exchangeId === args.exchangeId),
+      (item?.reservationId !== undefined && item.reservationId === reservationId && (exchangeId === undefined || item.exchangeId === exchangeId))
+      || (exchangeId !== undefined && item?.exchangeId === exchangeId),
     )
-    const hasLegacyUserDispatch = !hasRetainedUserDispatch && runHasLegacyUserDispatch(run, args)
-    if (!hasInFlight && !hasPending && !hasWorkingOpenWork && !hasPersistedReplay && !hasRetainedUserDispatch && !hasLegacyUserDispatch) {
+    if (!hasDurableExchange && !hasInFlight && !hasPending && !hasWorkingOpenWork && !hasPersistedReplay && !hasRetainedUserDispatch) {
       return {
         ok: false,
         reason: 'stale-run-reservation',
         message: `Not sent: reservation (${reservationId}) for continuous run (${run.id}) is no longer valid.`,
       }
     }
-    if (hasLegacyUserDispatch && typeof args?.exchangeId === 'string' && args.exchangeId !== '') {
-      legacyUserDispatchRecoveredRuns.add(run.id)
-      run.legacyUserDispatchRecovered = true
-      recordUserDispatch(run, { reservationId, exchangeId: args.exchangeId })
-      void rt.save?.().catch(() => {})
-    }
-    if (!hasWorkingOpenWork && !hasPersistedReplay && !hasRetainedUserDispatch && !hasLegacyUserDispatch && (run.totalTurns ?? 0) >= (run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
+    const alreadyCharged = ce?.charged === true || hasWorkingOpenWork || hasPersistedReplay || hasRetainedUserDispatch || isExchangeCharged(run, exchangeId)
+    if (!alreadyCharged && (run.totalTurns ?? 0) >= (run.maxTotalTurns ?? DEFAULT_MAX_TOTAL_TURNS)) {
       return {
         ok: false,
         reason: 'continuous-total-turn-limit',
@@ -1630,9 +2048,21 @@ export function install(rt, options = {}) {
         at: now(),
       })
     }
+    persistExchangeRow(botId, expectedRunId, exchangeId, {
+      stageId,
+      reservationId,
+      toBotId,
+      toUser: toUser === true,
+      workRef: ref,
+      requestId,
+      state: 'reserved',
+      charged: false,
+      stateSaved: false,
+    })
     await rt.save?.({ required: true }).catch(() => rt.save?.().catch(() => {}))
     const postCheck = continuousVerifyDispatch(botId, { reservationId, runId: expectedRunId })
     if (!postCheck.ok) {
+      rt.coordination?.markContinuousExchangeCancelled?.(exchangeId)
       if (Array.isArray(run.pendingDispatches)) {
         const cleaned = run.pendingDispatches.filter(item => item?.reservationId !== reservationId)
         if (cleaned.length > 0) run.pendingDispatches = cleaned
@@ -1646,6 +2076,12 @@ export function install(rt, options = {}) {
 
   async function continuousBeforeDispatch(botId, { toBotId, workRef, requestId, reservationId, toUser = false } = {}) {
     const bot = rt.botOf?.(botId)
+    if (bot !== undefined) {
+      let preMigrated = false
+      if (ensureContinuousExchangeMigration(bot, { markDone: true })) preMigrated = true
+      if (reconcileDurableContinuousExchanges(bot)) preMigrated = true
+      if (preMigrated) void rt.save?.().catch(() => {})
+    }
     const run = bot?.continuous
     if (run === undefined || !validateContinuousRun(run).ok || run.status === 'complete' || run.status === 'stopped' || run.status === 'drafting') {
       return { ok: true }
@@ -1758,6 +2194,15 @@ export function install(rt, options = {}) {
     if (typeof reservationId === 'string' && committedReservations.has(reservationId)) return false
     if (targetRun === undefined || !validateContinuousRun(targetRun).ok) return false
     if (expectedRunId !== undefined && targetRun.id !== expectedRunId) return false
+    if (isExchangeCharged(targetRun, exchangeId)) {
+      addChargedExchangeId(targetRun, exchangeId)
+      removeReconciledReplay(botId, reservationId, expectedRunId, exchangeId)
+      if (toUser && isActiveLike(targetRun.status) && typeof exchangeId === 'string' && exchangeId !== '' && rt.coordination?.deliveryStatus?.(exchangeId) !== 'consumed') {
+        recordUserDispatch(targetRun, { reservationId, exchangeId })
+      }
+      void rt.save?.().catch(() => {})
+      return false
+    }
     if (typeof reservationId === 'string' && !hadReservation && pendingEntry === undefined) {
       if (removeReconciledReplay(botId, reservationId, expectedRunId, exchangeId)) {
         void rt.save?.().catch(() => {})
@@ -1798,12 +2243,21 @@ export function install(rt, options = {}) {
       ? (capturedStageId === null ? undefined : targetRun.stages.find(item => item.id === capturedStageId))
       : targetRun.stages[targetRun.current]
     const stageId = stage?.id ?? (capturedStageId !== undefined ? capturedStageId : null)
+    const dStatus = typeof exchangeId === 'string' && exchangeId !== '' ? rt.coordination?.deliveryStatus?.(exchangeId) : undefined
+    recordChargedExchange(bot, targetRun, exchangeId, {
+      stageId,
+      reservationId,
+      toBotId,
+      toUser: toUser === true,
+      workRef,
+      requestId,
+      state: dStatus === 'consumed' ? 'consumed' : 'enqueued',
+      stateSaved: false,
+    })
     if (toUser) {
-      if (targetRun?.id) {
-        nonLegacyUserDispatchRuns.add(targetRun.id)
-        targetRun.userDispatchesTracked = true
-      }
-      if (isActiveLike(targetRun.status) && typeof exchangeId === 'string' && exchangeId !== '' && rt.coordination?.deliveryStatus?.(exchangeId) !== 'consumed') {
+      targetRun.userDispatchesTracked = true
+      targetRun.exchangeMigrationDone = true
+      if (isActiveLike(targetRun.status) && typeof exchangeId === 'string' && exchangeId !== '' && dStatus !== 'consumed') {
         recordUserDispatch(targetRun, { reservationId, exchangeId })
       }
     } else {

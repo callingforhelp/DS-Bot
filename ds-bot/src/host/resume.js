@@ -18,7 +18,7 @@ import { replaceFile } from './files.js'
 import { stripOwnName } from './groups.js'
 import { answerSender, cutOffText, failureLine, turnFailure } from './turns.js'
 import { textOf } from './text.js'
-import { addressedSession, isActiveTask, ownChatSessions, returnAddress, sessionRoomId, threadCurrentOfPart, threadOfPart } from './threads.js'
+import { addressedSession, isActiveTask, ownChatSessions, returnAddress, sameConversation, sessionRoomId, threadCurrentOfPart, threadOfPart } from './threads.js'
 import { BotResponseRefusal } from './bot-response-policy.js'
 
 // Long enough for DSH to finish opening its workspaces after a start.
@@ -145,10 +145,18 @@ function findRecordedTurn(events, record) {
   const turns = turnsOf(events)
   if (typeof record?.turn === 'number') {
     for (let at = turns.length - 1; at >= 0; at -= 1) {
-      if (turns[at].turn === record.turn) return chainSteerCuts(turns, at)
+      if (turns[at].turn !== record.turn) continue
+      const found = chainSteerCuts(turns, at)
+      // An explicit turn number can recover a legacy record without a receipt, but
+      // not one whose receipt identifies a different exchange.
+      if (record.roomId === undefined && record.trigger?.exchangeId !== undefined && found.took.length > 0
+        && !found.took.some(source => source.exchangeId === record.trigger.exchangeId)) return undefined
+      return found
     }
     return undefined
   }
+  // A legacy trigger is not evidence that the last, unrelated turn was its turn.
+  if (record?.roomId === undefined && record?.trigger?.exchangeId !== undefined) return undefined
   return turns.length > 0 ? chainSteerCuts(turns, turns.length - 1) : undefined
 }
 
@@ -577,7 +585,7 @@ export function install(rt) {
     if (record.resumed || record.trigger?.role === 'profile-change') return false
     // Resolve by logical address: a closed/retired background task never falls back to
     // the Bot's private foreground chat.
-    const address = returnAddress(bot, sessionId)
+    const address = replayPartAddress(bot, sessionId)
     const dest = addressedSession(rt, bot.id, address)
     if (dest === undefined) return false
     const ownPart = { sessionId: dest, address }
@@ -585,7 +593,8 @@ export function install(rt) {
     const activeWorkId = trigger === undefined ? undefined : rt.workOf?.(trigger)
     if (activeWorkId !== undefined) {
       const activeState = rt.workStateOf?.(activeWorkId)
-      if (rt.closedWorkOf?.(activeWorkId)?.status === 'cancelled' || activeState === 'need_input' || activeState === 'paused') return false
+      const closed = rt.closedWorkOf?.(activeWorkId)
+      if (closed?.status === 'cancelled' || (trigger.role === 'request' && closed !== undefined) || activeState === 'need_input' || activeState === 'paused') return false
     }
     if ((trigger?.role === 'request' || trigger?.role === 'stopped') && trigger.senderSessionId && trigger.audience !== 'user' && rt.botOf(trigger.senderSessionId)) {
       // The sender still waits for this turn's answer, so it goes on under the same exchange.
@@ -603,6 +612,10 @@ export function install(rt) {
   // originating task/group closed fall back to `{ foreground: true }` so completed answers
   // are never stranded by delivery admission.
   const canFallbackReturnToForeground = role => role === 'reply' || role === 'report'
+  const replayPartAddress = (bot, sessionId, roomId) => {
+    const address = returnAddress(bot, sessionId, roomId)
+    return address.foreground && threadOfPart(bot, sessionId) === undefined ? undefined : address
+  }
   const resolveReplayTarget = (sessionId, args) => {
     const bot = rt.botOf(args.toId)
     if (bot === undefined) return undefined
@@ -615,18 +628,63 @@ export function install(rt) {
       // Legacy group reports carry the SOURCE group in `args.roomId`; infer the recipient
       // conversation solely from the saved session id (current or past group part, task, or DM).
       const destRoomId = sessionRoomId(rt.state, args.toId, sessionId)
-      addr = returnAddress(bot, sessionId, destRoomId)
+      addr = replayPartAddress(bot, sessionId, destRoomId)
     } else {
       const destRoomId = sessionRoomId(rt.state, args.toId, sessionId) ?? (args.role === 'room' ? args.roomId : undefined)
-      addr = returnAddress(bot, sessionId, destRoomId)
+      addr = replayPartAddress(bot, sessionId, destRoomId)
     }
+    if (addr === undefined || !(addr.foreground === true || addr.roomId || addr.taskId || addr.retired === true)) return { unknown: true }
     const resolved = addressedSession(rt, args.toId, addr)
     if (resolved !== undefined) return { sessionId: resolved, address: addr }
+    // An explicit address (or one derived from a known part) proves the recipient.
+    // If an active task/group simply lacks its current Session, wait rather than
+    // treating that temporary absence as a permanently closed destination.
+    if (addr.roomId && rt.roomOf(addr.roomId)?.members.includes(args.toId)) return { unknown: true }
+    if (addr.taskId && isActiveTask(bot.tasks?.find(task => task.id === addr.taskId))) return { unknown: true }
     if (canFallbackReturnToForeground(args.role)) {
       const fg = rt.chatOf(args.toId)
-      if (fg !== undefined) return { sessionId: fg, address: { foreground: true }, fellBackFromRoom: Boolean(addr.roomId) }
+      if (fg !== undefined) return { sessionId: fg, address: { foreground: true }, originalAddress: addr, fellBackFromRoom: Boolean(addr.roomId) }
     }
     return undefined
+  }
+
+  const noteUnknownTarget = sessionId => rt.noteFailure?.({
+    level: 'warn', source: 'delivery', code: 'RECIPIENT_UNVERIFIED',
+    text: 'The original recipient conversation could not be identified. The delivery is held, not redirected.', sessionId,
+  })
+
+  const isClosedRequest = args => args.role === 'request' && args.audience !== 'user'
+    && rt.closedWorkOf?.(args.exchangeId) !== undefined
+
+  const receiptParts = (args, savedId, dest) => {
+    const previous = Array.isArray(args.receiptSessions) ? args.receiptSessions : []
+    // An old-format row may still have its original Session in the payload even
+    // after reindexing. Only trust that hint within the same known conversation.
+    const hint = sameConversation(rt.state, args.toId, savedId, args.sessionId) ? args.sessionId : undefined
+    return [...new Set([dest, savedId, hint, ...previous].filter(id => typeof id === 'string' && id !== ''))]
+  }
+  // Do not resume a historical Session just to remove an inbox message. A live
+  // agent may already own it; withdraw precisely that request, not its result.
+  async function withdrawClosedRequest(args, sessionId, dest, resolvedAgent) {
+    const registry = ctx.get?.('agents') ?? ctx.agents
+    for (const sid of receiptParts(args, sessionId, dest)) {
+      const agent = (sid === dest ? resolvedAgent : undefined) ?? registry?.get?.(sid)
+      let changed = false
+      for (const message of [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]) {
+        const source = message?.source
+        if (source?.kind !== SOURCE_KIND || source.exchangeId !== args.exchangeId || (source.role !== undefined && source.role !== 'request')) continue
+        if (agent.inbox?.remove?.(message.id)) changed = true
+      }
+      if (changed) await ctx.sessions.flush(agent.session)
+    }
+    // Closing the replay must not erase evidence for a run's still-unaccounted wake.
+    // The Continuous Mode reconciler decides whether to charge its pending reservation.
+    const status = coord?.deliveryStatus?.(args.exchangeId)
+    if (status === 'enqueued' && rt.continuousMarkDispatchEnqueued?.(args.fromId, { exchangeId: args.exchangeId })) {
+      await rt.save({ required: true })
+    }
+    forgetQueued(args.exchangeId, undefined, { consumed: coord?.deliveryStatus?.(args.exchangeId) === 'consumed' })
+    void rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
   }
 
   // A hard stop keeps the inbox, which the Session runs once it wakes; only what DSH
@@ -643,6 +701,14 @@ export function install(rt) {
         continue
       }
       const target = resolveReplayTarget(sessionId, args)
+      if (isClosedRequest(args)) {
+        await withdrawClosedRequest(args, sessionId, target?.sessionId)
+        continue
+      }
+      if (target?.unknown) {
+        noteUnknownTarget(sessionId)
+        continue
+      }
       if (target === undefined) {
         forgetQueued(args.exchangeId)
         rt.noteFailure?.({
@@ -682,6 +748,10 @@ export function install(rt) {
     for (const { at, args } of fresh) {
       const replayArgs = at !== undefined && args.queuedAt === undefined ? { ...args, queuedAt: at } : args
       const target = resolveReplayTarget(sessionId, args)
+      if (target?.unknown) {
+        noteUnknownTarget(sessionId)
+        continue
+      }
       if (target === undefined) {
         forgetQueued(args.exchangeId)
         continue
@@ -689,7 +759,37 @@ export function install(rt) {
       const dest = target.sessionId
       if (!agents.has(dest)) agents.set(dest, await rt.resolveAgent(dest))
       const agent = agents.get(dest)
-      const dropStaleContinuous = () => {
+      const dropQueuedOnly = () => {
+        for (const [sid, list] of Object.entries(queued)) {
+          const atIdx = list.findIndex(entry => entry.args.exchangeId === args.exchangeId)
+          if (atIdx === -1) continue
+          const rest = list.toSpliced(atIdx, 1)
+          queued = { ...queued }
+          if (rest.length === 0) delete queued[sid]
+          else queued[sid] = rest
+          persist()
+          break
+        }
+      }
+      const holdUnverifiedContinuous = (check) => {
+        if (!stopped && rt.readOnly() === undefined) {
+          coord?.markDeliveryHeld?.(args.exchangeId, check?.reason ?? 'legacy-ownership-unverified')
+        }
+        dropQueuedOnly()
+        active.add(dest)
+        rt.noteFailure?.({
+          level: 'warn',
+          source: 'delivery',
+          code: 'LEGACY_OWNERSHIP_UNVERIFIED',
+          text: check?.message ?? 'Could not verify whether this legacy request predates or belongs to a continuous run. The delivery is held, not repeated.',
+          sessionId: dest,
+        })
+      }
+      const dropStaleContinuous = (check) => {
+        if (check?.hold === true) {
+          holdUnverifiedContinuous(check)
+          return
+        }
         for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
           if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
         }
@@ -697,9 +797,18 @@ export function install(rt) {
         void rt.continuousReleaseDispatch?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
         if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
       }
+      if (coord?.deliveryStatus?.(args.exchangeId) === 'held') {
+        holdUnverifiedContinuous({ reason: 'legacy-ownership-unverified' })
+        continue
+      }
       if (taken?.has(args.exchangeId) === true) {
+        rt.continuousMarkDispatchEnqueued?.(args.fromId, { exchangeId: args.exchangeId })
         rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
         forgetQueued(args.exchangeId, undefined, { consumed: true })
+        continue
+      }
+      if (isClosedRequest(args)) {
+        await withdrawClosedRequest(args, sessionId, dest, agent)
         continue
       }
       const inInbox = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].some(m =>
@@ -707,27 +816,35 @@ export function install(rt) {
         && (m.source.role === undefined || receiptKeyOf(m.source) === receiptKeyOf(args)),
       )
       if (inInbox) {
-        if (rt.continuousVerifyReplay?.(replayArgs)?.ok === false) {
-          dropStaleContinuous()
+        const inboxCheck = rt.continuousVerifyReplay?.(replayArgs)
+        if (inboxCheck?.ok === false) {
+          if (inboxCheck.hold === true) active.add(dest)
+          else dropStaleContinuous(inboxCheck)
         } else {
           active.add(dest)
         }
         continue
       }
-      const destEvidence = await readEvidence(dest)
-      const origEvidence = dest === sessionId ? destEvidence : await readEvidence(sessionId)
-      const alreadyConsumed = (destEvidence.status === 'ok' && destEvidence.events.some(ev => eventMatchesReceipt(ev, args)))
-        || (origEvidence.status === 'ok' && origEvidence.events.some(ev => eventMatchesReceipt(ev, args)))
+      // Keep every physical receipt location across reindexing and later restarts.
+      // A positive receipt in any of them settles the row; a failed read is not a miss.
+      const receiptSessions = receiptParts(args, sessionId, dest)
+      const evidence = await Promise.all(receiptSessions.map(readEvidence))
+      const alreadyConsumed = evidence.some(history => history.status === 'ok' && history.events.some(ev => eventMatchesReceipt(ev, args)))
       if (alreadyConsumed) {
+        rt.continuousMarkDispatchEnqueued?.(args.fromId, { exchangeId: args.exchangeId })
         rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
         forgetQueued(args.exchangeId, undefined, { consumed: true })
         continue
       }
-      if (rt.continuousVerifyReplay?.(replayArgs)?.ok === false) {
-        dropStaleContinuous()
+      const replayCheck = rt.continuousVerifyReplay?.(replayArgs)
+      if (replayCheck?.ok === false) {
+        dropStaleContinuous(replayCheck)
         continue
       }
-      if (destEvidence.status === 'error' || origEvidence.status === 'error') {
+      // A known group delivery keeps its established recovery policy (some group
+      // session adapters have no cold-history service). Ordinary chat must hold
+      // whenever its original receipt location cannot be checked.
+      if (evidence.some(history => history.status === 'error' || (!target.address.roomId && history.status !== 'ok' && history.status !== 'not_found'))) {
         active.add(dest)
         rt.noteFailure?.({
           level: 'warn',
@@ -757,6 +874,10 @@ export function install(rt) {
         authorizedResend = await rt.authorizeDelivery(effectiveArgs, { queuedReplay: replayArgs })
       } catch (error) {
         if (error instanceof BotResponseRefusal) {
+          if (error.continuousCheck?.hold === true) {
+            holdUnverifiedContinuous(error.continuousCheck)
+            continue
+          }
           for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
             if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
           }
@@ -780,21 +901,26 @@ export function install(rt) {
       }
       const preDeliverCheck = rt.continuousVerifyReplay?.(replayArgs)
       if (preDeliverCheck?.ok === false) {
-        dropStaleContinuous()
+        dropStaleContinuous(preDeliverCheck)
         continue
       }
       let matchedContinuous = preDeliverCheck
-      const verifyContinuousReplay = () => {
+      const verifyReplay = () => {
+        if (isClosedRequest(args)) throw Object.assign(new Error('The work closed before replay'), { delivered: false, closedRequest: true })
         const check = rt.continuousVerifyReplay?.(replayArgs)
         if (check?.ok === false) {
-          throw Object.assign(new Error(check.message ?? 'Stale continuous replay'), { code: check.reason ?? 'stale-run-reservation', delivered: false, continuousRejected: true })
+          throw Object.assign(new Error(check.message ?? 'Stale continuous replay'), { code: check.reason ?? 'stale-run-reservation', delivered: false, continuousRejected: true, continuousCheck: check })
         }
         if (check?.matchedRunId !== undefined) matchedContinuous = check
       }
-      const ok = await deliver({ ...authorizedResend, beforeEnqueue: verifyContinuousReplay })
+      const ok = await deliver({ ...authorizedResend, beforeEnqueue: verifyReplay })
         .then(() => true, (error) => {
+          if (error?.closedRequest === true) {
+            // Reuse the same withdrawal path and retain any already-consumed marker.
+            return withdrawClosedRequest(args, sessionId, dest, agent).then(() => false)
+          }
           if (error?.continuousRejected === true) {
-            dropStaleContinuous()
+            dropStaleContinuous(error.continuousCheck)
             return false
           }
           rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error)
@@ -940,6 +1066,10 @@ export function install(rt) {
         continue
       }
       const target = resolveReplayTarget(payload.sessionId, { ...payload, address: obl.address })
+      if (target?.unknown) {
+        noteUnknownTarget(payload.sessionId)
+        continue
+      }
       if (target === undefined) {
         coord.markObligation(obl.id, 'cancelled')
         rt.noteFailure?.({
@@ -1163,6 +1293,7 @@ export function install(rt) {
         const joinedAsker = rt.workAsker(joinedId)
         const { sender, back, where } = whereFor(joinedAsker)
         if (sender === undefined || rt.botOf(sender) === undefined) continue
+        if (ended.receiptsOnly && took.senderSessionId !== sender) continue
         const answered = await alreadyAnswered(record.botId, sender, where, back, joinedAsker.senderRoomId, joinedId)
         if (answered.answered) {
           rt.closeWork?.(joinedId, name, answered.text || rt.answerText(joinedId, '', name))
@@ -1172,7 +1303,7 @@ export function install(rt) {
       }
       // Non-request deferred items (ask_back, reply, answer, report, task-report) for other
       // works must still be recovered even when an unrelated turn failed or aborted.
-      await recoverTurnDeferred(sessionId, record, turn, events, name, { includeRequests: false })
+      if (!ended.receiptsOnly) await recoverTurnDeferred(sessionId, record, turn, events, name, { includeRequests: false })
       return
     }
     const currentWorkState = workId === undefined ? undefined : rt.workStateOf?.(workId)
@@ -1547,7 +1678,7 @@ export function install(rt) {
         if (batch?.exchangeId) roomTrackedWorks.add(batch.exchangeId)
       }
       const inflightWorks = new Set()
-      for (const record of Object.values(turns)) {
+      for (const record of Object.values({ ...recoveringTurns, ...turns })) {
         const trigger = record?.trigger
         const tracked = trigger === undefined ? undefined : rt.workOf?.(trigger)
         if (tracked) inflightWorks.add(tracked)
@@ -1876,7 +2007,7 @@ export function install(rt) {
             continue
           }
           const target = resolveReplayTarget(oldId, item.args)
-          if (target === undefined) {
+          if (target === undefined && !isClosedRequest(item.args)) {
             rt.noteFailure?.({
               level: 'warn',
               source: 'delivery',
@@ -1886,8 +2017,12 @@ export function install(rt) {
             })
             continue
           }
-          const updatedArgs = { ...item.args, address: target.address }
-          queued = { ...queued, [target.sessionId]: [...(queued[target.sessionId] ?? []), { ...item, args: updatedArgs }] }
+          const dest = target?.sessionId ?? oldId
+          const receiptSessions = dest === oldId ? item.args.receiptSessions : receiptParts(item.args, oldId)
+          // Preserve the original logical address even when a completed return uses
+          // its supported foreground fallback. A held legacy row retains its old key.
+          const updatedArgs = { ...item.args, ...(receiptSessions ? { receiptSessions } : {}), ...(target?.address ? { address: target.originalAddress ?? target.address } : {}) }
+          queued = { ...queued, [dest]: [...(queued[dest] ?? []), { ...item, args: updatedArgs }] }
         }
       }
       coord?.replaceAllDeliveries?.(queued)
@@ -1901,12 +2036,43 @@ export function install(rt) {
       const cut = []
       const keepTaskSessions = new Set()
       const unverified = {}
+      const holdTurn = (sessionId, record) => {
+        unverified[sessionId] = { ...record, unverified: true }
+        keepTaskSessions.add(sessionId)
+        const workId = rt.workOf?.(record.trigger)
+        if (workId !== undefined) keptWorks.add(workId)
+      }
+      const holdUnmatchedTurn = async (sessionId, record, events, match) => {
+        if (record.roomId !== undefined || record.trigger?.exchangeId === undefined || !events) return false
+        if (match !== undefined || rt.closedWorkOf?.(rt.workOf?.(record.trigger)) !== undefined) return false
+        const last = turnsOf(events).at(-1)
+        if (!last) return false
+        holdTurn(sessionId, record)
+        rt.noteFailure?.({
+          level: 'warn', source: 'turn', code: 'TURN_UNVERIFIED',
+          text: 'The saved trigger does not match the recorded turn. Its work is held; the unrelated outcome was not assigned to it.', sessionId,
+        })
+        // A different failed turn may still owe its own explicitly logged requests a
+        // result. Reconcile those receipts without using the unproven primary trigger.
+        if (last.reason?.kind === 'error' || (last.reason?.kind === 'aborted' && isTerminalReason(last.reason))) {
+          await reconcileEnded(sessionId, { botId: record.botId, turn: last.turn }, { reason: last.reason, receiptsOnly: true }, events)
+        }
+        return true
+      }
       for (const [sessionId, record] of Object.entries(noted)) {
+        const bot = rt.botOf(record.botId)
+        if (!bot) continue
+        if (!record.roomId && replayPartAddress(bot, sessionId) === undefined) {
+          holdTurn(sessionId, record)
+          noteUnknownTarget(sessionId)
+          continue
+        }
         const first = firstTurn?.get(sessionId)
         if (first?.type === 'turn/end') {
           // The turn ended while DS Bot was not watching it: what it did is settled from
           // the Session's durable log.
-          await settleEnded(sessionId, record, first)
+          const events = await logOf(sessionId)
+          if (!await holdUnmatchedTurn(sessionId, record, events, findRecordedTurn(events, record))) await settleEnded(sessionId, record, first, events)
           continue
         }
         // Still running: noted again, as if it had started here.
@@ -1928,10 +2094,7 @@ export function install(rt) {
             && record.approval === undefined
             && (inspectedTurn?.unconfirmedCalls?.size ?? 0) > 0
           if (history.status === 'error' || unknownTool) {
-            unverified[sessionId] = { ...record, unverified: true }
-            keepTaskSessions.add(sessionId)
-            const activeWork = record.trigger === undefined ? undefined : rt.workOf?.(record.trigger)
-            if (activeWork !== undefined) keptWorks.add(activeWork)
+            holdTurn(sessionId, record)
             rt.noteFailure?.({
               level: 'warn',
               source: 'delivery',
@@ -1943,6 +2106,7 @@ export function install(rt) {
             })
             continue
           }
+          if (await holdUnmatchedTurn(sessionId, record, inspectedEvents, inspectedTurn)) continue
           if (isTerminalReason(inspectedTurn?.reason)) {
             await settleEnded(sessionId, record, { reason: inspectedTurn.reason }, inspectedEvents)
             continue

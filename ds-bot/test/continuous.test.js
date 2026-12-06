@@ -3321,3 +3321,343 @@ test('45. W60-01: adopted active child restores persisted subagentRunId so late 
   assert.equal(h2.rt.hasSubagents('driver'), false)
   await h2.ctx.dispose()
 })
+
+test('46. W74 / W64-01: 501+ consumption receipts cannot prune un-saved Planner charge before restart', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w74-501-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: '501 receipts prune guard',
+    objective: 'Keep un-saved charge across 501+ consumed deliveries',
+    acceptance: 'Done',
+    max_total_turns: 1,
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done' }],
+  }, 'driver')
+
+  let enteredFlush
+  const flushEntered = new Promise(resolve => { enteredFlush = resolve })
+  let releaseFlush
+  const flushGate = new Promise(resolve => { releaseFlush = resolve })
+  const origFlush = h1.ctx.sessions.flush
+  let holdOnce = true
+  h1.ctx.sessions.flush = async (...args) => {
+    if (holdOnce) {
+      holdOnce = false
+      enteredFlush()
+      await flushGate
+    }
+    return await origFlush(...args)
+  }
+
+  const deleg = h1.tool('delegate_work', {
+    to: 'Planner',
+    goal: 'Single allowed turn',
+    deliver_to: 'user',
+    task_category: 'coordination',
+  }, 'driver')
+  await flushEntered
+  const sentCall = h1.agentOf('planner').calls[0]
+  const savedBeforeFlush = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(savedBeforeFlush.bots.driver.continuous.totalTurns, 0)
+
+  // Consume Planner's delivery, then churn 505 unrelated consumed deliveries so LIMIT 500 pruning runs.
+  h1.emit('planner', 'user/message', { source: sentCall.source, content: sentCall.content })
+  for (let i = 0; i < 505; i += 1) {
+    const id = `ex-noise-${i}`
+    h1.rt.coordination.upsertDelivery('reviewer', { fromId: 'planner', toId: 'reviewer', role: 'note', exchangeId: id, text: `noise ${i}` })
+    h1.rt.coordination.markDeliveryConsumed(id)
+  }
+
+  await h1.ctx.dispose()
+  t.after(async () => {
+    h1.ctx.sessions.flush = origFlush
+    releaseFlush()
+    await deleg.catch(() => {})
+  })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(savedBeforeFlush))
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 1, 'durable continuous_exchanges keeps charge even past 500 consumed receipts')
+  await h2.resumeFn()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h2.agentOf('planner').calls.length, 0)
+  await assert.rejects(
+    () => h2.tool('delegate_work', { to: 'Planner', goal: 'Second wake must be blocked', task_category: 'coordination' }, 'driver'),
+    /maxTotalTurns \(1\)/,
+  )
+  assert.equal(h2.agentOf('planner').calls.length, 0)
+  await h2.ctx.dispose()
+})
+
+test('47. W74 / W53-02: 30489bf 50-event overflow blocks paused run and visibly holds ambiguous pre-window normal request without dropping it', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w74-w5302-overflow-'))
+  const tDraft = Date.now() - 120_000
+  const tDraftNormal = tDraft + 1_000
+  const tStart = tDraft + 5_000
+  const tPausedCont = tStart + 50_000
+  // 65 progress events rotate both draft/start and early timestamps out of the 50-event window.
+  const rotatedEvents = Array.from({ length: 50 }, (_, idx) => ({
+    at: tStart + 15_000 + idx * 1_000,
+    kind: 'work_progress',
+    stageId: 'S1',
+    tool: 'bash',
+  }))
+  const seed = seedState()
+  seed.bots.driver.continuous = {
+    id: 'run_legacy_paused_65',
+    title: 'Paused 30489bf run with >50 events',
+    objective: 'Never wake paused continuous request or drop ambiguous draft request',
+    acceptance: 'Done',
+    status: 'paused',
+    gates: ['merge'],
+    notify: 'milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 65, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+    totalTurns: 1,
+    maxTotalTurns: 5,
+    maxReworksPerStage: 3,
+    stallTimeoutMs: 600_000,
+    maxRecoveryAttempts: 3,
+    recoveryAttempts: 0,
+    lastProgressAt: tPausedCont,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [],
+    revision: 70,
+    createdAt: tDraft,
+    updatedAt: tStart + 65_000,
+    events: rotatedEvents,
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-ambiguous-draft-normal',
+    text: 'Draft-phase normal chat request',
+  }, tDraftNormal)
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-proven-paused-continuous',
+    text: 'Paused continuous request after event #15',
+  }, tPausedCont)
+  await h1.ctx.dispose()
+
+  const failures = []
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const origNoteFailure = h2.rt.noteFailure
+  h2.rt.noteFailure = (entry) => { failures.push(entry); return origNoteFailure?.(entry) }
+  await h2.resumeFn()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h2.agentOf('planner').calls.length, 0, 'neither paused continuous request nor unverified ambiguous request should wake Planner')
+  const held = h2.rt.coordination.listHeldDeliveries()
+  assert.equal(held.some(d => d.exchangeId === 'ex-ambiguous-draft-normal'), true, 'unrecoverable ambiguous request must be visibly held, not deleted')
+  assert.equal(h2.rt.botOf('driver').continuous.heldDispatches?.some(d => d.exchangeId === 'ex-ambiguous-draft-normal'), true)
+  await h2.ctx.dispose()
+})
+
+test('48. W74-01: active 30489bf unread deliver_to:user replay preserves totalTurns=1 without double-charging', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w7401-'))
+  const t0 = Date.now() - 10_000
+  const seed = seedState()
+  seed.bots.driver.continuous = {
+    id: 'run_30489bf_active_1',
+    title: 'Active 30489bf run',
+    objective: 'Replay once without incrementing totalTurns from 1 to 2',
+    acceptance: 'Done',
+    status: 'active',
+    gates: ['merge'],
+    notify: 'milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+    totalTurns: 1,
+    maxTotalTurns: 5,
+    maxReworksPerStage: 3,
+    stallTimeoutMs: 600_000,
+    maxRecoveryAttempts: 3,
+    recoveryAttempts: 0,
+    lastProgressAt: t0 + 1_000,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [],
+    revision: 2,
+    createdAt: t0,
+    updatedAt: t0 + 1_000,
+    events: [
+      { at: t0, kind: 'start', text: 'Started' },
+      { at: t0 + 1_000, kind: 'dispatch', stageId: 'S1', toBotId: 'planner', toUser: true, totalTurns: 1 },
+    ],
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-30489bf-unread-1',
+    text: 'Unread 30489bf request',
+  }, t0 + 1_000)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.agentOf('planner').calls.length >= 1)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h2.agentOf('planner').calls.length, 1)
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 1, 'replaying an already-charged 30489bf request must keep totalTurns=1')
+  await h2.ctx.dispose()
+})
+
+test('49. W74 / W69-01: new dispatch before startup replay migrates ce56a09 unread request instead of dropping it', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w74-w6901-newfirst-'))
+  const t0 = Date.now() - 10_000
+  const seed = seedState()
+  seed.bots.driver.continuous = {
+    id: 'run_ce56a09_pre_new',
+    title: 'Active ce56a09 run',
+    objective: 'New dispatch before resume must migrate old unread request first',
+    acceptance: 'Done',
+    status: 'active',
+    gates: ['merge'],
+    notify: 'milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+    totalTurns: 1,
+    maxTotalTurns: 3,
+    maxReworksPerStage: 3,
+    stallTimeoutMs: 600_000,
+    maxRecoveryAttempts: 3,
+    recoveryAttempts: 0,
+    lastProgressAt: t0 + 1_000,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [],
+    revision: 2,
+    createdAt: t0,
+    updatedAt: t0 + 1_000,
+    events: [
+      { at: t0, kind: 'start', text: 'Started' },
+      { at: t0 + 1_000, kind: 'dispatch', stageId: 'S1', toBotId: 'planner', toUser: true, totalTurns: 1 },
+    ],
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-ce56a09-old-unread',
+    continuousRunId: 'run_ce56a09_pre_new',
+    continuousReservationId: 'res-ce56a09-old',
+    text: 'Old ce56a09 unread request',
+  }, t0 + 1_000)
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  // Fire a new deliver_to:user dispatch BEFORE resumeFn() runs.
+  await h2.tool('delegate_work', {
+    to: 'Planner',
+    goal: 'New post-upgrade request before resume',
+    deliver_to: 'user',
+    when: 'queue',
+    task_category: 'coordination',
+  }, 'driver')
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 2)
+  assert.equal(h2.agentOf('planner').calls.length, 1)
+
+  // Now resumeFn() runs: the old ce56a09 unread request must STILL replay (total calls = 2) and keep totalTurns = 2.
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.agentOf('planner').calls.length >= 2)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h2.agentOf('planner').calls.some(c => c.source.exchangeId === 'ex-ce56a09-old-unread'), true, 'old ce56a09 unread request must survive new dispatch before resume')
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 2)
+  await h2.ctx.dispose()
+})
+
+test('50. W74 / W72-01: upgrading non-empty 100-item userDispatches preserves evicted 1st of 101 unread requests', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w74-w7201-legacy100-'))
+  const t0 = Date.now() - 20_000
+  const legacyUserDispatches = Array.from({ length: 100 }, (_, idx) => ({
+    reservationId: `res-101-${idx + 2}`,
+    exchangeId: `ex-101-${idx + 2}`,
+  }))
+  const seed = seedState()
+  seed.bots.driver.continuous = {
+    id: 'run_54455d0_100',
+    title: 'Upgraded 100-item userDispatches run',
+    objective: 'Recover 1st evicted unread request alongside items 2..101',
+    acceptance: 'Done',
+    status: 'active',
+    gates: ['merge'],
+    notify: 'milestones',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: [] }],
+    current: 0,
+    totalTurns: 101,
+    maxTotalTurns: 120,
+    maxReworksPerStage: 3,
+    stallTimeoutMs: 600_000,
+    maxRecoveryAttempts: 3,
+    recoveryAttempts: 0,
+    lastProgressAt: t0 + 101,
+    lastNudgeAt: null,
+    pendingGate: null,
+    openWorks: [],
+    userDispatches: legacyUserDispatches,
+    revision: 102,
+    createdAt: t0,
+    updatedAt: t0 + 101,
+    events: [{ at: t0, kind: 'start', text: 'Started' }],
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  for (let i = 1; i <= 101; i += 1) {
+    h1.rt.coordination.upsertDelivery('planner', {
+      fromId: 'driver',
+      fromName: 'Driver',
+      toId: 'planner',
+      role: 'request',
+      audience: 'user',
+      category: 'coordination',
+      exchangeId: `ex-101-${i}`,
+      continuousRunId: 'run_54455d0_100',
+      continuousReservationId: `res-101-${i}`,
+      text: `Request ${i}`,
+    }, t0 + i)
+  }
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.agentOf('planner').calls.length >= 101, 15_000)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(h2.agentOf('planner').calls.length, 101, 'all 101 requests including evicted 1st item must replay')
+  assert.equal(h2.agentOf('planner').calls[0].source.exchangeId, 'ex-101-1')
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 101)
+  await h2.ctx.dispose()
+})

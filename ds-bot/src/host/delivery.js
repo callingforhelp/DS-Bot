@@ -576,7 +576,9 @@ export function install(rt) {
     if (queuedReplay !== undefined) {
       const continuousCheck = rt.continuousVerifyReplay?.(queuedReplay)
       if (continuousCheck?.ok === false) {
-        throw new BotResponseRefusal(continuousCheck.reason ?? 'stale-run-reservation', recipient, rt.botOf(sender), room)
+        const err = new BotResponseRefusal(continuousCheck.reason ?? 'stale-run-reservation', recipient, rt.botOf(sender), room)
+        err.continuousCheck = continuousCheck
+        throw err
       }
     }
     const result = isResult(role, args.resultFrom) || routing?.result === true

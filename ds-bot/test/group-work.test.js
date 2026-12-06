@@ -5931,3 +5931,46 @@ test('persisted batch replacement survives restart and startup settleRoomBatches
     assert.ok(rt.state.roomBatches?.[pBusy.key] !== undefined, 'parent with another live child must stay open')
   }
 })
+
+test('W74 / W60-01 & W72-02: reused group child keeps replacement active on runId-less end and isolates late failure notice from new helper', async (t) => {
+  const host = await start(t)
+  const first = host.round('c1', host.say('@Writer 跑两个阶段任务'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.emitScoped('gb', 'subagent/start', { id: 'sub-reused', runId: 'old', provider: 'spawn', local: true })
+  host.emit('gb', 'subagent/catalog', { childId: 'sub-reused', label: 'Old helper' })
+  host.finish('gb', '第一阶段已启动。')
+  await first.wait()
+
+  const rows = () => rt.groupRows('r1', 0, rt.roomOf('r1').seq).filter(row => row.kind === 'helper-failed')
+  host.emitScoped('gb', 'subagent/end', { id: 'sub-reused', runId: 'old', stopReason: 'error', provider: 'spawn', local: true })
+  await until(() => rows().length === 1)
+  assert.equal(rows()[0].helper, 'Old helper')
+  assert.equal(rows()[0].stopReason, 'error')
+
+  // Reuse the same child ID for a new helper invocation.
+  host.emitScoped('gb', 'subagent/start', { id: 'sub-reused', runId: 'new', provider: 'spawn', local: true })
+  host.emit('gb', 'subagent/catalog', { childId: 'sub-reused', label: 'New helper' })
+  assert.equal(rt.hasSubagents('gb'), true)
+
+  // W60-01: late runId-less subagent/end must NOT clear the still-running replacement child.
+  host.emitScoped('gb', 'subagent/end', { id: 'sub-reused', stopReason: 'completed', provider: 'spawn', local: true })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(rt.hasSubagents('gb'), true, 'runId-less subagent/end on reused childId must not clear replacement child')
+
+  // W72-02: late runId-less failure notice from old invocation must NOT attach to New helper or swallow New helper failure.
+  host.emit('gb', 'user/message', {
+    content: [{ type: 'text', text: 'Background subagent sub-reused failed before it finished.\nIt left no closing message.' }],
+    source: { kind: 'subagent-settled', form: 'notice', summary: 'Background subagent sub-reused failed before it finished.', senderSessionId: 'sub-reused' },
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(rt.hasSubagents('gb'), true, 'late notice for old invocation must keep New helper active')
+  assert.equal(rows().length, 1, 'late notice for already-reported old invocation must not attribute error to New helper')
+
+  // When New helper actually fails with max-tokens, its own row and final reason appear cleanly.
+  host.emitScoped('gb', 'subagent/end', { id: 'sub-reused', runId: 'new', stopReason: 'max-tokens', provider: 'spawn', local: true })
+  await until(() => rows().length === 2)
+  assert.equal(rows()[1].helper, 'New helper')
+  assert.equal(rows()[1].stopReason, 'max-tokens')
+  assert.equal(rt.hasSubagents('gb'), false)
+})

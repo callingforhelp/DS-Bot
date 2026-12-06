@@ -982,10 +982,11 @@ export function install(rt) {
         await writeFile(temp, snapshot, { encoding: 'utf8', flush: true })
         ensureLock()
         await replaceFile(temp, statePath, ensureLock)
+        const savedRevision = state.revision
         seen = stamp()
         rt.capabilitiesStateSaved?.()
         for (const listener of savedListeners) {
-          try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+          try { listener(savedRevision) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
       } catch (error) {
         await unlink(temp).catch(() => {})
@@ -1147,8 +1148,9 @@ export function install(rt) {
           seen = stamp()
         }
         rt.capabilitiesStateSaved?.()
+        const savedRevision = state.revision
         for (const listener of savedListeners) {
-          try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+          try { listener(savedRevision) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
         if (task !== undefined) return dismiss ? 'dismissed' : 'accepted'
       } catch (error) {
@@ -1200,9 +1202,10 @@ export function install(rt) {
           state.revision = copy.revision
           seen = stamp()
           try { indexSessions() } catch (error) { warn('ds-bot: indexing the saved room switch failed: %s', error) }
+          const savedRevision = state.revision
           try { rt.capabilitiesStateSaved?.() } catch (error) { warn('ds-bot: saved capability notification failed: %s', error) }
           for (const listener of savedListeners) {
-            try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+            try { listener(savedRevision) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
           }
           return
         }
