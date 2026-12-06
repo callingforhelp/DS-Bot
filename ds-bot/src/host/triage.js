@@ -617,7 +617,54 @@ export function triageBank(home, writable = () => {}, rt) {
     return grant.receipt
   }
   if (rt !== undefined) rt.dispatchCustomerRoute = dispatchCustomerRoute
+  const buildHandoffCard = entry => {
+    const counts = new Map()
+    for (const vote of (entry.votes ?? []).filter(vote => vote.valid)) counts.set(vote.route, (counts.get(vote.route) ?? 0) + 1)
+    const candidates = entry.handoff.candidates ?? (entry.handoff.routes ?? []).map(route => ({ route }))
+    const routes = [...candidates]
+      .sort((a, b) => (counts.get(b.route) ?? 0) - (counts.get(a.route) ?? 0))
+      .map(candidate => candidate.route)
+    const votedRoutes = routes.filter(route => counts.has(route)
+      && candidates.some(candidate => candidate.route === route && candidate.runtime === 'ds-bot'
+        && candidate.available === true && typeof candidate.target === 'string' && candidate.target.trim() !== ''))
+    const destinations = routes.map(route => candidates.find(candidate => candidate.route === route)).filter(Boolean)
+    const detail = handoffDetail({ ...entry, handoff: { ...entry.handoff, candidates: destinations } })
+    return {
+      id: `triage-${entry.id}`,
+      question: `Customer case ${entry.id.slice(0, 8)}: ${entry.summary.slice(0, 160)}`,
+      detail,
+      options: [...votedRoutes.map(label => ({ label })), { label: "I'll handle it myself" }],
+      multiSelect: false, allowCustom: true, askedAt: Date.now(),
+    }
+  }
+  call.buildHandoffCard = buildHandoffCard
+  call.markHandoffShown = id => { shown.add(id); hasPending = true }
+  call.hasPendingHandoffs = () => hasPending
+  call.reconcileHandoffs = () => schedule(async () => {
+    writable()
+    const cases = await read('cases.jsonl', [], true)
+    let changed = false
+    for (const entry of cases.filter(item => item.handoff?.status === 'pending')) {
+      const questionId = `triage-${entry.id}`
+      if (Object.values(rt.state.questions ?? {}).some(question => question?.id === questionId)) {
+        shown.add(entry.id)
+        continue
+      }
+      if (shown.has(entry.id)) {
+        entry.handoff.status = 'handled'
+        shown.delete(entry.id)
+        changed = true
+      }
+    }
+    if (changed) {
+      const state = await read('rules.json', { rules: [], reviewed: 0 })
+      await writeCases(cases, undefined, state.rules)
+    }
+    hasPending = cases.some(entry => entry.handoff?.status === 'pending')
+    return cases
+  })
   call.syncHandoffs = () => {
+    if (rt?.support?.syncQueue) return rt.support.syncQueue()
     if (!hasPending) return Promise.resolve()
     if (syncing) return syncing
     syncing = schedule(async () => {
@@ -639,24 +686,7 @@ export function triageBank(home, writable = () => {}, rt) {
         }
         const sessionId = rt.chatOf(entry.handoff.botId)
         if (!sessionId || rt.isCustomerPart(sessionId) || rt.state.questions[sessionId] !== undefined) continue
-        const counts = new Map()
-        for (const vote of entry.votes.filter(vote => vote.valid)) counts.set(vote.route, (counts.get(vote.route) ?? 0) + 1)
-        const candidates = entry.handoff.candidates ?? (entry.handoff.routes ?? []).map(route => ({ route }))
-        const routes = [...candidates]
-          .sort((a, b) => (counts.get(b.route) ?? 0) - (counts.get(a.route) ?? 0))
-          .map(candidate => candidate.route)
-        const votedRoutes = routes.filter(route => counts.has(route)
-          && candidates.some(candidate => candidate.route === route && candidate.runtime === 'ds-bot'
-            && candidate.available === true && typeof candidate.target === 'string' && candidate.target.trim() !== ''))
-        const destinations = routes.map(route => candidates.find(candidate => candidate.route === route)).filter(Boolean)
-        const detail = handoffDetail({ ...entry, handoff: { ...entry.handoff, candidates: destinations } })
-        rt.state.questions[sessionId] = {
-          id: questionId,
-          question: `Customer case ${entry.id.slice(0, 8)}: ${entry.summary.slice(0, 160)}`,
-          detail,
-          options: [...votedRoutes.map(label => ({ label })), { label: "I'll handle it myself" }],
-          multiSelect: false, allowCustom: true, askedAt: Date.now(),
-        }
+        rt.state.questions[sessionId] = buildHandoffCard(entry)
         shown.add(entry.id)
         cards = true
         rt.cardShown?.(sessionId, 'question', rt.state.questions[sessionId].question)
@@ -671,6 +701,7 @@ export function triageBank(home, writable = () => {}, rt) {
     return syncing
   }
   call.idle = () => queue
+  call.allCases = () => schedule(() => read('cases.jsonl', [], true))
   call.supportCases = () => schedule(async () => (await read('cases.jsonl', [], true)).filter(entry => entry.support))
   call.supportSave = (id, change) => schedule(async () => {
     writable()

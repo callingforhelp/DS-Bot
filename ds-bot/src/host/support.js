@@ -83,8 +83,14 @@ export function createSupport(rt, bank, options = {}) {
   }
   const update = async (state, change) => { state.record = await bank.supportSave(state.record.id, entry => change(entry ?? state.record)); return state.record }
   const send = async (entry, text, question) => {
-    if (typeof rt.sendSupportReply !== 'function') throw supportError('Customer channel unavailable', 409)
-    await rt.sendSupportReply(entry, text, question)
+    const explicit = entry?.support?.origin?.channel
+    const adapter = rt.supportChannels?.resolve(entry)
+    if (adapter) { await adapter.sendReply(entry, text, question); return }
+    if ((!explicit || explicit === 'im') && typeof rt.sendSupportReply === 'function') {
+      await rt.sendSupportReply(entry, text, question)
+      return
+    }
+    throw supportError('Customer channel unavailable', 409)
   }
   const holding = async state => {
     if (!state.record.support.triggers.length || state.record.support.holding_attempted) return
@@ -285,33 +291,75 @@ export function createSupport(rt, bank, options = {}) {
     `Votes:\n${(entry.votes ?? []).map(vote => `- ${vote.judge}: ${vote.valid ? `${vote.route} (${Math.round(vote.confidence * 100)}%)` : 'No valid vote'}${vote.reason ? ` — ${vote.reason}` : ''}`).join('\n') || '(none)'}`,
     `Draft:\n${entry.support.draft}`, entry.support.delivery_error ? `Delivery: ${entry.support.delivery_error}` : '',
   ].filter(Boolean).join('\n\n')
-  const syncCards = async () => {
-    if (syncing) return syncing
+  const queue = async context => {
+    staff(context)
+    const all = await (bank.allCases ? bank.allCases() : bank.supportCases())
+    const items = []
+    for (const entry of all) {
+      if (entry.support && reviewable(entry.support.status) && (!context.canAccessBot || context.canAccessBot(entry.support.bot_id))) {
+        items.push({ kind: 'support_draft', id: entry.id, bot_id: entry.support.bot_id, status: entry.support.status, created: entry.created ?? 0, case: entry })
+      }
+      if (entry.handoff?.status === 'pending' && (!context.canAccessBot || context.canAccessBot(entry.handoff.botId))) {
+        items.push({ kind: 'routing_handoff', id: entry.id, bot_id: entry.handoff.botId, status: 'pending', created: entry.created ?? 0, case: entry })
+      }
+    }
+    return items.sort((a, b) => a.created - b.created)
+  }
+  let resync = false
+  const syncQueue = async () => {
+    if (syncing) { resync = true; return syncing }
     syncing = (async () => {
+      do {
+      resync = false
       let changed = false
-      const entries = (await bank.supportCases()).filter(entry => entry.support?.status === 'pending')
-      hasPendingCards = entries.length > 0
-      const available = new Set(entries.map(entry => entry.id))
+      const all = bank.reconcileHandoffs ? await bank.reconcileHandoffs() : await (bank.allCases ? bank.allCases() : bank.supportCases())
+      const pendingSupport = all.filter(entry => entry.support?.status === 'pending')
+      const pendingHandoffs = all.filter(entry => entry.handoff?.status === 'pending')
+      hasPendingCards = pendingSupport.length > 0 || pendingHandoffs.length > 0
+      const available = new Set(pendingSupport.map(entry => entry.id))
       for (const [sessionId, question] of Object.entries(rt.state.questions)) {
         if (question.supportDraft && !available.has(question.supportDraft.id)) {
           delete rt.state.questions[sessionId]
           changed = true
         }
       }
-      for (const entry of entries) {
-        const sessionId = rt.chatOf?.(entry.support.bot_id)
-        if (!sessionId || rt.isCustomerPart?.(sessionId)) continue
-        const existing = rt.state.questions[sessionId]
-        if (existing && (existing.supportDraft?.id !== entry.id || existing.supportDraft.expected_version === entry.support.draft_version)) continue
-        rt.state.questions[sessionId] = { id: `support:${entry.id}:${entry.support.draft_version}`, sessionId,
-          question: 'Customer reply needs staff review', detail: cardText(entry), options: ['Approve', 'Edit', 'Reject', 'Replace'].map(label => ({ label })),
-          multiSelect: false, allowCustom: true, supportDraft: { id: entry.id, expected_version: entry.support.draft_version }, askedAt: Date.now() }
-        changed = true
+      const items = [
+        ...pendingSupport.map(entry => ({ kind: 'support_draft', created: entry.created ?? 0, entry })),
+        ...pendingHandoffs.map(entry => ({ kind: 'routing_handoff', created: entry.created ?? 0, entry })),
+      ].sort((a, b) => a.created - b.created)
+      for (const item of items) {
+        if (item.kind === 'support_draft') {
+          const { entry } = item
+          const sessionId = rt.chatOf?.(entry.support.bot_id)
+          if (!sessionId || rt.isCustomerPart?.(sessionId)) continue
+          const existing = rt.state.questions[sessionId]
+          if (existing && (existing.supportDraft?.id !== entry.id || existing.supportDraft.expected_version === entry.support.draft_version)) continue
+          rt.state.questions[sessionId] = { id: `support:${entry.id}:${entry.support.draft_version}`, sessionId,
+            question: 'Customer reply needs staff review', detail: cardText(entry), options: ['Approve', 'Edit', 'Reject', 'Replace'].map(label => ({ label })),
+            multiSelect: false, allowCustom: true, supportDraft: { id: entry.id, expected_version: entry.support.draft_version }, askedAt: Date.now() }
+          changed = true
+        } else if (typeof bank.buildHandoffCard === 'function') {
+          const { entry } = item
+          const questionId = `triage-${entry.id}`
+          if (Object.values(rt.state.questions ?? {}).some(question => question?.id === questionId)) {
+            bank.markHandoffShown?.(entry.id)
+            continue
+          }
+          const sessionId = rt.chatOf?.(entry.handoff.botId)
+          if (!sessionId || rt.isCustomerPart?.(sessionId) || rt.state.questions[sessionId] !== undefined) continue
+          const card = bank.buildHandoffCard(entry)
+          rt.state.questions[sessionId] = card
+          bank.markHandoffShown?.(entry.id)
+          rt.cardShown?.(sessionId, 'question', card.question)
+          changed = true
+        }
       }
       if (changed) await rt.save({ required: true })
+      } while (resync)
     })().finally(() => { syncing = undefined })
     return syncing
   }
+  const syncCards = syncQueue
   const answer = async (sessionId, answer) => {
     const question = rt.state.questions[sessionId]
     if (!question?.supportDraft) return undefined
@@ -337,10 +385,11 @@ export function createSupport(rt, bank, options = {}) {
     }
     if (operation === 'get') return knowledge.get(args.kind, args.id)
     if (operation === 'escalations') return { items: await list(context) }
+    if (operation === 'queue') return { items: await queue(context) }
     if (operation === 'decide') return decide(args.id, args.action, args.body ?? {}, context)
     return knowledge.save(args.kind, args.id, operation, args.body ?? {}, context.actor)
   }
-  return { begin, search, flag, canRoute, capture, finish, holdCard, answer, admin, recover, syncCards, knowledge,
+  return { begin, search, flag, canRoute, capture, finish, holdCard, answer, admin, recover, syncCards, syncQueue, knowledge,
     hasPendingCards: () => hasPendingCards,
     idle: () => Promise.allSettled(locks.values()) }
 }

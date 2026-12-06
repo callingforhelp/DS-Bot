@@ -1082,6 +1082,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
         else if (segments.length === 6 && ['POST', 'PATCH', 'DELETE'].includes(method)) operation = { POST: 'create', PATCH: 'update', DELETE: 'retire' }[method]
         else if (method === 'POST' && segments.length === 7 && ['submit', 'publish', 'retire', 'rollback'].includes(action)) operation = action
       } else if (collection === 'reindex' && method === 'POST' && segments.length === 4) operation = 'reindex'
+      else if (collection === 'queue' && method === 'GET' && segments.length === 4) operation = 'queue'
       else if (collection === 'escalations') {
         if (method === 'GET' && segments.length === 4) operation = 'escalations'
         else if (method === 'POST' && segments.length === 6 && ['approve', 'edit', 'reject', 'replace', 'close'].includes(itemId)) {

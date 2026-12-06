@@ -22,6 +22,7 @@ import { viewCardText } from './parts.js'
 import { checkShownView, showViewDescription, showViewParameters } from 'deep-view/core'
 import { triageBank } from './triage.js'
 import { createSupport } from './support.js'
+import { createSupportChannels } from './support-channels.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
@@ -99,14 +100,14 @@ export function install(rt) {
     const reason = rt.readOnly()
     if (reason !== undefined) throw new Error(String(reason))
   }, rt)
-  rt.syncTriageHandoffs = triage.syncHandoffs
+  rt.supportChannels ??= createSupportChannels()
   rt.support = createSupport(rt, triage)
+  rt.syncTriageHandoffs = rt.support.syncQueue
   ctx.effect(() => {
     let active = true
-    const failed = error => rt.warn('ds-bot: triage handoff failed: %s', error.message)
+    const failed = error => rt.warn('ds-bot: support queue sync failed: %s', error.message)
     const off = rt.onSaved(() => {
-      void triage.syncHandoffs().catch(failed)
-      if (rt.support.hasPendingCards()) void rt.support.syncCards().catch(failed)
+      if (rt.support.hasPendingCards() || triage.hasPendingHandoffs?.()) void rt.support.syncQueue().catch(failed)
     })
     // Store migrations need the modules installed after tools.
     void Promise.resolve().then(() => rt.load()).then(() => {
@@ -115,7 +116,7 @@ export function install(rt) {
           if (!active || rt.readOnly() !== undefined) { resolve(); return }
           try { resolve(rt.support.knowledge.reindex()) } catch (error) { reject(error) }
         }))
-        return Promise.all([index, triage.syncHandoffs(), rt.support.recover()])
+        return Promise.all([index, rt.support.recover()])
       }
       return undefined
     }).catch(failed)
