@@ -223,6 +223,22 @@ test('a Bot assembly can omit sections and tools without per-Agent hooks', async
   assert.equal(await listener({}, {}, async () => noAgentInput), noAgentInput)
 })
 
+test('stored cases keep staff triage available after the last customer connection is removed', async t => {
+  const host = start()
+  t.after(host.stop)
+  await host.call('state', {})
+  await host.agentCreated('a')
+  const hasTriage = () => scopedNames(host, 'a').includes('triage_cases')
+  assert.equal(hasTriage(), false)
+  mkdirSync(join(host.home, 'triage'))
+  writeFileSync(join(host.home, 'triage', 'cases.jsonl'), JSON.stringify({ id: 'pending-case', summary: 'Needs staff', handoff: { status: 'pending', botId: 'a', sessionId: 'former-customer' } }) + '\n')
+  rt.hideBotUnusedTools(host.agentOf('a'))
+  assert.equal(hasTriage(), true)
+  rmSync(join(host.home, 'triage', 'cases.jsonl'))
+  rt.hideBotUnusedTools(host.agentOf('a'))
+  assert.equal(hasTriage(), false)
+})
+
 test('triage tools are scoped to customer work and configured staff without duplicate delegation schemas', async (t) => {
   const host = start()
   t.after(host.stop)

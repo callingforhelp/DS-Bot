@@ -1897,7 +1897,7 @@ export function install(rt) {
     hasPacks: (rt.botOf(rt.selfOf(id))?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true,
   }
   const triageInUse = id => rt.isCustomerPart?.(id) === true
-    || existsSync(join(rt.home, 'triage', 'config.json'))
+    || ['config.json', 'cases.jsonl', 'rules.json'].some(name => existsSync(join(rt.home, 'triage', name)))
     || Object.values(state.im?.connections ?? {}).some(conn => imPlatform(conn.platform)?.public === true
       && (conn.botId === rt.selfOf(id) || Object.values(conn.chats ?? {}).some(chat => chat.target?.botId === rt.selfOf(id))))
   const scopeKeyOf = (id) => {
