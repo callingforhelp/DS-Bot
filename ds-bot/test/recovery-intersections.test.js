@@ -353,3 +353,52 @@ for (const receivedIn of ['driver', 'driver-old']) test(`W76-05: positive peer-r
   assert.equal(pendingPeer(again, id), undefined)
   await again.ctx.dispose()
 })
+
+for (const location of ['driver-old', 'driver']) test(`W76-01: pending peer_result obligation already in live ${location} inbox sends zero duplicates`, async t => {
+  const { home, x, reply, id } = await seedW76Obligation(t)
+  const source = { kind: 'bot', form: 'relay', role: 'reply', exchangeId: reply, replyTo: x }
+  const h = await boot(t, home, () => [], host => {
+    const a = host.agentOf(location)
+    host.ctx.agents = new Map([[location, a]])
+    a.inbox.nextTurn.push({ id: 'live-peer-result', source })
+  })
+  assert.equal(byExchange(h, 'driver', reply).length, 0, 'must not send a second copy when live inbox already has the peer result')
+  assert.equal(byExchange(h, 'driver-old', reply).length, 0)
+  assert.deepEqual(h.agentOf(location).inbox.nextTurn.map(m => m.id), ['live-peer-result'])
+  assert.equal(pendingPeer(h, id), undefined)
+  await h.ctx.dispose()
+})
+
+test('W80-02: confirmed receipt in current part settles row and withdraws stale live inbox copy in prior part', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'w80-stale-inbox-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const state = seedState()
+  state.bots.driver.segments = [{ sessionId: 'driver-old' }]
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+  const seed = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  const id = 'w80-stale-update'
+  const source = { kind: 'bot', role: 'update', exchangeId: id }
+  seed.rt.restoreDelivery('driver-old', { toId: 'driver', fromId: 'planner', sessionId: 'driver-old', address: { foreground: true }, role: 'update', exchangeId: id, text: 'Already consumed update' })
+  await seed.rt.flushInflight()
+  await seed.rt.save({ required: true })
+  await seed.ctx.dispose()
+
+  let flushedOld = 0
+  const h = await boot(t, home, sid => sid === 'driver' ? [receipt(source)] : [], host => {
+    const oldAgent = host.agentOf('driver-old')
+    host.ctx.agents = new Map([['driver-old', oldAgent], ['driver', host.agentOf('driver')]])
+    oldAgent.inbox.nextTurn.push({ id: 'stale-copy-old', source })
+    const origFlush = host.ctx.sessions.flush
+    host.ctx.sessions.flush = async (session) => {
+      if (session?.id === 'driver-old') flushedOld += 1
+      return origFlush(session)
+    }
+  })
+  assert.equal(byExchange(h, 'driver', id).length, 0)
+  assert.equal(byExchange(h, 'driver-old', id).length, 0)
+  assert.equal(h.rt.coordination.deliveryStatus(id), 'consumed', 'confirmed receipt must take precedence over stale inbox copy')
+  assert.equal(h.rt.unreadOf('driver').some(m => m.exchangeId === id), false)
+  assert.deepEqual(h.agentOf('driver-old').inbox.nextTurn, [], 'stale live inbox copy in driver-old must be withdrawn')
+  assert.equal(flushedOld, 1, 'withdrawing stale copy must flush driver-old')
+  await h.ctx.dispose()
+})

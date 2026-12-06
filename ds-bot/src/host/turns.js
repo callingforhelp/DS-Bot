@@ -431,7 +431,7 @@ export function install(rt) {
     if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return undefined
     return subagentInvocations.get(`${parentId}\0${childId}`)
   }
-  const recordSubagentInvocationStart = (parentId, childId, { subagentRunId, label, isNewRun }) => {
+  const recordSubagentInvocationStart = (parentId, childId, { subagentRunId, label, isNewRun, adopted = false }) => {
     if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return
     const key = `${parentId}\0${childId}`
     let list = subagentInvocations.get(key)
@@ -445,6 +445,17 @@ export function install(rt) {
       subagentInvocations.set(key, list)
     }
     if (isNewRun) {
+      // A runId-less settlement notice stays unambiguous for a sequential rerun
+      // when every earlier invocation already settled its notice; once two
+      // invocations overlap unsettled notice windows, runId-less notices cannot
+      // safely distinguish them.
+      const hasUnsettledPredecessor = list.some(item => !item.noticeSettled)
+        || (adopted && isSubagentChildReused(parentId, childId))
+      if (hasUnsettledPredecessor) {
+        for (const item of list) {
+          if (!item.noticeSettled) item.ambiguousNotice = true
+        }
+      }
       for (const item of list) item.active = false
       list.push({
         parentId,
@@ -454,6 +465,7 @@ export function install(rt) {
         active: true,
         failureNoted: false,
         noticeSettled: false,
+        ambiguousNotice: hasUnsettledPredecessor,
       })
       if (list.length > 20) list.splice(0, list.length - 20)
     } else {
@@ -483,8 +495,11 @@ export function install(rt) {
       return list.findLast(item => item.subagentRunId === subagentRunId)
         ?? (reused ? undefined : list.find(item => !item.noticeSettled && item.subagentRunId === undefined))
     }
-    if (reused) return undefined
-    return list.find(item => !item.noticeSettled)
+    const unsettled = list.filter(item => !item.noticeSettled)
+    if (unsettled.length === 0) return undefined
+    if (!reused) return unsettled[0]
+    if (unsettled.length === 1 && unsettled[0].ambiguousNotice !== true) return unsettled[0]
+    return undefined
   }
   const isSubagentChildReused = (parentId, childId) => {
     if (typeof childId !== 'string' || childId === '') return false
@@ -532,10 +547,11 @@ export function install(rt) {
 
   const resolveSubagentContinuousOwner = (parentId, childId, subagentRunId) => {
     const activeChild = parentId !== undefined && childId !== undefined ? subagentsByParent.get(parentId)?.get(childId) : undefined
+    const reused = isSubagentChildReused(parentId, childId)
     const activeMatchesRun = activeChild !== undefined && (
       subagentRunId === undefined
-      || activeChild.subagentRunId === undefined
-      || activeChild.subagentRunId === subagentRunId
+        ? !reused
+        : (activeChild.subagentRunId === subagentRunId || (!reused && activeChild.subagentRunId === undefined))
     )
     const botId = parentId !== undefined && !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId)
       ? rt.selfOf(parentId)
@@ -596,7 +612,7 @@ export function install(rt) {
     }
     const effectiveRunKey = runKey ?? existing?.subagentRunId ?? continuousOwner?.subagentRunId
     const resolvedLabel = label || existing?.label || subagentLabelFromCall(live.get(parentId))
-    recordSubagentInvocationStart(parentId, childId, { subagentRunId: effectiveRunKey, label: resolvedLabel, isNewRun })
+    recordSubagentInvocationStart(parentId, childId, { subagentRunId: effectiveRunKey, label: resolvedLabel, isNewRun, adopted })
     map.set(childId, {
       childId,
       label: resolvedLabel,
@@ -1376,8 +1392,9 @@ export function install(rt) {
       if (subagentRunId !== undefined && inv.subagentRunId === undefined) inv.subagentRunId = subagentRunId
     }
     const { activeChild, activeMatchesRun, continuousOwner } = resolveSubagentContinuousOwner(parentId, childId, subagentRunId)
+    const history = parentId !== undefined && childId !== undefined ? subagentHistoryOf(parentId, childId) : undefined
     const helper = inv?.label ?? (activeMatchesRun ? activeChild?.label : undefined) ?? endedSubagentLabels.get(info?.id)
-    if (activeChild === undefined || activeMatchesRun) {
+    if (activeChild !== undefined ? activeMatchesRun : (!reused || inv === history?.at(-1))) {
       noteSubagentEnd(info?.id)
       endedSubagentLabels.delete(info?.id)
     }
@@ -1659,7 +1676,7 @@ export function install(rt) {
               : (typeof source.subagentRunId === 'string' && source.subagentRunId !== '' ? source.subagentRunId : undefined)
             settledReused = isSubagentChildReused(id, childId)
             settledInvocation = findSubagentInvocationForNotice(id, childId, settledSubagentRunId)
-            const ambiguousReused = settledReused && settledSubagentRunId === undefined
+            const ambiguousReused = settledReused && settledSubagentRunId === undefined && settledInvocation === undefined
             unmatchedSettledRun = settledReused && settledSubagentRunId !== undefined && settledInvocation === undefined
             if (ambiguousReused) {
               if (!rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
@@ -1672,7 +1689,8 @@ export function install(rt) {
                 })?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
               }
             } else {
-              const { activeChild, activeMatchesRun, continuousOwner } = resolveSubagentContinuousOwner(id, childId, settledSubagentRunId)
+              const effectiveSettledRunId = settledSubagentRunId ?? settledInvocation?.subagentRunId
+              const { activeChild, activeMatchesRun, continuousOwner } = resolveSubagentContinuousOwner(id, childId, effectiveSettledRunId)
               const history = subagentHistoryOf(id, childId)
               const matchesActive = unmatchedSettledRun ? false : (settledInvocation !== undefined
                 ? (activeChild === undefined || settledInvocation === history?.at(-1) || (settledInvocation.subagentRunId !== undefined && settledInvocation.subagentRunId === activeChild.subagentRunId))
@@ -1693,7 +1711,7 @@ export function install(rt) {
                 const subagentWorked = stopReason === undefined && !suppressed && continuousOwner?.failed !== true
                 if (!subagentWorked) {
                   if (continuousOwner !== undefined) continuousOwner.failed = true
-                  rt.continuousMarkSubagentFailed?.(botId, { childId, subagentRunId: settledSubagentRunId })
+                  rt.continuousMarkSubagentFailed?.(botId, { childId, subagentRunId: effectiveSettledRunId })
                 }
                 void rt.continuousSettled?.(botId, {
                   sessionId: id,
@@ -1701,7 +1719,7 @@ export function install(rt) {
                   subagent: true,
                   runId: continuousOwner ? continuousOwner.runId : null,
                   stageId: continuousOwner ? continuousOwner.stageId : null,
-                  settlementId: continuousOwner?.settlementId ?? `subagent-untracked:${settledSubagentRunId ?? childId}`,
+                  settlementId: continuousOwner?.settlementId ?? `subagent-untracked:${effectiveSettledRunId ?? childId}`,
                 })?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
               }
             }

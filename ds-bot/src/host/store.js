@@ -955,6 +955,7 @@ export function install(rt) {
       // writes the adopted state, not the stale one it had.
       const epoch = lockEpoch
       state.revision += 1
+      const savedRevision = state.revision
       if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
       const snapshot = JSON.stringify(state)
       const temp = `${statePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
@@ -982,11 +983,10 @@ export function install(rt) {
         await writeFile(temp, snapshot, { encoding: 'utf8', flush: true })
         ensureLock()
         await replaceFile(temp, statePath, ensureLock)
-        const savedRevision = state.revision
         seen = stamp()
         rt.capabilitiesStateSaved?.()
         for (const listener of savedListeners) {
-          try { listener(savedRevision) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+          try { listener(savedRevision, { full: true }) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
       } catch (error) {
         await unlink(temp).catch(() => {})
@@ -1150,7 +1150,7 @@ export function install(rt) {
         rt.capabilitiesStateSaved?.()
         const savedRevision = state.revision
         for (const listener of savedListeners) {
-          try { listener(savedRevision) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+          try { listener(savedRevision, { full: false }) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
         if (task !== undefined) return dismiss ? 'dismissed' : 'accepted'
       } catch (error) {
@@ -1205,7 +1205,7 @@ export function install(rt) {
           const savedRevision = state.revision
           try { rt.capabilitiesStateSaved?.() } catch (error) { warn('ds-bot: saved capability notification failed: %s', error) }
           for (const listener of savedListeners) {
-            try { listener(savedRevision) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+            try { listener(savedRevision, { full: false }) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
           }
           return
         }

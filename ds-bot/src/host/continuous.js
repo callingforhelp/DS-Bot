@@ -298,15 +298,18 @@ export function archiveContinuousRun(bot) {
   const run = bot?.continuous
   if (run === undefined) return
   if ((bot.pastContinuous?.length ?? 0) >= PAST_MAX) bot.pastContinuousTruncated = true
+  else if (bot.pastContinuousTruncated === undefined) bot.pastContinuousTruncated = false
   bot.pastContinuous = [...(bot.pastContinuous ?? []), run].slice(-PAST_MAX)
   delete bot.continuous
 }
 
-// Once pastContinuous has overflowed, a queued legacy request older than every
-// retained run can no longer be proven to belong to an expired run — hold it.
+// Once pastContinuous has overflowed (or a legacy full list predates tracking),
+// a queued legacy request older than every retained run can no longer be proven
+// not to belong to an expired run — hold it.
 function isOutsideProvableRunHistory(bot, queuedAt) {
   if (bot === undefined) return false
-  const truncated = bot.pastContinuousTruncated === true || (bot.pastContinuous?.length ?? 0) >= PAST_MAX
+  const truncated = bot.pastContinuousTruncated === true
+    || (bot.pastContinuousTruncated === undefined && (bot.pastContinuous?.length ?? 0) >= PAST_MAX)
   if (!truncated) return false
   const allRuns = [bot.continuous, ...(bot.pastContinuous ?? [])].filter(r => r && validateContinuousRun(r).ok)
   const createdTimes = allRuns.map(r => r.createdAt).filter(t => typeof t === 'number')
@@ -446,6 +449,9 @@ export function draftContinuousRun(bot, input = {}, now = Date.now()) {
     events: [],
   }
   touchContinuous(run, { kind: 'draft', text: headOf(brief || run.title, EVENT_TEXT_MAX) }, now)
+  if (bot.pastContinuousTruncated === undefined && (bot.pastContinuous?.length ?? 0) < PAST_MAX) {
+    bot.pastContinuousTruncated = false
+  }
   bot.continuous = run
   return { run }
 }
@@ -526,6 +532,9 @@ export function startContinuousRun(bot, input = {}, now = Date.now()) {
   delete run.heldDispatches
   delete run.appliedSettlements
   touchContinuous(run, { kind: 'start', title: run.title, stages: run.stages.length }, now)
+  if (bot.pastContinuousTruncated === undefined && (bot.pastContinuous?.length ?? 0) < PAST_MAX) {
+    bot.pastContinuousTruncated = false
+  }
   bot.continuous = run
   return { run }
 }
@@ -1457,11 +1466,14 @@ export function install(rt, options = {}) {
           }
         }
         if (!row.stateSaved) {
+          const key = `${run.id}\0${row.exchangeId}`
           if (Array.isArray(run.chargedExchanges) && run.chargedExchanges.includes(row.exchangeId)) {
-            alreadySavedPairs.push({ exchangeId: row.exchangeId, runId: run.id })
+            if (!chargedAtRevision.has(key)) {
+              alreadySavedPairs.push({ exchangeId: row.exchangeId, runId: run.id })
+            }
           } else {
             addChargedExchangeId(run, row.exchangeId)
-            chargedAtRevision.set(`${run.id}\0${row.exchangeId}`, rt.state?.revision ?? 0)
+            chargedAtRevision.set(key, rt.state?.revision ?? 0)
             changed = true
           }
         }
@@ -1647,14 +1659,23 @@ export function install(rt, options = {}) {
   }
 
   offAdopted = rt.onAdopted?.(() => syncTimers())
-  offSaved = rt.onSaved?.((savedRevision) => {
+  offSaved = rt.onSaved?.((savedRevision, info) => {
     if (disposed || rt.readOnly?.() !== undefined || chargedAtRevision.size === 0) return
+    if (info?.full === false) return
     const pairs = []
     for (const [key, rev] of chargedAtRevision.entries()) {
       if (typeof savedRevision === 'number' && rev >= savedRevision) continue
       const sep = key.indexOf('\0')
       if (sep === -1) continue
-      pairs.push({ runId: key.slice(0, sep), exchangeId: key.slice(sep + 1) })
+      const runId = key.slice(0, sep)
+      const exchangeId = key.slice(sep + 1)
+      const persisted = Object.values(rt.state?.bots ?? {}).some(bot =>
+        [bot?.continuous, ...(bot?.pastContinuous ?? [])].some(r =>
+          r?.id === runId && Array.isArray(r.chargedExchanges) && r.chargedExchanges.includes(exchangeId),
+        ),
+      )
+      if (!persisted) continue
+      pairs.push({ runId, exchangeId })
       chargedAtRevision.delete(key)
     }
     if (pairs.length > 0) rt.coordination?.markContinuousExchangesSaved?.(pairs)
@@ -2257,7 +2278,9 @@ export function install(rt, options = {}) {
     if (targetRun === undefined || !validateContinuousRun(targetRun).ok) return false
     if (expectedRunId !== undefined && targetRun.id !== expectedRunId) return false
     if (isExchangeCharged(targetRun, exchangeId)) {
-      addChargedExchangeId(targetRun, exchangeId)
+      if (addChargedExchangeId(targetRun, exchangeId)) {
+        chargedAtRevision.set(`${targetRun.id}\0${exchangeId}`, rt.state?.revision ?? 0)
+      }
       removeReconciledReplay(botId, reservationId, expectedRunId, exchangeId)
       if (toUser && isActiveLike(targetRun.status) && typeof exchangeId === 'string' && exchangeId !== '' && rt.coordination?.deliveryStatus?.(exchangeId) !== 'consumed') {
         recordUserDispatch(targetRun, { reservationId, exchangeId })

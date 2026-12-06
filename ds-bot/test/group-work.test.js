@@ -2128,7 +2128,7 @@ test('a child that runs again after settling gets its own failure row, and read-
   assert.equal(rows()[0].stopReason, 'error')
   // The same child takes a new run; the earlier row must not hide this ending.
   host.emitScoped('gb', 'subagent/start', { runId: 'run-2', provider: 'spawn', id: 'sub-1', local: true })
-  host.emit('gb', 'user/message', { ...failure, source: { ...failure.source, runId: 'run-2' } })
+  host.emit('gb', 'user/message', failure)
   await until(() => rows().length === 2)
   // A read-only window must never append to the ledger.
   const prevReadOnly = rt.readOnly
@@ -6059,5 +6059,32 @@ test('W60-01 & W72-02: out-of-order runId-less notices on a reused child never r
   await until(() => rows().length === 1)
   assert.equal(rows()[0].helper, 'New helper')
   assert.equal(rows()[0].stopReason, 'max-tokens')
+  assert.equal(rt.hasSubagents('gb'), false)
+})
+
+test('W60-01: delayed subagent/end(old) after replacement catalog announcement before replacement runId keeps replacement active', async (t) => {
+  const host = await start(t)
+  const first = host.round('c1', host.say('@Writer 跑替换助手'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  host.emitScoped('gb', 'subagent/start', { id: 'sub-swap', runId: 'old', provider: 'spawn', local: true })
+  host.emit('gb', 'subagent/catalog', { childId: 'sub-swap', label: 'Old helper' })
+  host.finish('gb', '旧助手已启动。')
+  await first.wait()
+
+  host.emitScoped('gb', 'subagent/end', { id: 'sub-swap', runId: 'old', stopReason: 'completed', provider: 'spawn', local: true })
+  assert.equal(rt.hasSubagents('gb'), false)
+
+  // Replacement is announced via subagent/catalog before its subagent/start(runId:'new') arrives.
+  host.emit('gb', 'subagent/catalog', { childId: 'sub-swap', label: 'Replacement helper' })
+  assert.equal(rt.hasSubagents('gb'), true)
+
+  // A delayed/repeated subagent/end(old) must NOT clear the replacement while its runId is still undefined.
+  host.emitScoped('gb', 'subagent/end', { id: 'sub-swap', runId: 'old', stopReason: 'completed', provider: 'spawn', local: true })
+  assert.equal(rt.hasSubagents('gb'), true, 'delayed subagent/end(old) must not clear catalog-announced replacement')
+
+  // Once replacement gets its runId and ends, it clears cleanly.
+  host.emitScoped('gb', 'subagent/start', { id: 'sub-swap', runId: 'new', provider: 'spawn', local: true })
+  host.emitScoped('gb', 'subagent/end', { id: 'sub-swap', runId: 'new', stopReason: 'completed', provider: 'spawn', local: true })
   assert.equal(rt.hasSubagents('gb'), false)
 })

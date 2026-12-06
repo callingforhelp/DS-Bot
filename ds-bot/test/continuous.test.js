@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -4004,5 +4004,294 @@ test('54. W76-03: held ambiguous request withdraws live inbox copies and stays h
   })
   await new Promise(resolve => setTimeout(resolve, 40))
   assert.equal(h2.rt.coordination.deliveryStatus('ex-ambiguous-draft-normal'), 'held', 'held delivery must never become consumed')
+  await h2.ctx.dispose()
+})
+
+test('55. W64-01: repeated replay checks while state.json flush is held never mark a new charge saved prematurely', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w6401-'))
+  const crashCopy = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w6401-crash-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(crashCopy, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  const h1 = await startHost(t, { home })
+  await h1.tool('continuous_run', {
+    action: 'start',
+    title: 'One-turn crash boundary',
+    objective: 'Do not lose consumed turn on crash before state.json writes',
+    acceptance: 'Done',
+    max_total_turns: 1,
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done' }],
+  }, 'driver')
+  await h1.rt.save({ required: true })
+
+  // Hold the sender flush while Planner consumes the first request.
+  let releaseFlush
+  const origFlush = h1.ctx.sessions.flush
+  h1.ctx.sessions.flush = () => new Promise(resolve => { releaseFlush = () => resolve(origFlush()) })
+
+  const delegatePromise = h1.tool('delegate_work', {
+    to: 'Planner',
+    goal: 'First turn within 1-turn budget',
+    task_category: 'coordination',
+  }, 'driver')
+  await h1.waitUntil(() => h1.agentOf('planner').calls.length >= 1)
+  const ex1 = h1.agentOf('planner').calls[0].source.exchangeId
+
+  // Planner consumes ex1 while delegate_work is still waiting on sender flush.
+  h1.emit('planner', 'turn/start', { turn: 1 })
+  h1.emit('planner', 'user/message', {
+    source: h1.agentOf('planner').calls[0].source,
+    content: h1.agentOf('planner').calls[0].content,
+  })
+  h1.emit('planner', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // Hold rt.save so state.json on disk still records totalTurns=0.
+  let releaseSave
+  const origSave = h1.rt.save
+  h1.rt.save = () => new Promise(resolve => { releaseSave = () => resolve(origSave()) })
+
+  const runId = h1.rt.botOf('driver').continuous.id
+  const replayArgs = { fromId: 'driver', toId: 'planner', role: 'request', exchangeId: ex1, continuousRunId: runId }
+  // Two replay checks run reconcileDurableContinuousExchanges twice before state.json flushes.
+  h1.rt.continuousVerifyReplay(replayArgs)
+  h1.rt.continuousVerifyReplay(replayArgs)
+
+  const rowBeforeFlush = h1.rt.coordination.getContinuousExchange(ex1)
+  assert.equal(rowBeforeFlush?.charged, true)
+  assert.equal(rowBeforeFlush?.stateSaved, false, 'new charge must not be marked stateSaved before state.json actually writes')
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).bots.driver.continuous.totalTurns, 0)
+
+  // Snapshot state.json + SQLite (including WAL/SHM) at the pre-flush crash boundary.
+  for (const name of ['state.json', 'coordination.sqlite', 'coordination.sqlite-wal', 'coordination.sqlite-shm']) {
+    if (existsSync(join(home, name))) copyFileSync(join(home, name), join(crashCopy, name))
+  }
+
+  // Release the held flushes on h1 so cleanup completes cleanly.
+  h1.rt.save = origSave
+  releaseSave?.()
+  releaseFlush?.()
+  await delegatePromise
+  await h1.rt.save({ required: true })
+  assert.equal(h1.rt.coordination.getContinuousExchange(ex1)?.stateSaved, true, 'real state.json write marks the charge saved')
+  await h1.ctx.dispose()
+
+  // Restart from the pre-flush crash copy: must restore totalTurns=1 and refuse Reviewer.
+  const h2 = await startHost(t, { home: crashCopy, captureResume: true, sessionEvents: () => [] })
+  assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 1, 'restart must restore the consumed turn from SQLite')
+  await assert.rejects(
+    () => h2.tool('delegate_work', {
+      to: 'Reviewer',
+      goal: 'Should exceed 1-turn budget after restart',
+      task_category: 'review',
+    }, 'driver'),
+    /maxTotalTurns|budget_exhausted|waiting_gate/i,
+  )
+  assert.equal(h2.agentOf('reviewer').calls.length, 0, 'Reviewer must not wake on an exhausted 1-turn budget')
+  await h2.ctx.dispose()
+})
+
+test('56. W76-03 & W80-01: DSH discard events keep durable holds intact and a failed flush still withdraws other parts and retries', async (t) => {
+  const tDraft = Date.now() - 120_000
+  const tDraftNormal = tDraft + 5_000
+  const tStart = tDraft + 10_000
+  const rotatedEvents = Array.from({ length: 50 }, (_, idx) => ({ at: tStart + 15_000 + idx * 1_000, kind: 'stage_progress', stageId: 'S1' }))
+  const makeFixture = (prefix) => {
+    const home = mkdtempSync(join(tmpdir(), prefix))
+    t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+    const seed = seedState()
+    seed.bots.driver.continuous = {
+      id: 'run_w7603_discard_hold',
+      title: 'Rotated-events paused run',
+      objective: 'Hold ambiguous draft-phase delivery',
+      acceptance: 'Done',
+      status: 'paused',
+      gates: ['merge'],
+      notify: 'milestones',
+      stages: [{ id: 'S1', title: 'S1', acceptance: 'Done', status: 'active', reworks: 0, progressCount: 0, evidence: null, passedAt: null, workRefs: [] }],
+      current: 0,
+      totalTurns: 1,
+      maxTotalTurns: 5,
+      maxReworksPerStage: 3,
+      stallTimeoutMs: 600_000,
+      maxRecoveryAttempts: 3,
+      recoveryAttempts: 0,
+      lastProgressAt: tStart + 65_000,
+      lastNudgeAt: null,
+      pendingGate: null,
+      openWorks: [],
+      revision: 70,
+      createdAt: tDraft,
+      updatedAt: tStart + 65_000,
+      events: rotatedEvents,
+    }
+    writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
+    return home
+  }
+
+  // Case A (W76-03): real DSH inbox removal emits agent/inbox/discarded synchronously.
+  const homeA = makeFixture('ds-bot-continuous-w7603-discard-')
+  const h1a = await startHost(t, { home: homeA })
+  h1a.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-held-discard',
+    receiptSessions: ['planner-part-1'],
+    text: 'Ambiguous held request with discard event',
+  }, tDraftNormal)
+  await h1a.ctx.dispose()
+
+  const makeEmittingInbox = (ctx, agentRef) => {
+    const nextStep = []
+    const nextTurn = []
+    return {
+      nextStep,
+      nextTurn,
+      remove(id) {
+        for (const list of [nextStep, nextTurn]) {
+          const at = list.findIndex(message => message.id === id)
+          if (at !== -1) {
+            const [removed] = list.splice(at, 1)
+            for (const fn of ctx.listeners.get('agent/inbox/discarded') ?? []) {
+              fn({ agent: agentRef(), message: removed })
+            }
+            return true
+          }
+        }
+        return false
+      },
+    }
+  }
+
+  let priorPartA
+  const h2a = await startHost(t, {
+    home: homeA,
+    captureResume: true,
+    sessionEvents: () => [],
+  })
+  priorPartA = { id: 'planner-part-1', status: 'idle', session: { id: 'planner-part-1' } }
+  priorPartA.inbox = makeEmittingInbox(h2a.ctx, () => priorPartA)
+  const currAgentA = h2a.agentOf('planner')
+  currAgentA.inbox = makeEmittingInbox(h2a.ctx, () => currAgentA)
+  h2a.ctx.agents = new Map([['planner', currAgentA], ['planner-part-1', priorPartA]])
+  const srcA = { kind: 'bot', form: 'relay', role: 'request', exchangeId: 'ex-held-discard', senderSessionId: 'driver', senderName: 'Driver', audience: 'user' }
+  currAgentA.inbox.nextTurn.push({ id: 'msg-curr', source: srcA })
+  priorPartA.inbox.nextTurn.push({ id: 'msg-old', source: { ...srcA } })
+
+  await h2a.resumeFn()
+  await h2a.waitUntil(() => currAgentA.inbox.nextTurn.length === 0 && priorPartA.inbox.nextTurn.length === 0)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(currAgentA.inbox.nextTurn.length, 0)
+  assert.equal(priorPartA.inbox.nextTurn.length, 0)
+  assert.equal(h2a.rt.coordination.deliveryStatus('ex-held-discard'), 'held', 'host-initiated withdrawal must preserve durable held status even when DSH emits agent/inbox/discarded')
+  assert.equal(h2a.rt.coordination.listHeldDeliveries().some(d => d.exchangeId === 'ex-held-discard'), true)
+  await h2a.ctx.dispose()
+
+  // Case B (W80-01): failing only the first session flush still withdraws the second part and retains the failed flush for retry.
+  const homeB = makeFixture('ds-bot-continuous-w8001-flush-')
+  const h1b = await startHost(t, { home: homeB })
+  h1b.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-held-flush-fail',
+    receiptSessions: ['planner-part-1'],
+    text: 'Ambiguous held request with first flush failure',
+  }, tDraftNormal)
+  await h1b.ctx.dispose()
+
+  const h2b = await startHost(t, { home: homeB, captureResume: true, sessionEvents: () => [] })
+  const priorPartB = { id: 'planner-part-1', status: 'idle', session: { id: 'planner-part-1' } }
+  priorPartB.inbox = makeEmittingInbox(h2b.ctx, () => priorPartB)
+  const currAgentB = h2b.agentOf('planner')
+  currAgentB.inbox = makeEmittingInbox(h2b.ctx, () => currAgentB)
+  h2b.ctx.agents = new Map([['planner', currAgentB], ['planner-part-1', priorPartB]])
+  const srcB = { kind: 'bot', form: 'relay', role: 'request', exchangeId: 'ex-held-flush-fail', senderSessionId: 'driver', senderName: 'Driver', audience: 'user' }
+  currAgentB.inbox.nextTurn.push({ id: 'msg-curr-b', source: srcB })
+  priorPartB.inbox.nextTurn.push({ id: 'msg-old-b', source: { ...srcB } })
+
+  let failFirst = true
+  const flushedSessions = []
+  h2b.ctx.sessions.flush = async (session) => {
+    if (session?.id === 'planner' && failFirst) {
+      failFirst = false
+      throw new Error('simulated first flush failure')
+    }
+    flushedSessions.push(session?.id)
+  }
+
+  await h2b.resumeFn()
+  await h2b.waitUntil(() => currAgentB.inbox.nextTurn.length === 0 && priorPartB.inbox.nextTurn.length === 0 && flushedSessions.includes('planner-part-1'))
+  assert.equal(currAgentB.inbox.nextTurn.length, 0, 'first part copy must be removed')
+  assert.equal(priorPartB.inbox.nextTurn.length, 0, 'second part copy must still be withdrawn despite first flush error')
+  assert.equal(flushedSessions.includes('planner-part-1'), true, 'second part must be flushed immediately')
+  assert.equal(h2b.rt.coordination.deliveryStatus('ex-held-flush-fail'), 'held')
+
+  // Retry succeeds once the first flush stops failing.
+  const retriedOk = await h2b.rt.flushPendingWithdrawals()
+  assert.equal(retriedOk, true)
+  assert.equal(flushedSessions.includes('planner'), true, 'failed first flush must be retained and retried')
+  await h2b.ctx.dispose()
+})
+
+test('57. W53-02: fresh host with 6 untruncated cycles (5 archived + 1 current) replays a provably ordinary request before run 1', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-continuous-w5302-untruncated-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(seedState()))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const h1 = await startHost(t, { home })
+  const tOrdinary = Date.now() - 10_000
+  h1.rt.coordination.upsertDelivery('planner', {
+    fromId: 'driver',
+    fromName: 'Driver',
+    toId: 'planner',
+    role: 'request',
+    audience: 'user',
+    category: 'coordination',
+    exchangeId: 'ex-ordinary-before-6-runs',
+    text: 'Provably ordinary request before first continuous run',
+  }, tOrdinary)
+
+  // Run 6 full start/stop cycles: 5 archived in pastContinuous + 1 current, zero runs evicted.
+  for (let i = 1; i <= 6; i += 1) {
+    await h1.tool('continuous_run', {
+      action: 'start',
+      title: `Fresh run ${i}`,
+      objective: `Cycle ${i}`,
+      acceptance: 'Done',
+      stages: [{ id: 'S1', title: 'S1', acceptance: 'Done' }],
+    }, 'driver')
+    await h1.tool('continuous_run', { action: 'stop', reason: `Done ${i}` }, 'driver')
+  }
+  const driver1 = h1.rt.botOf('driver')
+  assert.equal(driver1.pastContinuous?.length, 5)
+  assert.equal(driver1.pastContinuousTruncated, false, '6 cycles keep all 6 runs accounted for without truncation')
+  await h1.rt.save({ required: true })
+  await h1.ctx.dispose()
+
+  const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  await h2.resumeFn()
+  await h2.waitUntil(() => h2.agentOf('planner').calls.length >= 1)
+  assert.equal(h2.agentOf('planner').calls.length, 1, 'provably ordinary request must replay when no run was evicted')
+  assert.equal(h2.agentOf('planner').calls[0].source.exchangeId, 'ex-ordinary-before-6-runs')
+
+  // Starting a 7th cycle evicts run 1 and flips pastContinuousTruncated to true.
+  await h2.tool('continuous_run', {
+    action: 'start',
+    title: 'Fresh run 7',
+    objective: 'Cycle 7 evicts run 1',
+    acceptance: 'Done',
+    stages: [{ id: 'S1', title: 'S1', acceptance: 'Done' }],
+  }, 'driver')
+  assert.equal(h2.rt.botOf('driver').pastContinuousTruncated, true)
   await h2.ctx.dispose()
 })
