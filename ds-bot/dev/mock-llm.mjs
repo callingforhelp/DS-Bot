@@ -191,7 +191,7 @@ function decide(body) {
     if (system.includes('# Customer service') && !result && textOf(last?.content).includes('E2E_SPECIALIST_ANSWER')) {
       return [text(specialistAnswer)]
     }
-    const questionCard = /^E2E_ASK_CARD_([AB])$/.exec(currentUser ?? '')
+    const questionCard = /^E2E_ASK_CARD_([AB])(?: unsafe)?$/.exec(currentUser ?? '')
     if (system.includes('# Customer service') && !result && questionCard) {
       const customer = questionCard[1]
       return [tool('ask_user', {

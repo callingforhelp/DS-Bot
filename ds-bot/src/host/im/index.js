@@ -951,28 +951,48 @@ export function install(rt) {
     })
   }
   const sendText = (conn, chat, body, buttons, after) => enqueueAfterStage(conn, chat.key, { chat, text: body, buttons, after })
-  rt.sendSupportReply = (entry, text) => new Promise((resolve, reject) => {
+  rt.sendSupportReply = async (entry, text, question) => {
     const saved = entry.support.origin
     const matches = () => {
       const identity = rt.customerIdentityOf?.(entry.support.session_id)
       return saved && identity?.connId === saved.connId && identity?.chatKey === saved.chatKey
     }
     const origin = originFromSaved(saved)
-    if (!origin || !matches()) {
-      reject(new Error('Originating customer channel is unavailable or has changed'))
-      return
-    }
+    if (!origin || !matches()) throw new Error('Originating customer channel is unavailable or has changed')
     const expired = () => origin.conn.platform === 'wecom_kf' && Date.now() - entry.created > 48 * 60 * 60 * 1000
-    if (expired()) {
-      reject(new Error('WeCom Customer Service reply window expired'))
-      return
+    if (expired()) throw new Error('WeCom Customer Service reply window expired')
+    const openQuestion = () => {
+      const card = state.questions[question.sessionId]
+      if (card?.id !== question.id || !rt.isCustomerPart?.(question.sessionId)) return undefined
+      const where = cardOrigin(question.sessionId, card)
+      return where?.conn.id === saved.connId && where.chatKey === saved.chatKey ? card : undefined
     }
-    enqueueAfterStage(origin.conn, origin.chatKey, {
-      chat: { key: origin.chatKey, kind: origin.chat.kind, title: origin.chat.title }, text,
-      valid: () => !expired() && matches() && originFromSaved(saved) !== undefined,
-      after: resolve, failed: reject, onDrop: () => reject(new Error('Customer reply was not delivered')),
+    const card = question && openQuestion()
+    if (question && !card) throw new Error('The original customer question is no longer open')
+    const cardKey = card && `q:${card.id}`
+    const data = cardKey && await dataOf(saved.connId)
+    if (data) {
+      const entries = data.cards[cardKey] ??= []
+      if (entries.some(item => item.chatKey === saved.chatKey && item.delivered)) throw new Error('The customer question was already delivered')
+      data.cards[cardKey] = entries.filter(item => item.chatKey !== saved.chatKey)
+      data.cards[cardKey].push({ chatKey: saved.chatKey, binding: saved.binding, numbered: true, delivered: false })
+    }
+    return new Promise((resolve, reject) => {
+      const failed = async error => {
+        if (cardKey) await unmarkCard(saved.connId, cardKey, saved.chatKey).catch(() => {})
+        reject(error)
+      }
+      enqueueAfterStage(origin.conn, origin.chatKey, {
+        chat: { key: origin.chatKey, kind: origin.chat.kind, title: origin.chat.title }, text,
+        valid: () => !expired() && matches() && originFromSaved(saved) !== undefined && (!card || openQuestion() === card),
+        after: async sent => {
+          try { if (cardKey) await markCard(saved.connId, cardKey, saved.chatKey, sent?.messageId, text); resolve() }
+          catch (error) { reject(error) }
+        },
+        failed, onDrop: () => failed(new Error('Customer reply was not delivered')),
+      })
     })
-  })
+  }
   const sendTo = (conn, chatKey, chat, body, buttons, after) => enqueueAfterStage(conn, chatKey, { chat, text: body, buttons, after })
   const originStillValid = (connId, chatKey, runner, senderId, binding) => {
     const liveConn = fresh(connId)
@@ -1671,7 +1691,7 @@ export function install(rt) {
       await dataOf(conn.id)
       // Questions: one card per open question id, on the connection whose chat asked.
       for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
-        if (question.supportDraft !== undefined) continue
+        if (question.supportDraft !== undefined || question.supportHeld === true) continue
         const cardKey = `q:${question.id}`
         const owner = rt.groupOwners.get(sessionId)
         const botId = owner?.botId ?? rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
@@ -1681,7 +1701,15 @@ export function install(rt) {
         const origin = cardOrigin(sessionId, question)
         if (origin === undefined || origin.conn.id !== conn.id) continue
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
-        if (rt.isCustomerPart?.(sessionId) && await rt.support?.holdCard(sessionId, cardKey, cardText.question(cardSpeaker(sessionId, bot), question))) continue
+        const customer = rt.isCustomerPart?.(sessionId) === true
+        const body = cardText.question(cardSpeaker(sessionId, bot), question)
+        if (customer && await rt.support?.holdCard(sessionId, cardKey, body)) {
+          if (rt.state.questions[sessionId] === question) {
+            question.supportHeld = true
+            await rt.save({ required: true })
+          }
+          continue
+        }
         if (rt.state.questions[sessionId]?.id !== question.id) continue
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.question(cardSpeaker(sessionId, bot), question), buttons, true)
       }

@@ -397,6 +397,19 @@ try {
     'staff-approved support draft delivered to A')
   assert.ok(sent.slice(escalationStart).every(value => value.touser === 'customer-A'))
   passed('risk-held policy draft reaches staff with provenance and is delivered to A only after approval')
+  const heldQuestionStart = sent.length
+  message('customer-B', 'E2E_ASK_CARD_B unsafe')
+  await until(async () => (await state()).questions[foreground]?.supportDraft !== undefined, 'staff review for customer question')
+  await settle()
+  const heldQuestion = (await state()).questions[foreground]
+  assert.ok(sent.slice(heldQuestionStart).every(value => !value.text?.content?.includes('E2E_B_OPTION_ONE')))
+  await api('answer-question', { sessionId: foreground, questionId: heldQuestion.id, answer: { selected: ['Approve'] } })
+  await until(() => sent.slice(heldQuestionStart).some(value => value.touser === 'customer-B' && value.text?.content?.includes('1. E2E_B_OPTION_ONE')), 'approved numbered question')
+  const approvedQuestionAnswerStart = sent.length
+  message('customer-B', '1')
+  await until(async () => (await state()).questions[b.sessionId] === undefined
+    && sent.slice(approvedQuestionAnswerStart).some(value => value.touser === 'customer-B' && value.text?.content === 'E2E_B_OPTION_ONE_ACK'), 'approved question accepts a numbered answer')
+  passed('staff-approved customer question retains numbered answers')
   const replies = await customer('customer-A', { action: 'vote', summary: 'DISAGREE：客户需要确认责任归属', routes: ['quote', 'order_status'] })
   const handoff = (await state()).questions[foreground]
   assert.ok(handoff?.id.startsWith('triage-'))

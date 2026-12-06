@@ -80,9 +80,9 @@ export function createSupport(rt, bank, options = {}) {
     if (context?.staff !== true || !context.actor || (context.sessionId && rt.isCustomerPart?.(context.sessionId))) throw supportError('Staff access required', 403)
   }
   const update = async (state, change) => { state.record = await bank.supportSave(state.record.id, entry => change(entry ?? state.record)); return state.record }
-  const send = async (entry, text) => {
+  const send = async (entry, text, question) => {
     if (typeof rt.sendSupportReply !== 'function') throw supportError('Customer channel unavailable', 409)
-    await rt.sendSupportReply(entry, text)
+    await rt.sendSupportReply(entry, text, question)
   }
   const holding = async state => {
     if (!state.record.support.triggers.length || state.record.support.holding_attempted) return
@@ -157,6 +157,7 @@ export function createSupport(rt, bank, options = {}) {
         if (entry.support.status !== 'pending') entry.support.status = 'collecting'
         entry.support.draft = state.bodies.join('\n\n')
         entry.support.draft_version++
+        delete entry.support.question
         return entry
       })
     }).catch(error => rt.warn('ds-bot: support draft not stored: %s', error.message))
@@ -189,7 +190,13 @@ export function createSupport(rt, bank, options = {}) {
     if (policyQuestion(text) && (!state.searched || !state.record.provenance.length)) await addTriggers(state, ['no_applicable_policy'])
     if (!state.record.support.triggers.length) return false
     state.cards.set(id, text)
-    await update(state, entry => { entry.support.draft = text; entry.support.draft_version++; entry.support.status = 'pending'; return entry })
+    await update(state, entry => {
+      entry.support.draft = text
+      entry.support.draft_version++
+      entry.support.status = 'pending'
+      entry.support.question = { sessionId, id: id.slice(2) }
+      return entry
+    })
     await syncCards()
     return true
   })
@@ -214,7 +221,7 @@ export function createSupport(rt, bank, options = {}) {
       return entry
     })
     if (action !== 'reject') {
-      try { await send(record, record.support.final_text); record = await bank.supportSave(id, entry => { entry.support.status = 'sent'; delete entry.support.delivery_error; return entry }) }
+      try { await send(record, record.support.final_text, action === 'approve' ? record.support.question : undefined); record = await bank.supportSave(id, entry => { entry.support.status = 'sent'; delete entry.support.delivery_error; return entry }) }
       catch (error) { record = await bank.supportSave(id, entry => { entry.support.status = 'undeliverable'; entry.support.delivery_error = error.message; return entry }) }
     }
     for (const state of turns.values()) if (state.record.id === id) state.record = record

@@ -88,10 +88,12 @@ Customer output is buffered until turn end. Flagged output and question cards
 are held, never sent as drafts. The customer gets a warm holding message. Staff
 receive an in-app main-chat review card with channel/customer reference, summary,
 triggers, policy versions/SHA, votes and draft. Cards queue behind existing staff
-questions; the admin API lists all pending cases independently.
+questions; the admin API also lists rejected and failed deliveries.
 
-Approve sends the draft; Edit and Replace send supplied staff text. Reject sends
-nothing and leaves the case open. Every decision records actor, draft, version,
+Approve sends the draft, preserving numbered options for an open question.
+Edit and Replace send supplied staff text. Reject sends nothing and leaves the
+case open in the admin API. Interrupted sends are marked `delivery_unknown`;
+check delivery before supplying a replacement. Every decision records actor, draft, version,
 final text and timestamp in the case bank. Decisions require the current
 `draft_version`, and customer sessions cannot decide. Delivery uses the original
 connection/chat FIFO queue and binding, never a staff origin. WeCom's adapter
