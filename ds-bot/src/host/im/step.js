@@ -20,7 +20,8 @@ export function summarizeStep(name, data) {
     }
     if (products.length) lines.push(`Products: ${products.join(', ').slice(0, 1000)}`)
     const units = []
-    for (const match of text.matchAll(/#[0-9]+\s*=([^;]+);/g)) {
+    for (const match of text.matchAll(/#[0-9]+\s*=([^;]{1,4000});/g)) {
+      if (units.length >= 10) break
       if (!/\bLENGTH_UNIT\s*\(/i.test(match[1])) continue
       for (const unit of match[1].matchAll(/\b(?:SI_UNIT|CONVERSION_BASED_UNIT)\s*\(([^;]{0,300}?)\)/gi)) {
         if (units.length < 10) units.push(unit[0])
@@ -37,7 +38,12 @@ export function summarizeStep(name, data) {
       xyz.forEach((value, index) => { low[index] = Math.min(low[index], value); high[index] = Math.max(high[index], value) })
     }
     if (points) lines.push(`CARTESIAN_POINT bounding box in file units: [${low.join(', ')}] to [${high.join(', ')}] (${points} points; control points, not exact solid bounds).`)
-    lines.push(entities.map(key => `${key}: ${[...text.matchAll(new RegExp(`\\b${key}\\s*\\(`, 'gi'))].length}`).join('; '))
+    lines.push(entities.map(key => {
+      const pattern = new RegExp(`\\b${key}\\s*\\(`, 'gi')
+      let count = 0
+      while (pattern.test(text)) count++
+      return `${key}: ${count}`
+    }).join('; '))
     lines.push('Cylindrical surfaces are only a hole/boss hint, not a hole count.')
     return lines.join('\n')
   } catch { return 'STEP summary unavailable.' }

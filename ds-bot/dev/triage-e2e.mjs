@@ -265,6 +265,11 @@ try {
   const allCustomerCalls = (await calls()).filter(call => call.customerPrompt === true)
   assertPrivateCustomerCalls(allCustomerCalls)
   assertNoCustomerFileReads(allCustomerCalls)
+  const routedCases = (await readFile(join(home, 'bot', 'triage', 'cases.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse)
+    .filter(entry => entry.dispatch?.status === 'sent')
+  assert.deepEqual(routedCases.map(entry => [entry.customer_source.chatKey, entry.routed_to, entry.specialist_feedback?.result]), [
+    ['customer-A', 'quote', 'accepted'], ['customer-B', 'quote', 'accepted'],
+  ])
   passed('A and B route to separate specialist customer tasks and each reply reaches only its original WeCom user')
   const clarificationStart = sent.length
   await customer('customer-A', { action: 'vote', summary: 'E2E_SPECIALIST_ASK_USER：报价需要确认型号', routes: ['quote', 'order_status'] })

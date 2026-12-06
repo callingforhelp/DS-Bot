@@ -150,6 +150,7 @@ function decide(body) {
       const raw = typeof result.content === 'string' ? result.content : textOf(result.content)
       let value
       try { value = JSON.parse(raw) } catch { return [text(`分诊工具拒绝：${raw}`)] }
+      if (used.input.action === 'specialist_feedback' && value.recorded) return [text('报价专员已核对您的需求，会继续跟进。')]
       if (value.decision === 'handoff') return [text(value.holding_reply)]
       if (value.decision === 'route') return [text('已安排报价专员跟进。'), tool('message_bot', {
         to: value.delivery.target,
@@ -220,6 +221,7 @@ function decide(body) {
       return [text(latestContent.slice('[Reply from Customer support]\n'.length))]
     }
     if (!result && textOf(last?.content).includes('Customer support request')) {
+      if (textOf(last?.content).includes('E2E_ROUTED_CASE')) return [tool('triage_cases', { action: 'specialist_feedback', feedback: 'accepted' })]
       return [text('报价专员已核对您的需求，会继续跟进。')]
     }
     const command = /^分诊测试 (\{[^\n]+\})$/.exec(currentUser ?? '')
