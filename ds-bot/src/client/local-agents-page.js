@@ -151,6 +151,109 @@ function ProfileRow({ profile, armed, onEdit, onRemove, onBlurRemove }) {
       }, armed ? t('Remove?') : h(TrashIcon))))
 }
 
+function DevinCloudBindingPanel({ run }) {
+  const [view, setView] = useState(null)
+  const [target, setTarget] = useState('')
+  const [cloudSession, setCloudSession] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [pickupFor, setPickupFor] = useState(null)
+  const [pickupRef, setPickupRef] = useState('')
+  const [pickupRepo, setPickupRepo] = useState('')
+  const [pickupNote, setPickupNote] = useState('')
+  const [pickupBusy, setPickupBusy] = useState(false)
+  const [pickupDone, setPickupDone] = useState(null)
+  const accept = (data) => {
+    setView(data)
+    setTarget(current => current || data.targets?.[0]?.botId || '')
+    setCloudSession(current => current || data.sessions?.find(session => session.freeMode && !session.archived)?.sessionId || '')
+  }
+  const load = () => run(call('local-agent-cloud-sessions').then(accept))
+  useEffect(() => { void load() }, [])
+  const freeSessions = (view?.sessions ?? []).filter(session => session.freeMode && !session.archived)
+  const bindings = view?.bindings ?? []
+  const bind = () => {
+    setError('')
+    setBusy(true)
+    void run(call('local-agent-cloud-bind', { botId: target, cloudSession, costMode: 'free' }).then(accept))
+      .then((ok) => { setBusy(false); if (!ok) setError(t('Binding failed')) })
+  }
+  const unbind = binding => () => {
+    setError('')
+    void run(call('local-agent-cloud-unbind', { sessionId: binding.sessionId }).then(accept))
+  }
+  const pickup = () => {
+    if (pickupFor === null) return
+    setError('')
+    setPickupDone(null)
+    setPickupBusy(true)
+    let result = null
+    void run(call('local-agent-cloud-pickup-local', {
+      sessionId: pickupFor.sessionId,
+      ref: pickupRef,
+      repoPath: pickupRepo,
+      note: pickupNote,
+    }).then(data => { result = data }))
+      .then(ok => {
+        setPickupBusy(false)
+        if (!ok) return
+        setPickupDone({ branch: result?.pickup?.branch, workDir: result?.pickup?.workDir })
+        setPickupFor(null)
+        setPickupRef('')
+        setPickupRepo('')
+        setPickupNote('')
+        void load()
+      })
+  }
+  const bindingRows = bindings.map(binding => h('div', { key: binding.sessionId, className: 'bt-set-row bt-la-row' },
+    h('div', { className: 'bt-set-copy bt-la-copy' },
+      h('span', { className: 'bt-la-head' },
+        h('span', { className: 'bt-la-name' }, binding.botName ?? binding.sessionId),
+        h('span', { className: 'bt-la-ver' }, binding.costMode === 'free' ? t('Free mode') : t('Billed'))),
+      h('span', { className: 'bt-la-path' }, binding.cloudSessionTitle ?? binding.cloudSessionId)),
+    h('div', { className: 'bt-set-control bt-la-actions' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setPickupFor(pickupFor?.sessionId === binding.sessionId ? null : binding) }, t('Pick up locally')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: unbind(binding) }, t('Unbind')))))
+  return h('section', { className: 'bt-set-section' },
+    h('div', { className: 'bt-la-sec-head' },
+      h('h3', null, t('Devin Cloud Free mode')),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: load }, t('Refresh'))),
+    h('div', { className: 'bt-set-card' },
+      h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' },
+        t('Bind a Bot to an existing Devin Cloud session marked Free (powered by SWE-2). DS Bot refuses unbound or non-Free sessions so an implicit cloud session cannot accidentally use credits. Picking up locally leaves the Free cloud lane; local Devin then uses the local CLI\'s own model access and cost rules.'))),
+      view === null ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Loading cloud sessions…'))) : null,
+      view !== null ? h('div', { className: 'bt-set-form-row', style: { padding: '0 14px 12px' } },
+        h('label', { className: 'bt-set-field' },
+          h('span', null, t('Bot')),
+          h('select', { className: 'bt-input', value: target, onChange: event => setTarget(event.target.value) },
+            (view.targets ?? []).map(item => h('option', { key: item.botId, value: item.botId }, item.name)))),
+        h('label', { className: 'bt-set-field' },
+          h('span', null, t('Free cloud session')),
+          h('select', { className: 'bt-input', value: cloudSession, onChange: event => setCloudSession(event.target.value) },
+            freeSessions.length === 0 ? h('option', { value: '' }, t('No Free-mode sessions found')) : null,
+            freeSessions.map(session => h('option', { key: session.sessionId, value: session.sessionId }, `${session.title || session.sessionId} · Free`)))),
+        h('div', { className: 'bt-set-actions' },
+          h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || target === '' || cloudSession === '', onClick: bind }, busy ? t('Binding…') : t('Bind Free session')))) : null,
+      error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
+      pickupDone !== null ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' },
+        t('Pickup ready on branch {branch}. The next message to the Bot starts local Devin in {workDir}.', { branch: pickupDone.branch ?? '', workDir: pickupDone.workDir ?? '' }))) : null,
+      pickupFor !== null ? h('div', { className: 'bt-set-form-row', style: { padding: '0 14px 12px' } },
+        h('label', { className: 'bt-set-field' },
+          h('span', null, t('PR URL or branch')),
+          h('input', { className: 'bt-input bt-la-code-input', value: pickupRef, spellCheck: false, placeholder: 'https://github.com/owner/repo/pull/123 or feature/branch', onChange: event => setPickupRef(event.target.value) })),
+        h('label', { className: 'bt-set-field' },
+          h('span', null, t('Local repository folder')),
+          h('input', { className: 'bt-input bt-la-code-input', value: pickupRepo, spellCheck: false, placeholder: t('Uses the Bot working folder when empty'), onChange: event => setPickupRepo(event.target.value) })),
+        h('label', { className: 'bt-set-field' },
+          h('span', null, t('Pickup note')),
+          h('input', { className: 'bt-input', value: pickupNote, onChange: event => setPickupNote(event.target.value) })),
+        h('span', { className: 'bt-set-hint' }, t('Leave empty to ask the cloud session to commit and push its work first.')),
+        h('div', { className: 'bt-set-actions' },
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setPickupFor(null) }, t('Cancel')),
+          h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: pickupBusy, onClick: pickup }, pickupBusy ? t('Picking up…') : t('Pick up locally')))) : null,
+      bindingRows))
+}
+
 export function LocalAgentsPage({ run, Row }) {
   const [view, setView] = useState(null)
   const [editing, setEditing] = useState(null) // 'new' | custom.id | 'profile:new' | 'profile:' + route
@@ -187,6 +290,7 @@ export function LocalAgentsPage({ run, Row }) {
       h('div', { className: 'bt-set-card' },
         view.detected.length === 0 ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No agent CLIs found'))) : null,
         view.detected.map(agent => h(AgentSignInRow, { key: agent.route, agent, Row })))),
+    view.detected.some(agent => agent.route === 'local-devin-cloud') ? h(DevinCloudBindingPanel, { key: 'devin-cloud-bind', run }) : null,
     canAddProfile || profiles.length > 0 ? h('section', { key: 'profiles', className: 'bt-set-section' },
       h('div', { className: 'bt-la-sec-head' },
         h('h3', null, t('Profiles')),

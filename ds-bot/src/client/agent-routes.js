@@ -33,6 +33,7 @@ const cliOf = (route) => {
 // CLI name -> [glyph, ink name].
 export const AGENT_BADGES = {
   'devin-cli': ['DV', 'violet'],
+  'devin-cloud': ['DC', 'violet'],
   'claude-code': ['CC', 'tangerine'],
   'codex-cli': ['CX', 'green'],
   'cursor-cli': ['CU', 'magenta'],
