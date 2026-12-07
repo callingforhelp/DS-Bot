@@ -936,8 +936,8 @@ export function install(rt) {
       }
     } catch (error) {
       if (!enqueued && externalRegistered) {
-        const receipt = rt.coordination.getExternalReceipt(exchangeId)
-        if (receipt) rt.holdExternalReceipt?.(receipt, 'host-enqueue-outcome-unverified')
+        const lookup = rt.coordination.lookupExternalReceipt(exchangeId)
+        if (lookup.ok && lookup.row) rt.holdExternalReceipt?.(lookup.row, 'host-enqueue-outcome-unverified')
         // The call may have entered the inbox before throwing. Do not generate a
         // second failure-notice wake for the same result.
         throw Object.assign(new Error('External result host enqueue could not be verified', { cause: error }), { code: 'bot/unresolved-return', delivered: false })
@@ -1156,9 +1156,13 @@ export function install(rt) {
     const chatSid = rt.chatOf?.(botId)
     if (bot === undefined || chatSid === undefined) return { flushed: false, reason: 'unknown-bot' }
     if (exchangeId === undefined && workRef === undefined) return { flushed: false, reason: 'ambiguous-or-missing' }
-    const external = exchangeId === undefined ? undefined : rt.coordination?.getExternalReceipt?.(`reply:${exchangeId}`)
-    if (external?.botId === botId && external.ownerId === exchangeId && external.status !== 'awaiting_host') {
-      return { flushed: false, reason: 'external-peer-receipt', exchangeId: external.deliveryId }
+    const externalLookup = id => rt.coordination?.lookupExternalReceipt(id) ?? { ok: true }
+    const blocked = id => {
+      const lookup = externalLookup(id)
+      return !lookup.ok || (lookup.row !== undefined && lookup.row.status !== 'awaiting_host')
+    }
+    if (exchangeId !== undefined && blocked(`reply:${exchangeId}`)) {
+      return { flushed: false, reason: 'external-peer-receipt', exchangeId: `reply:${exchangeId}` }
     }
     const lockKey = `${botId}\u0000${exchangeId ?? normalizeWorkRef(workRef) ?? workRef}`
     if (flushingUnread.has(lockKey)) return { flushed: false, pendingInInbox: true, reason: 'in-flight' }
@@ -1173,6 +1177,7 @@ export function install(rt) {
       const queued = rt.unreadOf?.(chatSid) ?? []
       const match = findStrictQueuedReply(queued, workRef, exchangeId)
       if (match !== undefined) {
+        if (blocked(match.exchangeId)) return { flushed: false, reason: 'external-peer-receipt', exchangeId: match.exchangeId }
         rt.forgetDelivery?.(match.exchangeId, match.routing?.key)
         try {
           await rt.deliver({
@@ -1195,6 +1200,7 @@ export function install(rt) {
       if (ledgerReply === undefined) {
         return { flushed: false, reason: 'ambiguous-or-missing' }
       }
+      if (blocked(`reply:${exchangeId}`)) return { flushed: false, reason: 'external-peer-receipt', exchangeId: `reply:${exchangeId}` }
       const peer = rt.botOf?.(toBotId)
       const deliveredId = await rt.deliver({
         fromId: toBotId,

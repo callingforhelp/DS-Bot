@@ -69,6 +69,7 @@ export function install(rt) {
   let initialReadFailed = false
   let corruptRead = false
   let recoveryBlocked = false
+  let observedDatabase = false
   let cachedGen = null
   let lastSyncedMirrorHash = null
 
@@ -382,6 +383,7 @@ export function install(rt) {
     if (disposed || recoveryBlocked) return null
     if (write && !canWrite()) return null
     const dbExists = existsSync(dbPath)
+    if (dbExists || write) observedDatabase = true
     if (!dbExists) {
       schemaReady = false
       cachedGen = null
@@ -1171,7 +1173,15 @@ export function install(rt) {
   } : undefined
   const getExternalReceipt = deliveryId => withRead(s => externalRow(s.getObligation.get(externalId(deliveryId))), undefined)
   function lookupExternalReceipt(deliveryId) {
+    if (disposed || typeof deliveryId !== 'string' || deliveryId === '') return { ok: false }
     try {
+      // The first reply on a new team can precede any SQLite write. Only a
+      // pristine store with no database or sidecar is definitively empty;
+      // loss of a previously observed database is not absence.
+      if (!observedDatabase && !initialReadFailed && !recoveryBlocked) {
+        if (suffixes.every(suffix => lstatSync(dbPath + suffix, { throwIfNoEntry: false }) === undefined)) return { ok: true, row: undefined }
+        observedDatabase = true
+      }
       return withRead(s => ({ ok: true, row: externalRow(s.getObligation.get(externalId(deliveryId))) }), { ok: false })
     } catch {
       return { ok: false }

@@ -911,7 +911,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (!prompt?.sent) return
     const rt = this.deps.rt
     for (const id of prompt.ids) {
-      const receipt = rt.coordination.getExternalReceipt(id)
+      const lookup = rt.coordination.lookupExternalReceipt(id)
+      const receipt = lookup.ok ? lookup.row : undefined
       if (receipt?.payload.attempt?.id === prompt.attempt.id && receipt.status === 'sent') {
         rt.holdExternalReceipt(receipt, 'prompt-outcome-unverified')
       }
@@ -981,8 +982,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (message.source?.externalPeerReceipt !== undefined) return true
       if (message.source?.role !== 'reply') return false
       const coord = this.deps.rt?.coordination
-      return coord?.getExternalReceipt?.(message.source.exchangeId) !== undefined
-        || coord?.deliveryStatus?.(message.source.exchangeId) === 'held'
+      const lookup = coord?.lookupExternalReceipt(message.source.exchangeId) ?? { ok: true }
+      // An unmarked native message may have crossed to ACP before host intake.
+      // An unavailable receipt read must not route it into an ordinary CLI prompt
+      // or advance the cursor past an input whose disposition is unknown.
+      if (!lookup.ok) throw new LlmError('The external peer receipt could not be verified', 'INVALID_REQUEST')
+      return lookup.row !== undefined || coord?.deliveryStatus?.(message.source.exchangeId) === 'held'
     }
     // Keep the cursor in terms of the original DSH ids. A marked peer result may
     // only enter a prompt through its independent receipt, even on a fresh CLI.
@@ -1272,8 +1277,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         return projected
       } })
       if (incomplete || blocks.length === 0) {
-        const entry = this.deps.rt.coordination.getExternalReceipt(externalReceipts[i])
-        if (entry) this.deps.rt.holdExternalReceipt(entry, 'message-projection-unverified')
+        const lookup = this.deps.rt.coordination.lookupExternalReceipt(externalReceipts[i])
+        if (lookup.ok && lookup.row) this.deps.rt.holdExternalReceipt(lookup.row, 'message-projection-unverified')
       } else {
         externalBlocks.push(...blocks)
         completeReceipts.push(externalReceipts[i])

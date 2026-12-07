@@ -1479,3 +1479,266 @@ test('cold evidence from a saved but unrelated physical part never certifies the
   assert.notEqual(r.rt.coordination.deliveryStatus(id), 'consumed')
   assert.equal(byExchange(r, 'task-current', id).length, 0)
 })
+
+// Independent rereview controls, test-only overlay of the exact commit.
+test('REREVIEW: independent external receipt read outage journals joined evidence before host settlement', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const { id, result } = await enqueuePeer(h, 'rereview-external-lookup')
+  const db = h.rt.coordination
+  const budget = structuredClone(h.rt.state.botRouting.tasks)
+  const lookup = db.lookupExternalReceipt
+  db.lookupExternalReceipt = () => ({ok:false})
+  const stale = { ...result.source, senderSessionId: 'reviewer' }
+  h.emit('driver','user/message',{source:{...stale,joined:[{info:result.source}]},content:result.content})
+  await h.waitUntil(() => {try {return JSON.parse(readFileSync(join(h.home,'withdrawal-flushes.json'),'utf8')).uncheckedReceipts?.length===2} catch {return false}})
+  assert.equal(JSON.parse(readFileSync(join(h.home,'withdrawal-flushes.json'),'utf8')).uncheckedReceipts.length,2)
+  assert.equal(db.getExternalReceipt(id).status,'awaiting_host')
+  assert.notEqual(db.deliveryStatus(id),'consumed')
+  assert.equal(await h.rt.flushPendingWithdrawals(),false)
+  db.lookupExternalReceipt = lookup
+  await h.rt.flushPendingWithdrawals()
+  await h.waitUntil(()=>db.deliveryStatus(id)==='consumed')
+  assert.equal(db.deliveryStatus(id),'consumed')
+  assert.equal(db.getExternalReceipt(id).payload.hostSessionId,'driver')
+  assert.equal(db.getExternalReceipt(id).status,'pending')
+  assert.equal(byExchange(h,'driver',id).length,1)
+  assert.deepEqual(h.rt.state.botRouting.tasks,budget)
+})
+
+test('REREVIEW: cold positive receipt cannot bypass unavailable independent receipt lookup', async t => {
+  const {h,id,result}=await intermediateReceipt(t,'rereview-cold-lookup')
+  const budget=structuredClone(h.rt.state.botRouting.tasks)
+  await h.rt.save({required:true}); await h.rt.flushInflight(); await h.ctx.dispose()
+  let get, lookup
+  const r=await boot(t,h.home,sid=>sid==='task-middle'?[receipt(result.source)]:[], next=>{
+    const db=next.rt.coordination
+    get=db.getExternalReceipt; lookup=db.lookupExternalReceipt
+    db.getExternalReceipt=key=>key===id?undefined:get(key)
+    db.lookupExternalReceipt=key=>key===id?{ok:false}:lookup(key)
+    const mark=db.markDeliveryConsumed
+    db.markDeliveryConsumed=(key,...args)=>{ if(key===id) console.log('REREVIEW host settlement origin',new Error().stack); return mark(key,...args) }
+  })
+  const db=r.rt.coordination
+  console.log('REREVIEW cold lookup',JSON.stringify({host:db.deliveryStatus(id),external:get(id)?.status,reader:get(id)?.payload.hostSessionId,wakes:byExchange(r,'task-current',id).length}))
+  assert.notEqual(db.deliveryStatus(id),'consumed','cold recovery cannot consume a host row while its independent receipt lookup failed')
+  assert.equal(get(id).status,'awaiting_host')
+  assert.equal(byExchange(r,'task-current',id).length,0)
+  assert.deepEqual(r.rt.state.botRouting.tasks,budget)
+  db.getExternalReceipt=get;db.lookupExternalReceipt=lookup
+  await r.rt.flushPendingWithdrawals()
+  await r.waitUntil(()=>db.deliveryStatus(id)==='consumed')
+  assert.equal(db.deliveryStatus(id),'consumed','exact cold evidence must be retained for retry')
+  assert.equal(get(id).status,'pending')
+  assert.equal(get(id).payload.hostSessionId,'task-middle')
+  assert.equal(byExchange(r,'task-current',id).length,0)
+})
+
+test('REREVIEW: unrelated saved receipt part is not host evidence during an external lookup outage', async t => {
+  const {h,id,result}=await intermediateReceipt(t,'rereview-cold-foreign-lookup')
+  const budget=structuredClone(h.rt.state.botRouting.tasks)
+  await h.rt.save({required:true}); await h.rt.flushInflight(); await h.ctx.dispose()
+  let get, lookup
+  const r=await boot(t,h.home,sid=>sid==='task-other'?[receipt(result.source)]:[],next=>{
+    const db=next.rt.coordination
+    get=db.getExternalReceipt; lookup=db.lookupExternalReceipt
+    db.getExternalReceipt=key=>key===id?undefined:get(key)
+    db.lookupExternalReceipt=key=>key===id?{ok:false}:lookup(key)
+    const mark=db.markDeliveryConsumed
+    db.markDeliveryConsumed=(key,...args)=>{ if(key===id) console.log('REREVIEW foreign host settlement origin',new Error().stack); return mark(key,...args) }
+  })
+  const db=r.rt.coordination
+  console.log('REREVIEW cold unrelated lookup',JSON.stringify({host:db.deliveryStatus(id),external:get(id)?.status,reader:get(id)?.payload.hostSessionId,wakes:byExchange(r,'task-current',id).length}))
+  assert.notEqual(db.deliveryStatus(id),'consumed','evidence in unrelated task must not certify consumption even during outage')
+  assert.equal(get(id).payload.hostSessionId,undefined)
+  assert.equal(byExchange(r,'task-current',id).length,0)
+  assert.deepEqual(r.rt.state.botRouting.tasks,budget)
+  db.getExternalReceipt=get;db.lookupExternalReceipt=lookup
+  await r.rt.flushPendingWithdrawals()
+  assert.notEqual(db.deliveryStatus(id),'consumed')
+  assert.equal(get(id).payload.hostSessionId,undefined)
+})
+
+
+// INTEGRATION-IR-04: bounded retries use the existing journal, not a new queue.
+function unavailableExternal(db, id) {
+  const get = db.getExternalReceipt, lookup = db.lookupExternalReceipt
+  db.getExternalReceipt = key => key === id ? undefined : get(key)
+  db.lookupExternalReceipt = key => key === id ? { ok: false } : lookup(key)
+  return () => { db.getExternalReceipt = get; db.lookupExternalReceipt = lookup }
+}
+const uncheckedFor = (h, id) => {
+  try { return JSON.parse(readFileSync(join(h.home, 'withdrawal-flushes.json'), 'utf8')).uncheckedReceipts?.filter(entry => entry.exchangeId === id) ?? [] }
+  catch { return [] }
+}
+
+test('INTEGRATION-IR-04: cold exact receipt journal survives a second restart and a failed write', async t => {
+  const { h, id, result } = await intermediateReceipt(t, 'journal-restart-outage')
+  const budget = structuredClone(h.rt.state.botRouting.tasks)
+  await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  const r = await boot(t, h.home, sid => sid === 'task-middle' ? [receipt(result.source)] : [], next => {
+    unavailableExternal(next.rt.coordination, id)
+  })
+  await r.waitUntil(() => uncheckedFor(r, id).length === 1)
+  const [saved] = uncheckedFor(r, id)
+  assert.equal(saved.reader, 'task-middle')
+  assert.equal(saved.externalSource.transferId, result.source.transferId)
+  assert.equal(saved.externalSource.externalPeerReceipt, result.source.externalPeerReceipt)
+  assert.equal(saved.externalSource.senderSessionId, result.source.senderSessionId)
+  assert.equal(saved.externalSource.replyTo, result.source.replyTo)
+  for (let attempt = 0; attempt < 2; attempt++) assert.equal(await r.rt.flushPendingWithdrawals(), false)
+  assert.notEqual(r.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(byExchange(r, 'task-current', id).length, 0)
+  await r.ctx.dispose()
+  let restoreLookup, restoreWrite
+  const again = await boot(t, h.home, () => [], next => {
+    const db = next.rt.coordination
+    restoreLookup = unavailableExternal(db, id)
+    const take = db.takeExternalHostReceipt
+    db.takeExternalHostReceipt = () => false
+    restoreWrite = () => { db.takeExternalHostReceipt = take }
+  })
+  const db = again.rt.coordination
+  assert.equal(uncheckedFor(again, id).length, 1)
+  assert.equal(await again.rt.flushPendingWithdrawals(), false)
+  restoreLookup()
+  assert.equal(await again.rt.flushPendingWithdrawals(), false)
+  assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+  assert.notEqual(db.deliveryStatus(id), 'consumed')
+  restoreWrite()
+  await again.rt.flushPendingWithdrawals()
+  await again.waitUntil(() => db.deliveryStatus(id) === 'consumed')
+  assert.equal(db.deliveryStatus(id), 'consumed')
+  assert.equal(db.getExternalReceipt(id).status, 'pending')
+  assert.equal(db.getExternalReceipt(id).payload.hostSessionId, 'task-middle')
+  assert.equal(byExchange(again, 'task-current', id).length, 0)
+  assert.deepEqual(again.rt.state.botRouting.tasks, budget)
+})
+
+test('INTEGRATION-IR-04: retry rejects old journal evidence after same-exchange transfer replacement', async t => {
+  const { h, id, result } = await intermediateReceipt(t, 'outage-row-replacement')
+  const budget = structuredClone(h.rt.state.botRouting.tasks)
+  await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  let restore
+  const r = await boot(t, h.home, sid => sid === 'task-middle' ? [receipt(result.source)] : [], next => {
+    restore = unavailableExternal(next.rt.coordination, id)
+  })
+  await r.waitUntil(() => uncheckedFor(r, id).length === 1)
+  assert.equal(uncheckedFor(r, id).length, 1)
+  const db = r.rt.coordination
+  const row = db.lookupDelivery(id).row
+  r.rt.restoreDelivery(row.sessionId, { ...row.args, transferId: 'replacement-during-outage' })
+  const inbox = r.agentOf('task-current').inbox.nextTurn
+  inbox.push({ ...result, id: 'replacement-copy', source: { ...result.source, transferId: 'replacement-during-outage', externalPeerReceipt: undefined } })
+  restore()
+  await r.rt.flushPendingWithdrawals()
+  assert.equal(db.lookupDelivery(id).row.args.transferId, 'replacement-during-outage')
+  assert.notEqual(db.deliveryStatus(id), 'consumed')
+  assert.equal(db.getExternalReceipt(id).payload.hostSessionId, undefined)
+  assert.equal(inbox[0]?.id, 'replacement-copy')
+  assert.equal(byExchange(r, 'task-current', id).length, 0)
+  assert.deepEqual(r.rt.state.botRouting.tasks, budget)
+})
+
+test('INTEGRATION-IR-04: unavailable lookup without history neither replays nor charges a wake', async t => {
+  const { h, id } = await intermediateReceipt(t, 'outage-without-history')
+  const budget = structuredClone(h.rt.state.botRouting.tasks)
+  const original = h.rt.coordination.lookupDelivery(id).row.args
+  await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  let restore
+  const r = await boot(t, h.home, () => [], next => { restore = unavailableExternal(next.rt.coordination, id) })
+  const db = r.rt.coordination
+  assert.notEqual(db.deliveryStatus(id), 'consumed')
+  assert.equal(byExchange(r, 'task-current', id).length, 0)
+  await assert.rejects(r.rt.deliver({ ...original, resent: true }), /lookup unavailable/)
+  const flushed = await r.rt.flushContinuousUnread('driver', undefined, { exchangeId: original.replyTo, toBotId: 'planner' })
+  assert.equal(flushed.flushed, false)
+  assert.equal(byExchange(r, 'task-current', id).length, 0)
+  assert.deepEqual(r.rt.state.botRouting.tasks, budget)
+  restore()
+  assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+})
+
+test('INTEGRATION-IR-04: pristine and healthy absent native receipt permits ordinary cold host consumption', async t => {
+  const h = await startHost(t, { captureResume: true })
+  assert.deepEqual(h.rt.coordination.lookupExternalReceipt('reply:healthy-native'), { ok: true, row: undefined })
+  const { id, result } = await enqueuePeer(h, 'healthy-native')
+  assert.equal(result.source.externalPeerReceipt, undefined)
+  assert.deepEqual(h.rt.coordination.lookupExternalReceipt(id), { ok: true, row: undefined })
+  const budget = structuredClone(h.rt.state.botRouting.tasks)
+  await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  const r = await boot(t, h.home, sid => sid === 'driver' ? [receipt(result.source)] : [])
+  assert.equal(r.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.deepEqual(r.rt.coordination.lookupExternalReceipt(id), { ok: true, row: undefined })
+  assert.equal(byExchange(r, 'driver', id).length, 0)
+  assert.deepEqual(r.rt.state.botRouting.tasks, budget)
+})
+
+test('INTEGRATION-IR-04: unmarked external input is not generic CLI input on unavailable lookup', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const { id, result } = await enqueuePeer(h, 'unmarked-projection-outage')
+  const db = h.rt.coordination
+  const restore = unavailableExternal(db, id)
+  const initial = user('initial', 'initial synthetic input')
+  const records = { driver: { route: 'local-acp-fake', cliSessionId: 'cli-fake', handedId: initial.id, model: 'default', cwd: h.home } }
+  const seen = { submitted: [], accepted: [], cancels: 0 }
+  const adapter = syntheticAdapter(h, records, 'accept', seen)
+  const unmarked = { ...result, source: { ...result.source, externalPeerReceipt: undefined } }
+  await assert.rejects(collect(adapter.stream(opts([initial, unmarked], AbortSignal.timeout(2000)))), /external peer receipt could not be verified/i)
+  assert.equal(seen.submitted.length, 0)
+  assert.equal(records.driver.handedId, initial.id)
+  restore()
+  assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+  await adapter.dispose()
+})
+
+
+test('INTEGRATION-IR-04: receipt lookup fails during the resend history await', async t => {
+  const { h, id, result } = await intermediateReceipt(t, 'resend-history-outage')
+  const budget = structuredClone(h.rt.state.botRouting.tasks)
+  await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  let db, restore, middleReads = 0
+  const r = await boot(t, h.home, sid => {
+    if (sid !== 'task-middle' || ++middleReads === 1) return []
+    restore ??= unavailableExternal(db, id)
+    return [receipt(result.source)]
+  }, next => { db = next.rt.coordination })
+  assert.ok(middleReads >= 2, 'startup scan missed; resend inspected the saved middle part again')
+  await r.waitUntil(() => uncheckedFor(r, id).length === 1)
+  assert.equal(uncheckedFor(r, id)[0]?.reader, 'task-middle')
+  assert.notEqual(db.deliveryStatus(id), 'consumed')
+  assert.equal(byExchange(r, 'task-current', id).length, 0)
+  restore()
+  await r.rt.flushPendingWithdrawals()
+  await r.waitUntil(() => db.deliveryStatus(id) === 'consumed')
+  assert.equal(db.deliveryStatus(id), 'consumed')
+  assert.equal(db.getExternalReceipt(id).status, 'pending')
+  assert.equal(db.getExternalReceipt(id).payload.hostSessionId, 'task-middle')
+  assert.deepEqual(r.rt.state.botRouting.tasks, budget)
+})
+
+test('INTEGRATION-IR-04: lookup loss after host receipt write holds final copy settlement', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const { id, result } = await enqueuePeer(h, 'final-settlement-outage')
+  const db = h.rt.coordination
+  const budget = structuredClone(h.rt.state.botRouting.tasks)
+  const take = db.takeExternalHostReceipt, get = db.getExternalReceipt
+  let restore
+  db.takeExternalHostReceipt = (...args) => {
+    const recorded = take(...args)
+    if (recorded) restore = unavailableExternal(db, id)
+    return recorded
+  }
+  h.emit('driver', 'user/message', { source: result.source, content: result.content })
+  assert.equal(get(id).status, 'pending')
+  assert.equal(get(id).payload.hostSessionId, 'driver')
+  assert.notEqual(db.deliveryStatus(id), 'consumed')
+  assert.equal(await h.rt.flushPendingWithdrawals(), false)
+  restore()
+  db.takeExternalHostReceipt = take
+  await h.rt.flushPendingWithdrawals()
+  await h.waitUntil(() => db.deliveryStatus(id) === 'consumed')
+  assert.equal(db.deliveryStatus(id), 'consumed')
+  assert.equal(get(id).status, 'pending')
+  assert.equal(byExchange(h, 'driver', id).length, 1)
+  assert.deepEqual(h.rt.state.botRouting.tasks, budget)
+})
