@@ -220,7 +220,7 @@ test('parts.js moveOn enforces target model UTF-8 byte budget and preserves newe
     }),
   }
 
-  const bot = { id: 'b1', name: 'Kai', sessionId: 's1', model: 'small-provider/tiny', appliedModel: 'big-provider/large', segments: [] }
+  const bot = { id: 'b1', name: 'Kai', sessionId: 's1', model: 'small-provider/tiny', appliedModel: 'small-provider/tiny', segments: [] }
   const session = {
     id: 's1',
     header: { cwd: '/tmp/team' },
@@ -321,7 +321,7 @@ test('parts.js moveOn accounts for session requestHeader/system prompt overhead 
     ctx.workspaceRegistry = { archiveSession: async () => {} }
     ctx.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 4_000 } }) }
 
-    const bot = { id: 'b1', name: 'Kai', sessionId: 's1', model: 'small-provider/tiny', appliedModel: 'big-provider/large', segments: [] }
+    const bot = { id: 'b1', name: 'Kai', sessionId: 's1', model: 'small-provider/tiny', appliedModel: 'small-provider/tiny', segments: [] }
     const bigTools = withHeaderOverhead
       ? [{ name: 'heavy_tool', description: 'X'.repeat(5_500), parameters: { type: 'object', properties: {} } }]
       : []

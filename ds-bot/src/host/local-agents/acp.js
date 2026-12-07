@@ -16,6 +16,28 @@ const MCP_SERVER = 'dsbot'
 const AUTH_ERROR = /not signed in|not logged in|login required|unauthorized|authentication/i
 const TIMEOUT_ERROR = /timed out|timeout/i
 const CANCEL_ACK_TIMEOUT_MS = 3_000
+const MCP_RETRY_MIN_MS = 30_000
+const MCP_RETRY_MAX_MS = 10 * 60_000
+// Only standard, pre-execution JSON-RPC rejections permit another transport.
+// A generic internal/server error is not evidence that session/load did nothing.
+const definiteRejection = error => [-32601, -32602].includes(error?.code)
+  && !AUTH_ERROR.test(String(error?.message ?? '')) && !TIMEOUT_ERROR.test(String(error?.message ?? ''))
+const recoveryError = () => Object.assign(new Error('Team tools unavailable: the existing local agent session could not safely be reattached.'), { code: 'LOCAL_AGENT_ERROR' })
+const effectiveConfig = reply => {
+  const options = Array.isArray(reply?.configOptions) ? reply.configOptions : []
+  const valueOf = (category, legacy) => {
+    const values = new Set([...options.filter(option => (option.category ?? option.id) === category).map(option => option.currentValue), legacy]
+      .filter(value => typeof value === 'string' && value !== ''))
+    return values.size === 1 ? values.values().next().value : undefined
+  }
+  const values = {
+    mode: valueOf('mode', reply?.modes?.currentModeId),
+    model: valueOf('model', reply?.models?.currentModelId),
+    thought_level: valueOf('thought_level'),
+  }
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined))
+}
+const matchesConfig = (actual, expected) => Object.entries(expected).every(([key, value]) => actual[key] === value)
 const BUNDLED_MCP_STDIO = join(dirname(fileURLToPath(import.meta.url)), 'mcp-stdio.js')
 
 const extractedBridges = new Map()
@@ -60,6 +82,7 @@ export class AcpEngine {
     this.peer = undefined
     this.starting = undefined
     this.sessions = new Map()
+    this.uncertainMcpSessions = new Set()
     this.caps = {}
     // What the CLI listed: its modes, config options and model variants. None of it
     // is per-process state — every worker of a cwdPerProcess engine runs the same
@@ -217,6 +240,7 @@ export class AcpEngine {
         // Prefer Streamable HTTP MCP when declared, bridge via stdio MCP when HTTP is
         // false, or probe HTTP -> stdio -> plain when mcpCapabilities is omitted.
         mcpMode: mcpHttp === true ? 'http' : mcpHttp === false ? 'stdio' : undefined,
+        mcpHttp,
         mcpSse: mcpCaps?.sse === true,
         close: sessionCaps?.close != null,
         image: promptCaps?.image === true,
@@ -263,12 +287,19 @@ export class AcpEngine {
       this.commands.set(params.sessionId, (params.update.availableCommands ?? []).map(command => command?.name).filter(Boolean))
     }
     const session = [...this.sessions.values()].find(entry => entry.acpSessionId === params?.sessionId)
-    if (session === undefined) return
+    if (session === undefined || session.recoveringMcp || session.mcpRepairRequired) return
+    // A load may replay history even after its RPC response. Only open the fence
+    // when the next prompt is actually being sent, not when retryMcp resolves.
+    const compaction = method === '_cognition.ai/compaction' || params?.update?.sessionUpdate === 'compaction_update'
+    if (session.recoveryNoticeFence && !session.running && !(compaction && session.compactionExpected)) return
+    const push = event => session.push(session.recoveryNoticeFence ? { ...event, unconfirmed: true } : event)
     if (session.promptTurn?.cancelled) return
     // Devin CLI 3000.12 reports its compaction this way, not as compaction_update.
     if (method === '_cognition.ai/compaction') {
       if (session.running) session.promptTurn?.onProgress?.()
-      session.push({ type: 'compaction', status: compactionStatus(params?.status) })
+      const status = compactionStatus(params?.status)
+      if (status !== 'started') session.compactionExpected = false
+      push({ type: 'compaction', status })
       return
     }
     if (method !== 'session/update') return
@@ -277,11 +308,11 @@ export class AcpEngine {
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
         if (session.promptTurn !== undefined) session.promptTurn.sawStepWork = true
-        session.push({ type: 'text', text: textOf(update.content) })
+        push({ type: 'text', text: textOf(update.content) })
         break
       case 'agent_thought_chunk':
         if (session.promptTurn !== undefined) session.promptTurn.sawStepWork = true
-        session.push({ type: 'thought', text: textOf(update.content) })
+        push({ type: 'thought', text: textOf(update.content) })
         break
       case 'tool_call':
       case 'tool_call_update': {
@@ -326,37 +357,42 @@ export class AcpEngine {
         if (!reported) {
           if (update.status === 'failed' && !alreadyFailed) {
             markReported()
-            session.push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
+            push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
           } else if (id === undefined || !isAnonymousMcpPlaceholder(call)) {
             markReported()
-            session.push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described}`, ...(team ? { team: true } : {}) })
+            push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described}`, ...(team ? { team: true } : {}) })
           } else if (known === undefined) {
-            session.push({ type: 'tool-start', callId: id })
+            push({ type: 'tool-start', callId: id })
           }
         } else if (update.status === 'failed' && !alreadyFailed) {
-          session.push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
+          push({ type: 'activity', ...(id !== undefined ? { callId: id } : {}), text: `▸ ${described} — failed`, failed: true, ...(team ? { team: true } : {}) })
         } else if (update.status !== 'completed' && known !== undefined && described !== describeCall(known)) {
-          session.push({ type: 'status', text: described, ...(team ? { team: true } : {}) })
+          push({ type: 'status', text: described, ...(team ? { team: true } : {}) })
         }
         if (update.status === 'completed') {
-          session.push({ type: 'tool-complete', ...(id !== undefined ? { callId: id } : {}), tool: described, failed: false, ...(team ? { team: true } : {}) })
+          push({ type: 'tool-complete', ...(id !== undefined ? { callId: id } : {}), tool: described, failed: false, ...(team ? { team: true } : {}) })
         }
         break
       }
       case 'plan':
         if (session.promptTurn !== undefined) session.promptTurn.sawStepWork = true
-        session.push({ type: 'thought', text: planText(update.entries) })
+        push({ type: 'thought', text: planText(update.entries) })
         break
       case 'usage_update': {
         // Devin sends each one twice, the second marked as a subagent's; a real
         // subagent's context is not the session's.
         if (update._meta?.['cognition.ai/subagent_context'] !== undefined) break
         if (typeof update.used === 'number') {
-          session.push({ type: 'context', used: update.used, ...(typeof update.size === 'number' ? { size: update.size } : {}) })
+          push({ type: 'context', used: update.used, ...(typeof update.size === 'number' ? { size: update.size } : {}) })
           // Count internal LLM steps during an active prompt turn (ignoring session/load
           // replays, zero-token placeholders, and back-to-back duplicate snapshots).
           const turn = session.promptTurn
-          if (turn !== undefined && session.running === true && update.used > 0
+          // A definite pre-execution rejection leaves the original plain session
+          // unchanged. Its advisory usage inference can continue without lifting
+          // the independent history, configuration or permission notice fence.
+          const unchangedSession = session.verifiedRecoveryConfig === undefined
+            && !session.mcpRepairRequired && !session.recoveringMcp
+          if (unchangedSession && turn !== undefined && session.running === true && update.used > 0
             && (turn.steps === 0 || update.used !== turn.lastUsed || turn.sawStepWork)) {
             turn.steps += 1
             turn.lastUsed = update.used
@@ -366,8 +402,11 @@ export class AcpEngine {
         break
       }
       case 'config_option_update': {
-        if (Array.isArray(update.configOptions)) {
+        // After a load, an uncorrelated notice cannot replace configuration
+        // evidence from the verified same-session response.
+        if (Array.isArray(update.configOptions) && !session.recoveryNoticeFence) {
           session.configOptions = update.configOptions
+          session.effectiveConfig = { ...session.effectiveConfig, ...effectiveConfig(update) }
           session.modes = update.modes?.availableModes ?? configOptionsOf(update.configOptions, 'mode')?.options ?? session.modes
           if (update.configOptions.length > 0) {
             this.remember(update)
@@ -376,12 +415,17 @@ export class AcpEngine {
             // parsed from what the CLI has listed so far, not this update alone:
             // parsing it bare would drop the per-model thinking tiers (#2145).
             const discovered = modelsFromProbe({ configOptions: update.configOptions, models: { availableModels: this.listed.models } })
-            if (discovered.length > 0) session.push({ type: 'models', models: discovered })
+            if (discovered.length > 0) push({ type: 'models', models: discovered })
           }
         }
         break
       }
-      case 'compaction_update': session.push({ type: 'compaction', status: compactionStatus(update.status) }); break
+      case 'compaction_update': {
+        const status = compactionStatus(update.status)
+        if (status !== 'started') session.compactionExpected = false
+        push({ type: 'compaction', status })
+        break
+      }
       default: break
     }
   }
@@ -392,9 +436,16 @@ export class AcpEngine {
     if (method === 'session/request_permission') {
       const session = [...this.sessions.values()].find(entry => entry.acpSessionId === params?.sessionId)
       if (session === undefined) return Promise.reject({ code: -32603, message: 'unknown session' })
+      if (session.recoveringMcp || session.mcpRepairRequired || (session.recoveryNoticeFence && !session.running)) return Promise.reject({ code: -32603, message: 'session unavailable for permission request' })
       if (session.running && !session.promptTurn?.cancelled) session.promptTurn?.onProgress?.()
       const options = (params?.options ?? []).map(option => ({ optionId: option.optionId, name: option.name, kind: option.kind }))
-      const call = callOf(session, params?.toolCall)
+      // A replayed no-ID tool notice is not trustworthy permission evidence.
+      // Use the permission request's own metadata after recovery; if it cannot
+      // identify the operation, deny rather than auto-approve from a stale cache.
+      const call = session.recoveryNoticeFence ? mergeCall(undefined, params?.toolCall ?? {}) : callOf(session, params?.toolCall)
+      if (session.recoveryNoticeFence && !ownToolCall(call) && typeof call.kind !== 'string') {
+        return Promise.resolve({ outcome: { outcome: 'cancelled' } })
+      }
       // Cursor, Devin and Antigravity ask before MCP tool calls. A call to DS Bot's
       // own server is approved once here: toolsFor() already narrowed what the Bot
       // may call. Other tools, and an agent that offers no one-time allow, still ask.
@@ -414,6 +465,7 @@ export class AcpEngine {
         }
         session.push({
           type: 'permission', id, reply, cwd: session.cwd,
+          ...(session.recoveryNoticeFence ? { unconfirmed: true } : {}),
           action,
           detail: detailText(call, action),
           evidence,
@@ -481,9 +533,17 @@ export class AcpEngine {
   }
 
   mcpModes(mcp) {
-    if (mcp === undefined || this.caps.mcpMode === 'none') return ['none']
-    if (this.caps.mcpMode === 'stdio') return ['stdio', 'none']
+    if (mcp === undefined) return ['none']
+    if (this.caps.mcpHttp === false) return ['stdio', 'none']
+    if (this.caps.mcpMode === 'stdio') return ['stdio', 'http', 'none']
     return ['http', 'stdio', 'none']
+  }
+
+  rememberMcpMode(mcp, mode, onMode) {
+    if (mcp === undefined) return
+    // A plain fallback is evidence about this open, not a transport capability.
+    if (mode !== 'none') this.caps.mcpMode = mode
+    onMode?.(mode)
   }
 
   recordDefaultEffort(reply, modelKey = '') {
@@ -499,14 +559,14 @@ export class AcpEngine {
 
   // Starts an ACP session using Streamable HTTP MCP when supported, falling back
   // to the stdio MCP bridge and finally to a plain session (#1073, #1463).
-  async newSession(peer, { cwd, mcp }) {
+  async newSession(peer, { cwd, mcp, onMode }) {
     const modes = this.mcpModes(mcp)
     let lastError
     for (let i = 0; i < modes.length; i++) {
       const mode = modes[i]
       try {
         const reply = await peer.request('session/new', { cwd, mcpServers: serversFor(mcp, mode) }, { timeout: 60_000 })
-        if (mcp !== undefined) this.caps.mcpMode = mode
+        this.rememberMcpMode(mcp, mode, onMode)
         this.recordDefaultEffort(reply, '')
         return reply
       } catch (error) {
@@ -519,20 +579,20 @@ export class AcpEngine {
   }
 
   // Resumes an ACP session across the same MCP transport fallback ladder as newSession.
-  async loadSession(peer, { cwd, mcp, resumeId, resumeOnly = false }) {
+  async loadSession(peer, { cwd, mcp, resumeId, resumeOnly = false, onMode }) {
     const modes = this.mcpModes(mcp)
     for (let i = 0; i < modes.length; i++) {
       const mode = modes[i]
       try {
         const reply = await peer.request('session/load', { cwd, mcpServers: serversFor(mcp, mode), sessionId: resumeId }, { timeout: 30_000 })
-        if (mcp !== undefined) this.caps.mcpMode = mode
+        this.rememberMcpMode(mcp, mode, onMode)
         return { reply, loaded: true }
       } catch (error) {
         const text = String(error?.message ?? error)
         if (AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text)) throw error
         if (i === modes.length - 1) {
           if (resumeOnly) throw Object.assign(new Error('the saved local agent session could not be resumed'), { code: 'LOCAL_AGENT_SESSION_LOST' })
-          return { reply: await this.newSession(peer, { cwd, mcp }), loaded: false }
+          return { reply: await this.newSession(peer, { cwd, mcp, onMode }), loaded: false }
         }
       }
     }
@@ -542,13 +602,17 @@ export class AcpEngine {
   async open(dshSessionId, openArgs) {
     if (this.engine.cwdPerProcess) return this.openInWorker(dshSessionId, openArgs)
     const { cwd, mcp, resumeId, resumeOnly = false, preset, model } = openArgs
+    if (resumeId !== undefined && this.uncertainMcpSessions.has(resumeId)) throw recoveryError()
     const peer = await this.ensure()
     const session = this.sessionFor(dshSessionId)
     try {
+      const onMode = mode => { session.mcpMode = mode }
       const { reply, loaded } = resumeId !== undefined
-        ? await this.loadSession(peer, { cwd, mcp, resumeId, resumeOnly })
-        : { reply: await this.newSession(peer, { cwd, mcp }), loaded: false }
+        ? await this.loadSession(peer, { cwd, mcp, resumeId, resumeOnly, onMode })
+        : { reply: await this.newSession(peer, { cwd, mcp, onMode }), loaded: false }
       session.acpSessionId = reply?.sessionId ?? resumeId
+      session.effectiveConfig = effectiveConfig(reply)
+      session.requestedPreset = preset
       session.cwd = cwd
       session.resumed = loaded
       const loadedEffort = configOptionsOf(reply?.configOptions ?? [], 'thought_level')?.currentValue
@@ -560,7 +624,7 @@ export class AcpEngine {
       session.models = listed.models
       // The preset maps to a mode only once the agent has listed its own.
       const mode = acpMode(preset, session.modes, this.engine.modes)
-      if (mode !== undefined) await this.setOption(session, 'mode', mode).catch(() => {})
+      if (mode !== undefined) await this.setOption(session, 'mode', mode, { strict: true }).then(() => { session.appliedMode = mode }, () => {})
       // A model the agent does not take fails the turn: going on would answer with a
       // model the user did not pick.
       const modelKey = model !== undefined && model !== 'default' ? model : ''
@@ -593,31 +657,140 @@ export class AcpEngine {
     }
   }
 
-  async setOption(session, category, value) {
+  // Retry only the existing session. Once a request might have mutated remote
+  // state, an unknown outcome holds this session; neither a later retry nor a
+  // late response may silently release it or affect a replacement.
+  async retryMcp(session, mcp, { signal, cwd, model } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.setOption(session, category, value)
-    const peer = await this.ensure()
-    const option = configOptionsOf(session.configOptions ?? [], category)
-    if (category === 'model' && option === undefined && !this.hasModelConfig && (session.models?.length ?? 0) > 0) {
-      await peer.request('session/set_model', { sessionId: session.acpSessionId, modelId: value }, { timeout: 15_000 })
-      return
+    if (worker !== undefined && worker !== this) return worker.retryMcp(session, mcp, { signal, cwd, model })
+    if (session.mcpRepairRequired) throw recoveryError()
+    if (session.mcpMode !== 'none' || mcp === undefined || session.dead || session.running || session.recoveringMcp
+      || session.acpSessionId === undefined || this.sessions.get(session.dshSessionId) !== session
+      || Date.now() < (session.mcpRetryAt ?? 0)) return
+    const peer = this.peer
+    if (peer === undefined) return
+    const sessionId = session.acpSessionId
+    const controller = new AbortController()
+    const recoverySignal = signal === undefined ? controller.signal : AbortSignal.any([signal, controller.signal])
+    session.recoveryController = controller
+    session.recoveringMcp = true
+    const ensureOwner = () => {
+      recoverySignal.throwIfAborted()
+      if (session.dead || this.peer !== peer || this.sessions.get(session.dshSessionId) !== session) throw recoveryError()
     }
+    const pace = () => {
+      session.mcpRetryDelay = Math.min(MCP_RETRY_MAX_MS, (session.mcpRetryDelay ?? MCP_RETRY_MIN_MS / 2) * 2)
+      session.mcpRetryAt = Date.now() + session.mcpRetryDelay
+    }
+    const expected = { ...session.effectiveConfig }
+    if (session.appliedMode !== undefined) expected.mode = session.appliedMode
+    if (model !== undefined && model !== 'default') expected.model = model
+    if (session.effort !== undefined) expected.thought_level = session.effort
     try {
-      const configId = option?.id ?? category
-      const reply = await peer.request('session/set_config_option', { sessionId: session.acpSessionId, configId, value }, { timeout: 15_000 })
+      // Do not mutate an opaque session just to discover that its prior state
+      // cannot be proved. A catalog or a different workspace's default is not
+      // session-local evidence. The pre-existing plain session is untouched.
+      if (expected.mode === undefined || expected.model === undefined
+        || (session.requestedPreset !== undefined && session.appliedMode === undefined)
+        || (expected.thought_level === undefined && (session.defaultEffort !== undefined || configOptionsOf(session.configOptions ?? [], 'thought_level') !== undefined))) {
+        pace()
+        return 'unverified-config'
+      }
+      for (const mode of this.mcpModes(mcp).filter(mode => mode !== 'none')) {
+        ensureOwner()
+        session.recoveryNoticeFence = true
+        session.mcpRepairRequired = true
+        this.uncertainMcpSessions.add(sessionId)
+        let reply
+        try {
+          reply = await peer.request('session/load', { cwd, sessionId, mcpServers: serversFor(mcp, mode) }, { signal: recoverySignal, timeout: 30_000 })
+        } catch (error) {
+          if (!recoverySignal.aborted && definiteRejection(error) && this.peer === peer && this.sessions.get(session.dshSessionId) === session) {
+            session.mcpRepairRequired = false
+            this.uncertainMcpSessions.delete(sessionId)
+            continue
+          }
+          throw recoveryError()
+        }
+        ensureOwner()
+        if (reply === null || typeof reply !== 'object' || Array.isArray(reply)
+          || (reply.sessionId !== undefined && reply.sessionId !== sessionId)) throw recoveryError()
+        // Catalog entries are shared across sessions; use only a response from
+        // this session for evidence. An opaque default/model or mode is not proof
+        // of unchanged configuration, nor is a bare setter acknowledgement.
+        let verifiedReply = reply
+        let actual = effectiveConfig(reply)
+        if (expected.thought_level === undefined && actual.thought_level !== undefined) throw recoveryError()
+        session.configOptions = Array.isArray(reply?.configOptions) ? reply.configOptions : session.configOptions
+        session.modes = reply?.modes?.availableModes ?? session.modes
+        session.models = reply?.models?.availableModels ?? session.models
+        for (const category of ['model', 'thought_level', 'mode']) {
+          if (expected[category] === undefined || actual[category] === expected[category]) continue
+          const changed = await this.setOption(session, category, expected[category], { strict: true, expectedPeer: peer, signal: recoverySignal })
+          ensureOwner()
+          verifiedReply = changed
+          actual = effectiveConfig(changed)
+          if (actual[category] !== expected[category]) throw recoveryError()
+        }
+        if (!matchesConfig(actual, expected) || (expected.thought_level === undefined && actual.thought_level !== undefined)) throw recoveryError()
+        ensureOwner()
+        session.effectiveConfig = actual
+        session.verifiedRecoveryConfig = { ...expected }
+        this.remember(verifiedReply)
+        this.rememberMcpMode(mcp, mode, attached => { session.mcpMode = attached })
+        session.mcpRepairRequired = false
+        this.uncertainMcpSessions.delete(sessionId)
+        session.mcpRetryAt = undefined
+        session.mcpRetryDelay = undefined
+        return 'attached'
+      }
+      pace()
+      return 'degraded'
+    } catch {
+      pace()
+      if (session.mcpRepairRequired) this.uncertainMcpSessions.add(sessionId)
+      throw recoveryError()
+    } finally {
+      session.recoveringMcp = false
+      if (session.recoveryController === controller) session.recoveryController = undefined
+    }
+  }
+
+  async setOption(session, category, value, { strict = false, expectedPeer, signal } = {}) {
+    const worker = this.workerOf(session)
+    if (worker !== undefined && worker !== this) return worker.setOption(session, category, value, { strict, expectedPeer, signal })
+    const peer = expectedPeer ?? await this.ensure()
+    const ensureOwner = () => {
+      signal?.throwIfAborted()
+      if (expectedPeer !== undefined && (this.peer !== peer || this.sessions.get(session.dshSessionId) !== session || session.dead)) throw recoveryError()
+    }
+    const request = async (method, params) => {
+      ensureOwner()
+      const reply = await peer.request(method, { sessionId: session.acpSessionId, ...params }, { signal, timeout: 15_000 })
+      ensureOwner()
+      session.effectiveConfig = { ...session.effectiveConfig, ...effectiveConfig(reply) }
       if (Array.isArray(reply?.configOptions)) {
         session.configOptions = reply.configOptions
-        this.remember(reply)
+        if (expectedPeer === undefined) this.remember(reply)
       }
       return reply
+    }
+    const option = configOptionsOf(session.configOptions ?? [], category)
+    if (category === 'model' && option === undefined && !this.hasModelConfig && (session.models?.length ?? 0) > 0) {
+      return request('session/set_model', { modelId: value })
+    }
+    try {
+      return await request('session/set_config_option', { configId: option?.id ?? category, value })
     } catch (error) {
-      // Agents from before configOptions take model or mode via the legacy request.
+      ensureOwner()
+      // A recovery cannot fall back to a second setter after an uncertain first.
+      if (expectedPeer !== undefined && !definiteRejection(error)) throw error
       if (category === 'model' && option === undefined && !this.hasModelConfig) {
-        await peer.request('session/set_model', { sessionId: session.acpSessionId, modelId: value }, { timeout: 15_000 })
-        return
+        return request('session/set_model', { modelId: value })
       }
       if (category !== 'mode') throw error
-      await peer.request('session/set_mode', { sessionId: session.acpSessionId, modeId: value }, { timeout: 15_000 }).catch(() => {})
+      const legacy = request('session/set_mode', { modeId: value })
+      return strict ? legacy : legacy.catch(() => {})
     }
   }
 
@@ -650,19 +823,42 @@ export class AcpEngine {
     signal?.throwIfAborted()
   }
 
-  async prompt(session, blocks, { signal, effort, onProgress } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onDispatch, onConfigHold, onPromptReceipt } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress })
+    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onDispatch, onConfigHold, onPromptReceipt })
     // ACP notices have no turn id. Give cancellation a bounded grace period
     // before accepting notices for another prompt on the same session.
     await this.waitForPrompt(session, signal)
     signal?.throwIfAborted()
+    if (session.recoveringMcp || session.mcpRepairRequired) throw Object.assign(new Error('Team tools unavailable: the local agent session is not safe to prompt while its reattachment outcome is uncertain.'), { code: 'LOCAL_AGENT_ERROR' })
     const peer = await this.ensure()
     if (configOptionsOf(session.configOptions ?? [], 'thought_level') !== undefined || session.defaultEffort !== undefined || session.effort !== undefined) {
       const current = session.effort ?? session.defaultEffort
       const target = effort ?? session.defaultEffort
       if (target !== undefined && target !== current) {
-        const applied = await this.setOption(session, 'thought_level', target).then(() => true, () => false)
+        let applied
+        if (session.verifiedRecoveryConfig !== undefined) {
+          const controller = new AbortController()
+          const configSignal = signal === undefined ? controller.signal : AbortSignal.any([signal, controller.signal])
+          session.recoveryController = controller
+          session.mcpRepairRequired = true
+          this.uncertainMcpSessions.add(session.acpSessionId)
+          const expected = { ...session.verifiedRecoveryConfig, thought_level: target }
+          try {
+            onConfigHold?.(true)
+            const reply = await this.setOption(session, 'thought_level', target, { expectedPeer: peer, signal: configSignal })
+            if (!matchesConfig(effectiveConfig(reply), expected)) throw recoveryError()
+            session.verifiedRecoveryConfig = expected
+            session.mcpRepairRequired = false
+            this.uncertainMcpSessions.delete(session.acpSessionId)
+            onConfigHold?.(false)
+            applied = true
+          } catch {
+            throw recoveryError()
+          } finally {
+            if (session.recoveryController === controller) session.recoveryController = undefined
+          }
+        } else applied = await this.setOption(session, 'thought_level', target).then(() => true, () => false)
         if (applied) {
           session.effort = effort !== undefined && effort !== session.defaultEffort ? effort : undefined
           this.setSessionEffort(session.acpSessionId, session.effort)
@@ -675,6 +871,11 @@ export class AcpEngine {
       }
     }
     signal?.throwIfAborted()
+    if (session.recoveringMcp || session.mcpRepairRequired || session.dead || this.sessions.get(session.dshSessionId) !== session || this.peer !== peer) throw recoveryError()
+    const prompt = acpPrompt(blocks)
+    // Write-ahead evidence belongs only to this exact prompt request, never to
+    // load/configuration replies, maintenance dispatches or untagged notices.
+    onPromptReceipt?.('sending')
     const turn = session.promptTurn = {
       cancelled: false,
       controller: new AbortController(),
@@ -686,10 +887,17 @@ export class AcpEngine {
     const onAbort = () => { turn.cancelled = true }
     signal?.addEventListener('abort', onAbort, { once: true })
     session.running = true
-    const reply = session.pendingPrompt = peer.request('session/prompt', { sessionId: session.acpSessionId, prompt: acpPrompt(blocks) }, { signal: turn.controller.signal, timeout: 0 })
+    const reply = session.pendingPrompt = peer.request('session/prompt', { sessionId: session.acpSessionId, prompt }, { signal: turn.controller.signal, timeout: 0, onSent: onDispatch })
     reply.then(
       (result) => {
+        try {
+          onPromptReceipt?.(!turn.cancelled && !signal?.aborted && ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal'].includes(result?.stopReason) ? 'confirmed' : 'held')
+        } catch (error) { session.push({ type: 'error', error }); return }
         if (turn.cancelled) return
+        if (session.recoveryNoticeFence && !['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled'].includes(result?.stopReason)) {
+          session.push({ type: 'error', error: new Error('The local agent did not return a valid prompt completion after reattachment.') })
+          return
+        }
         const calls = positiveInt(result?.usage?.calls)
           ?? positiveInt(result?.numTurns)
           ?? positiveInt(result?.num_turns)
@@ -697,7 +905,13 @@ export class AcpEngine {
         const usage = usageOf(result?.usage, calls)
         session.push({ type: 'done', reason: result?.stopReason ?? 'end_turn', ...(usage ? { usage } : {}) })
       },
-      error => { if (!turn.cancelled) session.push({ type: 'error', error }) },
+      error => {
+        // Only protocol-level request rejection establishes that no prompt ran.
+        // An internal error, transport loss, or cancellation cannot establish that.
+        try { onPromptReceipt?.(!turn.cancelled && !signal?.aborted && [-32600, -32601, -32602].includes(error?.code) ? 'rejected' : 'held') }
+        catch (receiptError) { session.push({ type: 'error', error: receiptError }); return }
+        if (!turn.cancelled) session.push({ type: 'error', error })
+      },
     ).finally(() => {
       if (session.promptTurn === turn) session.running = false
       signal?.removeEventListener('abort', onAbort)
@@ -719,8 +933,12 @@ export class AcpEngine {
     if (worker !== undefined && worker !== this) return worker.compact(session)
     // A loaded session may list nothing again: what this CLI listed last stands in.
     const listed = this.commands.get(session.acpSessionId) ?? [...this.commands.values()].at(-1) ?? []
-    if (!listed.includes('compact')) return false
-    this.prompt(session, [{ type: 'text', text: '/compact' }], {}).catch(() => {})
+    if (!listed.includes('compact') || session.mcpRepairRequired || session.recoveringMcp) return false
+    session.compactionExpected = true
+    this.prompt(session, [{ type: 'text', text: '/compact' }], {}).catch(error => {
+      session.compactionExpected = false
+      session.push({ type: 'error', error })
+    })
     return true
   }
 
@@ -743,6 +961,8 @@ export class AcpEngine {
   cancel(session) {
     const worker = this.workerOf(session)
     if (worker !== undefined && worker !== this) { worker.cancel(session); return }
+    session.compactionExpected = false
+    if (session.recoveryController !== undefined) { session.recoveryController.abort(new Error('recovery cancelled')); return }
     if (session.promptTurn !== undefined) session.promptTurn.cancelled = true
     this.peer?.notify('session/cancel', { sessionId: session.acpSessionId })
   }
@@ -762,6 +982,7 @@ export class AcpEngine {
       return
     }
     const session = this.sessions.get(dshSessionId)
+    session?.recoveryController?.abort(new Error('the ACP session was closed'))
     const turn = session?.promptTurn
     if (turn !== undefined) {
       turn.cancelled = true
@@ -789,6 +1010,7 @@ export class AcpEngine {
     this.sessionWorkers.clear()
     await Promise.all([...toClose].map(worker => worker.close({ forceKillAfterMs }).catch(() => {})))
     for (const session of this.sessions.values()) {
+      session.recoveryController?.abort(new Error('the ACP worker was closed'))
       if (session?.acpSessionId !== undefined) this.sessionEfforts.delete(session.acpSessionId)
     }
     this.sessions.clear()

@@ -324,15 +324,17 @@ test('connector failures, mismatches, missing citations and explicit/vote handof
   assert.ok((await fail.bank.supportCases()).at(-1).support.triggers.includes('no_applicable_policy'))
 })
 
-test('staff definitions remain byte-identical to PR16; the policy tool is customer-only', async t => {
+test('staff definitions remain byte-identical to the reviewed integration; the policy tool is customer-only', async t => {
   const f = fixture(t)
   const ctx = fakeContext()
   const rt = createRuntime(ctx, { home: f.home })
   t.after(() => ctx.dispose())
   await rt.load()
   const defs = JSON.stringify(rt.teamTools.filter(tool => !['message_bot', 'support_policy'].includes(tool.name)))
-  assert.equal(Buffer.byteLength(defs), 53000)
-  assert.equal(createHash('sha256').update(defs).digest('hex'), 'b7f76e20425473ff00151b686184f69513f3e0cd95de8977e60b93410a15ac62')
+  // The reviewed coordination and result-reader additions are the only changes to the
+  // PR16 staff snapshot: continuous_run is added; ask_user and read_own_chat are updated.
+  assert.equal(Buffer.byteLength(defs), 54527)
+  assert.equal(createHash('sha256').update(defs).digest('hex'), 'b28a064cd26ff0b6b5be802d95a96dab38f1ee9a326a540a89787311ba5d591e')
   const tool = rt.teamTools.find(tool => tool.name === 'support_policy')
   assert.match(await tool.execute({ action: 'search', query: 'policy' }, { agent: { id: 'staff' } }), /Only customer/)
 })

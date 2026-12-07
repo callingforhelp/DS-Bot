@@ -6,6 +6,7 @@ import { normalize, splitRef } from './text.js'
 import { serviceOf } from './services.js'
 import { isMissingSessionError, ownChatSessions } from './threads.js'
 import { CHATGPT_SOL_ULTRAFAST_REF } from './chatgpt.js'
+import { effectiveModelRef, legacyModelMismatch, modelChangeHeld } from './pending-model-change.js'
 
 const CATALOG_TTL_MS = 10_000
 const ROUTE_WAIT_MS = 30_000
@@ -494,7 +495,9 @@ export function install(rt) {
   // default; a fallback is never one that needs a key, nor a local agent. A local
   // agent that is gone stays the Bot's: its turn fails with the repair card.
   // A withdrawn Ultrafast selection also stays on the Bot until the user changes it.
-  async function desiredModel(bot) {
+  async function desiredModel(bot, pendingModelChange) {
+    const held = bot.pendingModelChange !== undefined || (rt.botOf?.(bot.id) === bot && legacyModelMismatch(bot, rt.engineOf))
+    if (held && rt.modelChangeOwnsSelection?.(bot, pendingModelChange) !== true) return effectiveModelRef(bot, rt.engineOf)
     if (!bot.model) return undefined
     if (isLocal(bot.model) || bot.model === CHATGPT_SOL_ULTRAFAST_REF) return bot.model
     const entries = await catalog()
@@ -527,8 +530,10 @@ export function install(rt) {
     return reasoning?.efforts?.some(effort => effort.id === wanted) ? wanted : undefined
   }
 
-  function desiredEffort(bot, ref) {
-    return supportedEffort(bot?.effort, ref)
+  function desiredEffort(bot, ref, pendingModelChange) {
+    const effort = modelChangeHeld(bot, rt.engineOf) && rt.modelChangeOwnsSelection?.(bot, pendingModelChange) !== true
+      ? bot.appliedEffort : bot?.effort
+    return supportedEffort(effort, ref)
   }
 
   // A thinking level id, or a name only one level of the model has, like resolveModel.
@@ -562,6 +567,7 @@ export function install(rt) {
   // prove that an older group Session received the member's thinking level.
   const sessionSelections = new Map()
   const selectedSessions = new Set()
+  const freshModelSessions = new Set()
 
   // Cold Sessions avoid replay only when the checkpoint and our durable selection
   // agree. A composer change lost before a crash flushed the checkpoint remains
@@ -604,10 +610,75 @@ export function install(rt) {
     }
   }
 
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false } = {}) {
+  const differentEngines = (before, after) => !!before && !!after && rt.engineOf !== undefined
+    && rt.engineOf(before) !== rt.engineOf(after)
+  const refOf = selection => selection?.provider && selection?.model ? `${selection.provider}/${selection.model}` : undefined
+
+  // A selected Bot may have a partially applied member/task route even if its
+  // Bot-wide fields agree. Use current physical selection, not the destination
+  // or a historical request on an already confirmed, idle part.
+  async function conflictingSessionRoute(bot, sessionId, target) {
+    if (rt.engineOf === undefined) return false
+    const active = rt.activeLocalAgentRef?.(sessionId)
+    if (differentEngines(active, target)) return true
+    const witness = state.sessionModelSelections?.[sessionId]
+    const resolved = witness?.resolved ?? witness
+    const busy = rt.live?.get(sessionId)?.turn !== undefined || rt.localAgentBusy?.(sessionId) === true
+      || state.questions?.[sessionId] !== undefined || state.views?.[sessionId] !== undefined
+    let agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
+    if (!bot.appliedModel && witness === undefined && !busy && agent?.status !== 'running') return false // unselected first pick
+    // Avoid restoring a cold Session merely to compare its persisted selection.
+    // If the cache cannot establish it, the same resolver used by selection
+    // provides the physical model and status.
+    if (agent === undefined && !busy && active === undefined) {
+      const recorded = await recordedSelection(sessionId)
+      if (recorded?.provider && recorded?.model) return differentEngines(refOf(recorded), target)
+    }
+    try { agent ??= await rt.resolveAgent?.(sessionId) } catch (error) {
+      if (!isMissingSessionError(error)) throw error
+      return false // the normal missing-Session repair path owns this case
+    }
+    const running = busy || agent?.status === 'running'
+    const historical = refOf(agent?.session?.requestHeader?.()?.config)
+    if (!running && historical === undefined && witness === undefined && (freshModelSessions.has(sessionId) || !bot.appliedModel)) return false
+    const physical = active ?? (running ? historical : undefined)
+      ?? refOf(agent?.model?.current?.()) ?? refOf(resolved) ?? bot.appliedModel
+    return differentEngines(physical, target)
+  }
+
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, stillWanted = () => true, pendingModelChange } = {}) {
     if (readOnly()) return Promise.resolve()
+    const target = `${provider}/${model}`
+    const ownerOf = () => rt.botOf?.(rt.selfOf?.(sessionId))
+    const owns = owner => rt.modelChangeOwnsSelection?.(owner, pendingModelChange) === true
+    const checkFence = () => {
+      const owner = ownerOf()
+      if (owner === undefined || owns(owner)) return
+      if (modelChangeHeld(owner, rt.engineOf)) {
+        // A fresh part can inherit the confirmed route while the request waits.
+        // No generic write may touch a live, previously selected or applying part.
+        const existing = state.sessionModelSelections?.[sessionId] !== undefined || sessionSelections.has(sessionId)
+        const busy = owner.pendingModelChange?.status === 'applying' || rt.localAgentBusy?.(sessionId) === true
+          || rt.live?.get(sessionId)?.turn !== undefined || state.questions?.[sessionId] !== undefined || state.views?.[sessionId] !== undefined
+        if (existing || busy || effectiveModelRef(owner, rt.engineOf) !== target) throw new Error('Model selection is waiting for its safe turn boundary')
+      }
+    }
+    const checkPending = async () => {
+      const owner = ownerOf()
+      if (owner === undefined || owns(owner)) return
+      if (legacyModelMismatch(owner, rt.engineOf) && owner.pendingModelChange === undefined) await rt.holdUnconfirmedModelChange?.(owner)
+      checkFence()
+      if (await conflictingSessionRoute(owner, sessionId, target)) {
+        await rt.holdUnconfirmedModelChange?.(owner, owner.model ?? target)
+        throw new Error('Model selection is waiting for its safe turn boundary')
+      }
+      checkFence()
+    }
     const run = selecting.then(async () => {
-      if (llm() === undefined || readOnly()) return
+      if (llm() === undefined || readOnly() || !stillWanted()) return
+      const owner = ownerOf()
+      if (legacyModelMismatch(owner, rt.engineOf) && !owns(owner) && owner.pendingModelChange === undefined) await rt.holdUnconfirmedModelChange?.(owner)
+      checkFence()
       const route = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
       if (!force) {
         const recorded = await recordedSelection(sessionId)
@@ -619,9 +690,14 @@ export function install(rt) {
           return { selected: route }
         }
       }
+      if (!stillWanted()) return
+      await checkPending()
+      if (readOnly() || !stillWanted() || llm() === undefined) return
+      checkFence()
       const defaults = ctx.get?.('agentDefaultModel')
       const before = defaults?.currentSelection?.()
       selectedSessions.add(sessionId)
+      freshModelSessions.delete(sessionId)
       const result = await ctx.sessionController.selectModel({
         sessionId, provider, model,
         ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
@@ -693,9 +769,37 @@ export function install(rt) {
   // model picker can move the Session without telling this plugin. `forceSessions` does
   // the same for the named Sessions only, which is how a retry touches nothing else
   // (#2002 review).
-  async function applyModel(bot, { force = false, forceSessions, syncGroups = true } = {}) {
+  async function modelSelectionMatches(bot, pendingModelChange) {
+    if (bot.sessionMissing !== undefined || botHasRetry(bot.id) || bot.blocked !== undefined) return false
+    const ref = await desiredModel(bot, pendingModelChange)
+    if (ref === undefined || bot.appliedModel !== ref) return false
+    const effort = await desiredEffort(bot, ref, pendingModelChange)
+    if (bot.appliedEffort !== effort) return false
+    const wanted = { ...splitRef(ref), reasoningEffort: effort }
+    for (const id of [...ownChatSessions(bot), ...rt.groupSessionsOf(bot.id)]) {
+      try {
+        const agent = await rt.resolveAgent(id)
+        // A live selection is authoritative; absent it, a saved witness alone
+        // cannot prove that a composer override has not happened.
+        const actual = agent.model?.current?.()
+        if (!actual?.provider || !actual?.model || !sameSelection(actual, wanted)) return false
+      } catch { return false }
+    }
+    return true
+  }
+
+  async function applyModel(bot, { force = false, forceSessions, syncGroups = true, requireAll = false, pendingModelChange } = {}) {
+    const ownsBoundary = () => !modelChangeHeld(bot, rt.engineOf)
+      ? pendingModelChange === undefined
+      : rt.modelChangeOwnsSelection?.(bot, pendingModelChange) === true
     if (llm() === undefined || readOnly()) return undefined
-    const ref = await desiredModel(bot)
+    if (legacyModelMismatch(bot, rt.engineOf) && bot.pendingModelChange === undefined) await rt.holdUnconfirmedModelChange?.(bot)
+    if (!ownsBoundary()) return undefined
+    const requestedModel = bot.model
+    const requestedEffort = bot.effort
+    const stillWanted = () => ownsBoundary() && bot.model === requestedModel && bot.effort === requestedEffort && rt.botOf(bot.id) === bot
+    const ref = await desiredModel(bot, pendingModelChange)
+    if (!stillWanted()) return
     if (ref === undefined) {
       if (syncGroups) await syncBotRooms(bot.id)
       return ref
@@ -703,8 +807,8 @@ export function install(rt) {
     if (ref === CHATGPT_SOL_ULTRAFAST_REF && !(await catalog()).some(entry => entry.ref === ref)) {
       throw Object.assign(new Error(ULTRAFAST_UNAVAILABLE), { code: 'bot/refused' })
     }
-    const effort = await desiredEffort(bot, ref)
-    if (llm() === undefined || readOnly()) return
+    const effort = await desiredEffort(bot, ref, pendingModelChange)
+    if (llm() === undefined || readOnly() || !stillWanted()) return
     const ownChanged = force || bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
     const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
     const own = ownChatSessions(bot)
@@ -721,6 +825,19 @@ export function install(rt) {
       const witnessed = state.sessionModelSelections?.[sessionId]
       const applied = sessionSelections.get(sessionId) ?? (witnessed?.requested ?? witnessed)
       return applied !== undefined && !sameSelection(applied, route)
+    }
+    // Check the whole set before any ordinary repair writes a partial selection.
+    // A confirmed owner already holds all the maintenance boundaries.
+    if (pendingModelChange === undefined && rt.engineOf !== undefined) {
+      const candidates = [...new Set([...own, ...groups])]
+      for (const sessionId of candidates) {
+        if (bot.sessionMissing === sessionId || goneParts.has(sessionId)) continue
+        if (await conflictingSessionRoute(bot, sessionId, ref)) {
+          await rt.holdUnconfirmedModelChange?.(bot, bot.model ?? ref)
+          return
+        }
+        if (!stillWanted()) return
+      }
     }
     // A Bot's model is the model of every part of its own chat, the background ones
     // included: a part left on the old route would keep answering with the old model
@@ -764,8 +881,8 @@ export function install(rt) {
         }
         const sessionForced = forced(sessionId)
         try {
-          await selectSessionModel(sessionId, route, { force: sessionForced })
-          if (llm() === undefined || readOnly()) return
+          await selectSessionModel(sessionId, route, { force: sessionForced, stillWanted, pendingModelChange })
+          if (llm() === undefined || readOnly() || !stillWanted()) return
           settleSessionRetry(sessionId, sessionForced)
         } catch (error) {
           if (isMissingSessionError(error)) {
@@ -798,8 +915,8 @@ export function install(rt) {
       const applied = sessionSelections.get(sessionId)
       if (!sessionForced && applied !== undefined && sameSelection(applied, route)) { settleSessionRetry(sessionId, false); continue }
       try {
-        await selectSessionModel(sessionId, route, { force: sessionForced })
-        if (llm() === undefined || readOnly()) return
+        await selectSessionModel(sessionId, route, { force: sessionForced, stillWanted, pendingModelChange })
+        if (llm() === undefined || readOnly() || !stillWanted()) return
         settleSessionRetry(sessionId, sessionForced)
       } catch (error) {
         if (isMissingSessionError(error)) {
@@ -809,9 +926,11 @@ export function install(rt) {
           continue
         }
         noteSessionRetry(bot.id, sessionId, sessionForced)
+        if (requireAll) failure ??= error
         rt.warn('ds-bot: model for %s in a group not applied: %s', bot.name, error)
       }
     }
+    if (!stillWanted()) return
     if (failure !== undefined) throw failure
     if (llm() === undefined || readOnly()) return ref
     if (ownChanged && !currentMissed) {
@@ -936,7 +1055,7 @@ export function install(rt) {
   const syncModels = () => {
     if (readOnly()) return modelsSynced ?? Promise.resolve()
     const key = answerable(catalogCache.value).map(entry => entry.ref).join(',')
-    if (key !== syncedKey) {
+    if (key !== syncedKey || Object.values(state.bots ?? {}).some(bot => bot.pendingModelChange === undefined && legacyModelMismatch(bot, rt.engineOf))) {
       syncedKey = key
       retryQueued = false
       modelsSynced = modelsSynced?.then(syncAll, syncAll) ?? syncAll()
@@ -1032,7 +1151,7 @@ export function install(rt) {
         : new Set([...forcedSessionsOf(bot.id), ...partForced])
       await applyModel(bot, { force: botHealed, forceSessions, syncGroups: false })
         .catch(error => rt.warn('ds-bot: model for %s not applied: %s', bot.name, error))
-      if (botHealed && bot.sessionMissing === undefined && bot.blocked === undefined && !readOnly()) {
+      if (botHealed && bot.pendingModelChange === undefined && bot.sessionMissing === undefined && bot.blocked === undefined && !readOnly()) {
         await rt.releaseKickoff?.(bot).catch(error => rt.warn('ds-bot: greeting for %s not sent: %s', bot.name, error))
       }
     }
@@ -1060,7 +1179,7 @@ export function install(rt) {
         : new Set([...forcedSessionsOf(bot.id), ...partForced])
       await applyModel(bot, { force: botHealed, forceSessions, syncGroups: false })
         .catch(error => rt.warn('ds-bot: model for %s not applied: %s', bot.name, error))
-      if (botHealed && bot.sessionMissing === undefined && bot.blocked === undefined && !readOnly()) {
+      if (botHealed && bot.pendingModelChange === undefined && bot.sessionMissing === undefined && bot.blocked === undefined && !readOnly()) {
         await rt.releaseKickoff?.(bot).catch(error => rt.warn('ds-bot: greeting for %s not sent: %s', bot.name, error))
       }
     }
@@ -1085,7 +1204,7 @@ export function install(rt) {
   // Session is rewritten even when the Bot's record already looks applied; the other
   // Sessions of the Bot are left alone (#1937, #2002 review).
   async function reapplyModel(bot, sessionId) {
-    if (readOnly() || bot === undefined || llm() === undefined) return
+    if (readOnly() || bot === undefined || llm() === undefined || bot.pendingModelChange !== undefined) return
     if (sessionId === undefined) return applyModel(bot, { force: true })
     goneParts.delete(sessionId)
     if (bot.sessionMissing === sessionId) {
@@ -1107,10 +1226,11 @@ export function install(rt) {
       rt.warn('ds-bot: %s is not a model endpoint, so it is not chosen again', ref)
       const entries = await catalog()
       const usable = usableOf(entries)
-      const pinned = Object.values(state.bots).filter(other => other.model === ref || other.appliedModel === ref)
+      const pinned = Object.values(state.bots).filter(other => !modelChangeHeld(other, rt.engineOf) && (other.model === ref || other.appliedModel === ref))
+      // Force already requests a rewrite. Keep the last confirmed physical
+      // model as evidence until that write actually succeeds.
       for (const other of pinned) {
         if (other.model === ref) other.model = argonFallbackRef(ref, usable) ?? pickDefault(entries)
-        if (other.appliedModel === ref) delete other.appliedModel
       }
       await rt.save()
       for (const other of pinned) {
@@ -1124,6 +1244,7 @@ export function install(rt) {
     if (typeof sessionId !== 'string' || sessionId === '') return
     sessionSelections.delete(sessionId)
     selectedSessions.delete(sessionId)
+    freshModelSessions.delete(sessionId)
     sessionRetry.delete(sessionId)
     roomRetry.delete(sessionId)
     missingRoomSessions.delete(sessionId)
@@ -1148,6 +1269,7 @@ export function install(rt) {
     reasoningCache.clear()
     sessionSelections.clear()
     selectedSessions.clear()
+    freshModelSessions.clear()
     sessionRetry.clear()
     roomRetry.clear()
     missingRoomSessions.clear()
@@ -1198,7 +1320,7 @@ export function install(rt) {
   async function adoptQuotaPeer(bot, peerRef, slot, ref, routedPrimary) {
     if (bot === undefined) return
     const live = rt.botOf?.(bot.id) ?? bot
-    if (live[slot] === peerRef) return
+    if (live[slot] === peerRef || modelChangeHeld(live, rt.engineOf)) return
     if (slot === 'model' ? live.model !== ref : live.model !== routedPrimary) return
     if (slot === 'executorModel' && live.executorModel !== undefined && live.executorModel !== ref) return
     live[slot] = peerRef
@@ -1239,6 +1361,19 @@ export function install(rt) {
         else if (thrown !== null) throw thrown
         return
       }
+      // Nothing emitted by the wrapper does not prove an external CLI prompt
+      // had no effects. A cross-engine failure may schedule a future selection,
+      // never run the same live step on another engine.
+      if (rt.engineOf?.(attemptRef) !== rt.engineOf?.(nextRef)) {
+        try {
+          await rt.scheduleQuotaModelChange?.(bot?.id, attemptRef, nextRef, options.sessionId)
+        } catch (error) {
+          rt.warn?.('ds-bot: the quota model change of %s was not queued: %s', bot?.name ?? 'a Bot', error?.code ?? error?.name ?? 'error')
+        }
+        if (ended !== null) yield ended
+        else if (thrown !== null) throw thrown
+        return
+      }
       rt.warn?.('ds-bot: %s ran out of quota on %s, retrying the step on %s', bot?.name ?? 'a Bot', attemptRef, nextRef)
       attemptRef = nextRef
       attempt = () => streamReroutedStep(options, splitRef(nextRef), bot)
@@ -1265,7 +1400,7 @@ export function install(rt) {
       let stepStream
       const plannerRef = bot?.appliedModel ?? bot?.model
       const execRef = bot === undefined ? undefined : await desiredExecutorModel(bot)
-      if (plannerRef && execRef && execRef !== plannerRef) {
+      if (plannerRef && execRef && execRef !== plannerRef && rt.engineOf?.(stepRef) === rt.engineOf?.(execRef)) {
         const decision = stepRouteDecision(options.messages ?? [], { reviewCadence: rt.config?.orchestratorReviewCadence ?? 12 })
         if (decision.role === 'executor') {
           const execRoute = splitRef(execRef)
@@ -1321,6 +1456,10 @@ export function install(rt) {
     hostClosing: () => llm() === undefined,
     catalog, cachedCatalog: () => answerable(catalogCache.value), cachedDefault: () => pickDefault(catalogCache.value),
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, desiredExecutorModel, reasoningOf, resolveEffort, desiredEffort,
-    selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, takeReroutedRefusal, dropCatalog, assembleLlm, forgetSessionModel,
+    selectSessionModel, applyModel, modelSelectionMatches, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, takeReroutedRefusal, dropCatalog, assembleLlm, forgetSessionModel,
+    noteFreshModelSession: sessionId => freshModelSessions.add(sessionId),
+    conflictingSessionRoute,
+    quotaModelChangeAllowed: async (bot, from, to) => !!from && !!to && rt.engineOf?.(from) !== rt.engineOf?.(to)
+      && (await quotaFallbackRefs(bot, from))?.includes(to) === true,
   })
 }

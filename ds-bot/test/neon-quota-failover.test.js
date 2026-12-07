@@ -65,7 +65,7 @@ function start({ team = TEAM, providers = CATALOG, stream } = {}) {
     },
     sessionController: {
       create: async () => ({ sessionId: 's1' }),
-      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId, seq: 1 }, ctx: { tools: { register: () => () => {} } }, followup: () => {}, steer: () => {} } }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId, seq: 1 }, ctx: { tools: { register: () => () => {} } }, status: 'idle', runMaintenance: async fn => fn(AbortSignal.timeout(60_000)), followup: () => {}, steer: () => {} } }),
       selectModel: async () => {},
     },
     sessionTitle: { rename: async () => {} },
@@ -135,6 +135,135 @@ test('quotaExhausted reads quota, rate-limit and usage-limit failures, and nothi
   assert.equal(quotaExhausted({ code: 'ABORTED' }), false)
   assert.equal(quotaExhausted({ code: 'SERVER', status: 500 }), false)
   assert.equal(quotaExhausted({ code: 'TRANSPORT', message: 'socket hang up' }), false)
+})
+
+test('a local CLI quota failure cannot reroute its active step to a native model', async (t) => {
+  const local = 'local-acp-agent-synthetic/default'
+  const team = structuredClone(TEAM)
+  team.bots.p1.model = local
+  team.bots.p1.appliedModel = local
+  const host = start({ team, stream: options => options.provider === 'local-acp-agent-synthetic'
+    ? finishError({ code: 'LOCAL_AGENT_QUOTA', message: 'quota exhausted' })(options) : defaultStream(options) })
+  t.after(host.stop)
+  await host.rt.load()
+  assert.equal(host.rt.isLocalAgentRef(local), true)
+  const changes = []
+  host.rt.scheduleQuotaModelChange = async (id, from, to, sessionId) => { changes.push({ id, from, to, sessionId }) }
+  const chunks = await host.collect(step('p1', local))
+  assert.deepEqual(host.calls, [route(local)], 'a live external turn must not run on a native model')
+  assert.deepEqual(changes, [{ id: 'p1', from: local, to: NEON, sessionId: 'p1' }], 'request a safe-boundary change instead')
+  assert.equal(chunks.at(-1).reason.failure.code, 'LOCAL_AGENT_QUOTA')
+  assert.equal(host.bot('p1').model, local)
+  assert.equal(host.bot('p1').appliedModel, local)
+  assert.equal(host.state().bots.p1.model, local)
+})
+
+test('the real quota scheduling hook saves the selection and applies it only after the original physical turn is idle', async (t) => {
+  const local = 'local-acp-agent-synthetic/default'
+  const team = structuredClone(TEAM)
+  team.bots.p1.model = local
+  team.bots.p1.appliedModel = local
+  const host = start({ team, stream: options => options.provider === 'local-acp-agent-synthetic'
+    ? finishError({ code: 'LOCAL_AGENT_QUOTA', message: 'quota exhausted' })(options) : defaultStream(options) })
+  t.after(host.stop)
+  await host.rt.load()
+  const resolve = host.ctx.sessionController.resolveAgent
+  const original = (await resolve('p1')).agent
+  original.status = 'running'
+  original.model = { current: () => route(local) }
+  host.ctx.sessionController.resolveAgent = async id => id === 'p1' ? { agent: original } : resolve(id)
+  const chunks = await host.collect(step('p1', local))
+  assert.equal(chunks.at(-1).reason.failure.code, 'LOCAL_AGENT_QUOTA')
+  assert.deepEqual(host.calls, [route(local)])
+  assert.equal(host.state().bots.p1.model, local)
+  assert.deepEqual(host.state().bots.p1.pendingModelChange.quota, { from: local, sessionId: 'p1' })
+  assert.equal(host.state().bots.p1.pendingModelChange.patch.model, NEON)
+  assert.equal(host.state().bots.p1.pendingModelChange.status, 'waiting')
+  // No duplicate, unauthorized target, stale source, or other Bot selection can
+  // replace the existing durable request.
+  assert.equal(await host.rt.scheduleQuotaModelChange('p1', local, LIFTGATE, 'p1'), false)
+  assert.equal(await host.rt.scheduleQuotaModelChange('c1', local, NEON, 'p1'), false)
+  original.status = 'idle'
+  host.rt.state.questions.p1 = { id: 'synthetic-card', callId: 'synthetic-call' }
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  assert.equal(host.state().bots.p1.model, local)
+  delete host.rt.state.questions.p1
+  const deadline = Date.now() + 5000
+  while (host.state().bots.p1.pendingModelChange !== undefined && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(host.state().bots.p1.pendingModelChange, undefined)
+  assert.equal(host.state().bots.p1.model, NEON)
+  assert.equal(host.state().bots.p1.appliedModel, NEON)
+  assert.deepEqual(host.calls, [route(local)], 'the failed external prompt is not automatically replayed')
+})
+
+for (const outcome of ['restored', 'superseded', 'stale-source']) {
+  test(`a persisted automatic selection is ${outcome} at the safe boundary`, async t => {
+    const local = 'local-acp-agent-synthetic/default'
+    const team = structuredClone(TEAM)
+    Object.assign(team.bots.p1, { model: local, appliedModel: local, pendingModelChange: {
+      patch: { model: NEON, changeEngine: true }, quota: { from: local, sessionId: 'p1' }, status: 'waiting', requestedAt: 1,
+    } })
+    const host = start({ team })
+    t.after(host.stop)
+    await host.rt.load()
+    const resolve = host.ctx.sessionController.resolveAgent
+    const original = (await resolve('p1')).agent
+    original.status = 'running'
+    original.model = { current: () => route(outcome === 'stale-source' ? LIFTGATE : local) }
+    host.ctx.sessionController.resolveAgent = async id => id === 'p1' ? { agent: original } : resolve(id)
+    if (outcome === 'superseded') {
+      await host.rt.updateBot('p1', { model: HYDROGEN, changeEngine: true })
+      assert.equal(host.state().bots.p1.pendingModelChange.patch.model, HYDROGEN)
+      assert.equal(host.state().bots.p1.pendingModelChange.quota, undefined)
+      assert.equal(await host.rt.scheduleQuotaModelChange('p1', local, NEON, 'p1'), false)
+    }
+    original.status = 'idle'
+    const deadline = Date.now() + 5000
+    while (host.state().bots.p1.pendingModelChange?.status === 'waiting' && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+    while (host.state().bots.p1.pendingModelChange?.status === 'applying' && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25))
+    const stored = host.state().bots.p1
+    if (outcome === 'stale-source') {
+      assert.equal(stored.model, local)
+      assert.equal(stored.pendingModelChange.status, 'failed')
+    } else {
+      assert.equal(stored.model, outcome === 'restored' ? NEON : HYDROGEN)
+      assert.equal(stored.pendingModelChange, undefined)
+    }
+    assert.deepEqual(host.calls, [], 'restoring a selection never restarts an old failed prompt')
+  })
+}
+
+test('a native quota retry cannot override a newer pending user model change', async (t) => {
+  const host = start({ stream: options => options.provider === 'studio-pool'
+    ? finishError({ code: 'QUOTA', message: 'quota exhausted' })(options) : defaultStream(options) })
+  t.after(host.stop)
+  await host.rt.load()
+  const pending = { patch: { model: HYDROGEN }, status: 'waiting', requestedAt: 1 }
+  host.bot('p1').pendingModelChange = pending
+  const chunks = await host.collect(step('p1', NEON))
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.deepEqual(host.calls, [route(NEON), route(LIFTGATE)])
+  assert.equal(host.bot('p1').model, NEON)
+  assert.equal(host.bot('p1').pendingModelChange, pending)
+})
+
+test('an ACP step cannot take the native executor of stale Bot route metadata', async (t) => {
+  const local = 'local-acp-agent-synthetic/default'
+  const team = structuredClone(TEAM)
+  team.bots.p1.model = NEON
+  team.bots.p1.appliedModel = NEON
+  team.bots.p1.executorModel = LIFTGATE
+  const host = start({ team })
+  t.after(host.stop)
+  await host.rt.load()
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'Go' }] },
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'call-1', name: 'bash', arguments: '{}' }] },
+    { role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: 'synthetic result' }] },
+  ]
+  const chunks = await host.collect(step('p1', local, messages))
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.deepEqual(host.calls, [route(local)])
 })
 
 test('Planner fails over from studio-pool to liftgate and keeps the working model', async (t) => {

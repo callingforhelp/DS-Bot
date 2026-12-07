@@ -1512,5 +1512,11 @@ export function install(rt) {
     resolveExternalForBot,
     onSecretPrefsChanged: onPrefsChanged,
     redactSecrets: text => redact(text),
+    // A new reader of a complete stored payload must not assume that the
+    // asynchronous secret load succeeded, or that a locked vault has no keys.
+    redactCompleteText: async text => {
+      await loadSecrets()
+      return blocked === undefined && !store.locked ? redact(text) : undefined
+    },
   })
 }

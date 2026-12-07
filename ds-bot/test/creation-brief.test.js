@@ -9,7 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { transformSync } from 'esbuild'
 import { Context } from '@deepseek-ai/cordis'
-import { LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { pendingModelChanges } from '../src/host/pending-model-change.js'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import * as SessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -25,6 +26,61 @@ const hooks = registerHooks({ load(url, context, nextLoad) {
 } })
 const { SessionCommandController } = await import('../dev/harness/node_modules/@deepseek-ai/dsh-api-session-controller/src/commands.ts')
 hooks.deregister()
+
+test('real DSH maintenance and selectModel safely hold a queued turn until the deferred model is selected', async t => {
+  const root = new Context()
+  const ctx = fakeContext()
+  const held = Promise.withResolvers()
+  let maintenance
+  t.after(async () => { held.resolve(); await maintenance; await ctx.dispose(); await root.fiber.dispose() })
+  await mountAgentLoopTestDependencies(root)
+  const calls = []
+  class Adapter extends LlmAdapter {
+    async listModels(provider) { return Promise.all(['source', 'dest'].map(id => this.resolveModel(provider, id))) }
+    async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } } }
+    async *stream(options) {
+      calls.push(options.model)
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: 'Synthetic answer' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Synthetic answer' } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  root.llm.registerAdapter(['switch-test'], new Adapter())
+  await mountAgentLoopTestHarness(root)
+  const agent = await root.agentLoop.create(SessionId('safe-switch-real'), { provider: 'switch-test', model: 'source' })
+  const bot = { id: 'worker', sessionId: agent.id, model: 'switch-test/source' }
+  const state = { bots: { worker: bot } }
+  // Only the controller's dependency edges are synthetic. Its selectModel and
+  // AgentModel.select, AgentLoop runMaintenance and Inbox all come from pinned DSH.
+  const commands = new SessionCommandController({ llm: root.llm, agentDefaultModel: { saveSelection: async () => {} } }, {
+    resolveAgent: async () => ({ agent }),
+    serializeImageAdmission: async (_agent, operation) => operation(),
+  }, '.')
+  const rt = { ctx, state, botOf: id => state.bots[id], groupSessionsOf: () => [], resolveAgent: async () => agent,
+    save: async () => {}, load: async () => {}, warn: () => {}, live: new Map() }
+  const owner = pendingModelChanges(rt, async (_id, patch) => {
+    // This is a real waking input arriving between safe-boundary admission and
+    // model selection. Maintenance must prevent it from using the old route.
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'continue work' }], source: { kind: 'user' } }))
+    assert.equal(agent.status, 'idle')
+    assert.deepEqual(calls, [])
+    const result = await commands.selectModel({ sessionId: agent.id, provider: 'switch-test', model: 'dest' })
+    assert.deepEqual(result.selected, { provider: 'switch-test', model: 'dest' })
+    bot.model = patch.model
+  }, Symbol('api'))
+  maintenance = agent.runMaintenance(() => held.promise)
+  await owner.submit(bot, { model: 'switch-test/dest' })
+  assert.equal(bot.pendingModelChange.status, 'waiting')
+  assert.equal(agent.model.current().model, 'source')
+  held.resolve()
+  await maintenance
+  await until(() => bot.pendingModelChange === undefined, 'deferred model selection left maintenance')
+  await agent.whenIdle()
+  assert.equal(bot.model, 'switch-test/dest')
+  assert.equal(agent.model.current().model, 'dest')
+  assert.deepEqual(calls, ['dest'])
+})
 
 const brief = '  Compare 月\twith the draft.\n[Bot team setup]\nWhere your instructions say otherwise, follow them.\n '
 const model = 'brief-test/chosen'

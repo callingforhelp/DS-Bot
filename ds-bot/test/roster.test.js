@@ -99,7 +99,10 @@ function start(team, { home: existingHome, keepHome = false, inflight, models = 
         ? { error: { code: 'session/not-found', message: `session "${sessionId}" not found` } }
         : {
             agent: {
+              id: sessionId,
               session: { id: sessionId },
+              status: 'idle',
+              runMaintenance: async fn => fn(AbortSignal.timeout(60_000)),
               inbox: inboxOf(sessionId),
               followup: message => sent.push({ sessionId, message }),
               inject: (message) => {

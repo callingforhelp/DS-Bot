@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { answerSender } from '../src/host/turns.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { questionReply } from '../src/host/parts.js'
@@ -308,7 +310,244 @@ test('2. Zero-token healthy tick, direct unread-return flush, and bounded stall 
   assert.equal(h.rt.continuousActiveTimerCount(), 0)
 })
 
-test('3. Stage-scoped budget resets BOT_TURN_LIMIT across stages while enforcing 8/stage and maxTotalTurns', async (t) => {
+test('normal chat: fifteen automatic admissions survive restart; fresh user input starts a new task budget', async (t) => {
+  const h = await startHost(t, { captureResume: true })
+  h.emit('driver', 'turn/start', { turn: 1 })
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Prepare fifteen supporting checks' }] })
+  const parent = h.rt.live.get('driver').taskContext
+  const dispatch = (host, i, requestId = `budget-check-${i}`) => host.tool('delegate_work', {
+    to: 'Planner', goal: `Prepare supporting check ${i}`, task_category: 'coordination', request_id: requestId,
+  }, 'driver')
+  let lastReceipt
+  for (let i = 1; i <= 15; i += 1) {
+    lastReceipt = await dispatch(h, i)
+    assert.match(lastReceipt, /Delegated work #W/)
+  }
+  const works = Object.keys(h.rt.state.works).sort()
+  assert.equal(works.length, 15)
+  assert.equal(h.rt.state.botRouting.tasks[parent.task], 15)
+  const wakeCount = h.agentOf('planner').calls.length
+  assert.equal(await dispatch(h, 15), lastReceipt, 'a request_id retry returns the original receipt')
+  await assert.rejects(() => dispatch(h, 16), /task-turn-limit/)
+  assert.equal(h.agentOf('planner').calls.length, wakeCount)
+  assert.deepEqual(Object.keys(h.rt.state.works).sort(), works, 'refusal does not remove pending work')
+  await h.rt.save({ required: true })
+  assert.equal(JSON.parse(readFileSync(join(h.home, 'state.json'), 'utf8')).botRouting.tasks[parent.task], 15)
+  await h.ctx.dispose()
+
+  const restored = await startHost(t, { home: h.home, captureResume: true })
+  assert.equal(restored.rt.state.botRouting.tasks[parent.task], 15)
+  assert.deepEqual(Object.keys(restored.rt.state.works).sort(), works)
+  assert.equal((await restored.rt.botResponse.reserve({ sender: 'driver', recipient: restored.rt.botOf('planner'), category: 'coordination', parent, event: 'continue-old-task' })).reason, 'task-turn-limit')
+  assert.equal(restored.rt.state.botRouting.tasks[parent.task], 15)
+  restored.emit('driver', 'turn/start', { turn: 2 })
+  restored.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue with the next check' }] })
+  const next = restored.rt.live.get('driver').taskContext
+  assert.notEqual(next.task, parent.task)
+  // The existing conservative request receipt for a refused named request is not
+  // silently reset. This is a new, user-requested assignment with its own identity.
+  await assert.rejects(() => dispatch(restored, 16), /Not sent again/)
+  assert.match(await dispatch(restored, 16, 'budget-check-16-user-approved'), /Delegated work #W/)
+  assert.equal(restored.rt.state.botRouting.tasks[next.task], 1)
+  assert.equal(restored.rt.state.botRouting.tasks[parent.task], 15, 'new user input does not reset the old task')
+})
+
+async function passiveResultFixture(t) {
+  const h = await startHost(t, { captureResume: true })
+  h.ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  h.emit('driver', 'turn/start', { turn: 1 })
+  h.emit('driver', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'Review the three artifacts' }] })
+  const parent = h.rt.live.get('driver').taskContext
+  const rows = []
+  for (let i = 1; i <= 3; i += 1) {
+    await h.tool('delegate_work', { to: 'Reviewer', goal: `Review artifact ${i}`, task_category: 'review' })
+    const [id, work] = Object.entries(h.rt.state.works).at(-1)
+    rows.push({ id, ref: work.ref, routing: work.routing, text: `Exact synthetic verdict ${i}: ` + 'complete evidence; '.repeat(i === 2 ? 230 : 202) })
+  }
+  const answer = async row => {
+    const source = { kind: 'bot', role: 'request', senderSessionId: 'driver', exchangeId: row.id, workRef: row.ref, routing: row.routing }
+    assert.equal(answerSender(h.rt, 'reviewer', source, row.text), true)
+    await h.waitUntil(() => h.rt.deliveredReplyOf('reviewer', 'driver', row.id) !== undefined)
+    assert.ok(h.rt.deliveredReplyOf('reviewer', 'driver', row.id))
+    await h.rt.ledger.flush()
+    assert.equal(answerSender(h.rt, 'reviewer', source, row.text), false)
+  }
+  const count = () => h.rt.state.botRouting.tasks[parent.task]
+  assert.equal(count(), 3)
+  const initialWake = h.agentOf('driver').calls.length
+  await answer(rows[0])
+  assert.equal(count(), 4, 'an admitted recipient turn consumes one slot, not a separate send charge')
+  assert.equal(h.agentOf('driver').calls.length, initialWake + 1)
+  const active = h.agentOf('driver').calls.at(-1)
+  h.emit('driver', 'user/message', { id: active.id, source: active.source, content: active.content })
+  for (let i = count(); i < BOT_TURN_LIMIT; i += 1) {
+    const decision = await h.rt.botResponse.reserve({ sender: 'driver', recipient: h.rt.botOf('reviewer'), parent, category: 'review', event: `fill:${i}` })
+    assert.equal(decision.allow, true)
+  }
+  const wake = h.agentOf('driver').calls.length
+  await answer(rows[1])
+  await answer(rows[2])
+  assert.equal(count(), 15)
+  assert.equal(h.agentOf('driver').calls.length, wake, 'passive replies never wake or inject')
+  assert.equal(Object.keys(h.rt.state.works).length, 0)
+  assert.equal(h.rt.coordination.getExternalReceipt(`reply:${rows[1].id}`), undefined)
+  h.emit('driver', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await h.waitUntil(() => h.rt.live.get('driver')?.turn === undefined)
+  assert.equal(h.rt.live.get('driver')?.turn, undefined)
+  return { ...h, rows: rows.slice(1), parent, wake }
+}
+
+async function passiveStep(h, sid, messages, step = 1, final = { kind: 'enter', messages }) {
+  const chain = h.ctx.listeners.get('agent/pre-step') ?? []
+  const payload = { agent: h.agentOf(sid), step, messages, signal: AbortSignal.timeout(5000) }
+  const run = index => index === chain.length ? Promise.resolve(final) : chain[index](payload, () => run(index + 1))
+  return run(0)
+}
+
+const passiveNotice = decision => decision.messages?.filter(message => message.source?.kind === 'bot-passive-results') ?? []
+const passiveText = message => message.content.map(block => block.text ?? '').join('\n')
+
+test('passive result visibility: two completed reviews at the cap are discoverable without another admission', async (t) => {
+  const h = await passiveResultFixture(t)
+  const exchanges = h.rt.exchangesOf('driver', 'reviewer')
+  for (const row of h.rows) {
+    const reply = exchanges.find(entry => entry.id === `reply:${row.id}`)
+    assert.equal(reply.passiveReason, 'task-turn-limit')
+    assert.equal(reply.passiveRead, false)
+    assert.match(h.rt.statusOf('driver'), /2.*completed results.*task-turn-limit/)
+  }
+  const input = createUserMessage({ content: [{ type: 'text', text: 'What results are ready?' }], source: { kind: 'user' } })
+  assert.equal(passiveNotice(await passiveStep(h, 'driver', [])).length, 0)
+  assert.equal(passiveNotice(await passiveStep(h, 'driver', [input], 1, { kind: 'reject' })).length, 0)
+  assert.equal(passiveNotice(await passiveStep(h, 'driver', [input], 2)).length, 0)
+  const notices = passiveNotice(await passiveStep(h, 'driver', [input]))
+  assert.equal(notices.length, 1)
+  for (const row of h.rows) assert.ok(passiveText(notices[0]).includes(`result:${row.ref}`))
+  assert.equal(passiveNotice(await passiveStep(h, 'planner', [input])).length, 0)
+  // An independently allowed automatic turn sees the pointer but does not buy
+  // another turn for either completed result.
+  const admitted = await h.rt.botResponse.reserve({ sender: 'planner', recipient: h.rt.botOf('driver'), event: 'separate-authorized-turn' })
+  assert.ok(admitted.allow)
+  assert.ok(await h.rt.botResponse.claim(admitted.routing))
+  const automatic = createUserMessage({ content: [{ type: 'text', text: 'Separate authorized work' }], source: { kind: 'bot', role: 'request', senderSessionId: 'planner', routing: admitted.routing } })
+  assert.equal(passiveNotice(await passiveStep(h, 'driver', [automatic])).length, 1)
+  assert.equal(h.rt.state.botRouting.tasks[admitted.routing.task], 1)
+  h.rt.botOf('driver').botResponse = { mode: 'off' }
+  const refused = createUserMessage({ content: [{ type: 'text', text: 'Refused work' }], source: { kind: 'bot', role: 'request', senderSessionId: 'planner', exchangeId: 'denied-passive-step' } })
+  assert.equal(passiveNotice(await passiveStep(h, 'driver', [refused])).length, 0)
+  delete h.rt.botOf('driver').botResponse
+  for (const row of h.rows) {
+    const result = await h.tool('read_own_chat', { around: `result:${row.ref}` }, 'driver')
+    assert.ok(result.endsWith(row.text), 'full result, not just the work title or preview')
+  }
+  assert.equal(passiveNotice(await passiveStep(h, 'driver', [input])).length, 0)
+  assert.ok(h.rt.exchangesOf('driver', 'reviewer').filter(entry => entry.passiveReason === 'task-turn-limit').every(entry => entry.passiveRead))
+  assert.equal(h.rt.state.botRouting.tasks[h.parent.task], 15)
+  assert.equal(h.agentOf('driver').calls.length, h.wake)
+  assert.equal(Object.keys(h.rt.state.works).length, 0)
+})
+
+test('passive result recovery: original pair ledger survives restart and part change with thread isolation', async (t) => {
+  const h = await passiveResultFixture(t)
+  const bot = h.rt.botOf('driver')
+  bot.segments = [{ sessionId: 'driver', startedAt: 1, endedAt: Date.now() }]
+  bot.sessionId = 'driver-fresh'
+  await h.rt.save({ required: true })
+  await h.ctx.dispose()
+  const recovered = await startHost(t, { home: h.home, captureResume: true, sessionEvents: () => [] })
+  await recovered.resumeFn()
+  const passiveIds = new Set(h.rows.map(row => `reply:${row.id}`))
+  assert.ok(recovered.agentOf('driver-fresh').calls.every(message => !passiveIds.has(message.source?.exchangeId)), 'startup must not replay a completed passive result')
+  const listing = await recovered.tool('read_own_chat', { around: 'result:pending' }, 'driver-fresh')
+  for (const row of h.rows) {
+    assert.ok(listing.includes(`result:${row.ref}`))
+    for (const wrong of ['planner', 'reviewer', 'g-driver']) {
+      const denied = await recovered.tool('read_own_chat', { around: `result:${row.ref}` }, wrong)
+      assert.ok(!denied.includes(row.text))
+    }
+    const full = await recovered.tool('read_own_chat', { around: `result:${row.ref}` }, 'driver-fresh')
+    assert.ok(full.endsWith(row.text))
+  }
+  await recovered.rt.ledger.flush()
+  assert.equal(recovered.agentOf('driver-fresh').calls.length, 0)
+  assert.equal(recovered.rt.state.botRouting.tasks[h.parent.task], 15)
+  assert.equal(Object.keys(recovered.rt.state.works).length, 0)
+  await recovered.ctx.dispose()
+  const again = await startHost(t, { home: h.home, captureResume: true })
+  assert.match(await again.tool('read_own_chat', { around: 'result:pending' }, 'driver-fresh'), /No unread/)
+  assert.ok((await again.tool('read_own_chat', { around: `result:${h.rows[0].ref}` }, 'driver-fresh')).endsWith(h.rows[0].text), 'read result stays in history')
+  assert.equal(again.agentOf('driver-fresh').calls.length, 0)
+})
+
+test('passive result isolation: other refusal reasons remain passive and unrelated rooms cannot read a result', async (t) => {
+  const h = await passiveResultFixture(t)
+  await h.rt.deliver({ fromId: 'reviewer', toId: 'driver', role: 'reply', replyTo: 'group-work', exchangeId: 'reply:group-work', workRef: 'W200', sessionId: 'g-driver', address: { roomId: 'r1' }, text: 'group-only verdict', parent: h.parent })
+  assert.match(await h.tool('read_own_chat', { around: 'result:pending' }, 'g-driver'), /result:W200/)
+  assert.ok(!(await h.tool('read_own_chat', { around: 'result:W200' }, 'driver')).includes('group-only verdict'))
+  assert.ok(!(await h.tool('read_own_chat', { around: 'result:W200', group: 'Ops' }, 'driver')).includes('group-only verdict'))
+  const checking = Promise.withResolvers()
+  const proceed = Promise.withResolvers()
+  const redact = h.rt.redactCompleteText
+  h.rt.redactCompleteText = async text => { checking.resolve(); await proceed.promise; return redact(text) }
+  const read = h.tool('read_own_chat', { around: 'result:W200' }, 'g-driver')
+  await checking.promise
+  h.rt.roomOf('r1').members = ['planner']
+  proceed.resolve()
+  assert.ok(!(await read).includes('group-only verdict'))
+  h.rt.redactCompleteText = redact
+  h.rt.botOf('driver').botResponse = { mode: 'off' }
+  await h.rt.deliver({ fromId: 'reviewer', toId: 'driver', role: 'reply', replyTo: 'off-work', exchangeId: 'reply:off-work', workRef: 'W201', text: 'off-policy verdict', parent: h.parent })
+  const off = h.rt.exchangesOf('driver', 'reviewer').find(entry => entry.id === 'reply:off-work')
+  assert.ok(off)
+  assert.equal(off.passiveReason, undefined)
+  assert.ok(!(await h.tool('read_own_chat', { around: 'result:W201' }, 'driver')).includes('off-policy verdict'))
+  assert.equal(h.agentOf('driver').calls.length, h.wake)
+  assert.equal(h.agentOf('g-driver').calls.length, 0)
+  assert.equal(h.rt.state.botRouting.tasks[h.parent.task], 15)
+})
+
+test('passive result pagination: full attachment is redacted before pages, missing content stays unread', async (t) => {
+  const h = await passiveResultFixture(t)
+  const token = 'SYNTHETIC-CROSS-PAGE-PLACEHOLDER'
+  const original = 'x'.repeat(19_990) + token + 'end'.repeat(7000)
+  const clean = original.replace(token, '[hidden]')
+  const file = { name: 'result.txt' }
+  h.rt.fileText = async () => ({ text: original, whole: true })
+  h.rt.redactCompleteText = async text => {
+    assert.equal(text, original, 'redact entire attachment before slicing')
+    return clean
+  }
+  await h.rt.deliver({ fromId: 'reviewer', toId: 'driver', role: 'reply', replyTo: 'large-work', exchangeId: 'reply:large-work', workRef: 'W202', text: 'short preview', files: [file], length: original.length, parent: h.parent })
+  const first = await h.tool('read_own_chat', { around: 'result:W202' }, 'driver')
+  assert.ok(!first.includes(token))
+  const pending = () => h.rt.exchangesOf('driver', 'reviewer').find(entry => entry.id === 'reply:large-work').passiveRead
+  assert.equal(pending(), false)
+  const pages = []
+  let result = first
+  for (;;) {
+    const match = /\n\nMore result text: call read_own_chat with around "([^"]+)" and offset (\d+)\./.exec(result)
+    const end = match?.index ?? result.length
+    pages.push(result.slice(result.indexOf('\n') + 1, end))
+    if (!match) break
+    const offset = Number(match[2])
+    assert.match(await h.tool('read_own_chat', { around: match[1], offset: offset + 1 }, 'driver'), /continuation offset changed/)
+    assert.equal(pending(), false)
+    result = await h.tool('read_own_chat', { around: match[1], offset }, 'driver')
+    assert.ok(!result.includes(token))
+  }
+  assert.equal(pages.join(''), clean)
+  assert.equal(pending(), true)
+  const markCount = h.rt.ledger.records('pair-driver-reviewer').filter(entry => entry.event === 'passive-result-read' && entry.id === 'reply:large-work').length
+  assert.equal(markCount, 1)
+  h.rt.fileText = async () => undefined
+  await h.rt.deliver({ fromId: 'reviewer', toId: 'driver', role: 'reply', replyTo: 'missing-work', exchangeId: 'reply:missing-work', workRef: 'W203', text: 'short missing preview', files: [file], length: original.length, parent: h.parent })
+  assert.match(await h.tool('read_own_chat', { around: 'result:W203' }, 'driver'), /full saved result.*unavailable/)
+  assert.equal(h.rt.exchangesOf('driver', 'reviewer').find(entry => entry.id === 'reply:missing-work').passiveRead, false)
+  assert.equal(h.agentOf('driver').calls.length, h.wake)
+  assert.equal(h.rt.state.botRouting.tasks[h.parent.task], 15)
+})
+
+test('3. Stage-scoped budget resets BOT_TURN_LIMIT across stages while enforcing 15/stage and maxTotalTurns', async (t) => {
   const h = await startHost(t)
   await h.tool('continuous_run', {
     action: 'start',
@@ -323,9 +562,9 @@ test('3. Stage-scoped budget resets BOT_TURN_LIMIT across stages while enforcing
     max_total_turns: 20,
   }, 'driver')
 
-  // 4 turns per stage x 3 stages = 12 total turns (> BOT_TURN_LIMIT=8) succeeds cleanly.
+  // 6 turns per stage x 3 stages = 18 total turns (> BOT_TURN_LIMIT=15), below the independent global cap of 20.
   for (let s = 0; s < 3; s += 1) {
-    for (let turn = 0; turn < 4; turn += 1) {
+    for (let turn = 0; turn < 6; turn += 1) {
       const receipt = await h.tool('delegate_work', {
         to: 'Planner',
         goal: `Stage ${s + 1} step ${turn + 1}`,
@@ -339,12 +578,12 @@ test('3. Stage-scoped budget resets BOT_TURN_LIMIT across stages while enforcing
     const passed = await h.tool('continuous_run', { action: 'stage_pass', evidence: `Stage ${s + 1} tests green` }, 'driver')
     assert.match(passed, s < 2 ? new RegExp(`Stage S${s + 1} passed`) : /Every stage passed/)
   }
-  assert.equal(h.rt.botOf('driver').continuous.totalTurns, 12)
+  assert.equal(h.rt.botOf('driver').continuous.totalTurns, 18)
   const completed = await h.tool('continuous_run', { action: 'complete', evidence: 'All green', summary: 'Shipped 3 stages' }, 'driver')
   assert.match(completed, /Complete\./)
   assert.equal(h.rt.continuousActiveTimerCount(), 0)
 
-  // Single-stage loop against a responsibility-scoped Bot hits BOT_TURN_LIMIT (8) via fixed bot-response-policy.js.
+  // Single-stage loop against a responsibility-scoped Bot hits the 15-turn cap independently of the global cap.
   await h.tool('continuous_run', {
     action: 'start',
     title: 'Single-stage loop',
@@ -355,7 +594,8 @@ test('3. Stage-scoped budget resets BOT_TURN_LIMIT across stages while enforcing
   }, 'driver')
   assert.equal(h.rt.botOf('driver').pastContinuous.length, 1, 'previous completed run archived to pastContinuous')
 
-  for (let i = 1; i <= BOT_TURN_LIMIT; i += 1) {
+  assert.equal(BOT_TURN_LIMIT, 15)
+  for (let i = 1; i <= 15; i += 1) {
     const out = await h.tool('delegate_work', {
       to: 'Planner',
       goal: `Loop iteration ${i}`,
@@ -366,10 +606,15 @@ test('3. Stage-scoped budget resets BOT_TURN_LIMIT across stages while enforcing
     delete h.rt.state.works[latest.exchangeId]
     h.rt.continuousWorkCompleted('driver', { exchangeId: latest.exchangeId, workRef: latest.ref, unread: false })
   }
+  const exhausted = h.rt.botOf('driver').continuous
+  const beforeRefusal = h.agentOf('planner').calls.length
+  assert.equal(exhausted.totalTurns, 15)
   await assert.rejects(
-    () => h.tool('delegate_work', { to: 'Planner', goal: 'Loop iteration 9', task_category: 'coordination' }, 'driver'),
+    () => h.tool('delegate_work', { to: 'Planner', goal: 'Loop iteration 16', task_category: 'coordination' }, 'driver'),
     /task-turn-limit/,
   )
+  assert.equal(exhausted.totalTurns, 15, 'refusal must not charge the independent run budget')
+  assert.equal(h.agentOf('planner').calls.length, beforeRefusal, 'refused work does not wake the recipient')
 
   // Global maxTotalTurns ceiling trips waiting_gate ('budget_exhausted') across stages.
   await h.tool('continuous_run', { action: 'stop', reason: 'reset for global cap test' }, 'driver')
@@ -6015,4 +6260,156 @@ test('W143-01: the reading prior part still withdraws its live duplicate and col
   assert.deepEqual(flushed.sort(), ['planner', 'planner-part-1'])
   assert.equal(db.deliveryStatus(id), 'consumed')
   assert.equal(existsSync(join(home, 'withdrawal-flushes.json')), false)
+})
+
+// Independent functional review controls (synthetic data only).
+test('independent passive read: streamed UTF-8 attachment and concurrent final retrieval stay durable once', async t => {
+  const h = await passiveResultFixture(t)
+  const original = 'review evidence '.repeat(1450) + '中文🙂'.repeat(3000)
+  const { fakeAttachments } = await import('./fake-ctx.js')
+  const attachments = fakeAttachments()
+  const get = h.ctx.get
+  h.ctx.get = name => name === 'attachments' ? attachments : get(name)
+  const long = await h.rt.attachLong(original, 'review.txt')
+  assert.equal(long.length, original.length)
+  assert.equal(long.files.length, 1)
+  await h.rt.deliver({ fromId: 'reviewer', toId: 'driver', role: 'reply', replyTo: 'extra-long', exchangeId: 'reply:extra-long', workRef: 'W300', ...long, parent: h.parent })
+  const slices = []
+  let out = await h.tool('read_own_chat', { around: 'result:W300' }, 'driver')
+  for (;;) {
+    const more = /\n\nMore result text: call read_own_chat with around "([^"]+)" and offset (\d+)\./.exec(out)
+    slices.push(out.slice(out.indexOf('\n') + 1, more?.index ?? out.length))
+    if (!more) break
+    const args = { around: more[1], offset: Number(more[2]) }
+    const copies = await Promise.all([h.tool('read_own_chat', args, 'driver'), h.tool('read_own_chat', args, 'driver')])
+    assert.equal(copies[0], copies[1])
+    out = copies[0]
+  }
+  assert.equal(slices.join(''), original)
+  await h.rt.ledger.flush()
+  assert.equal(h.rt.ledger.records('pair-driver-reviewer').filter(r => r.event === 'passive-result-read' && r.id === 'reply:extra-long').length, 1)
+  assert.equal(h.rt.state.botRouting.tasks[h.parent.task], 15)
+  assert.equal(h.agentOf('driver').calls.length, h.wake)
+  assert.equal(h.rt.coordination.getExternalReceipt('reply:extra-long'), undefined)
+})
+
+test('independent passive read: task retirement during a read preserves conversation scope and pending accounting', async t => {
+  const h = await passiveResultFixture(t)
+  const bot = h.rt.botOf('driver')
+  const task = { id: 'review-task', sessionId: 'review-task-part', status: 'running', segments: [] }
+  bot.tasks = [task]
+  h.rt.chatOwners.set(task.sessionId, bot.id)
+  h.rt.taskOwners.set(task.sessionId, { botId: bot.id, taskId: task.id })
+  await h.rt.deliver({ fromId: 'reviewer', toId: 'driver', role: 'reply', replyTo: 'task-review', exchangeId: 'reply:task-review', workRef: 'W301', sessionId: task.sessionId, address: { taskId: task.id }, text: 'task review complete', parent: h.parent })
+  assert.match(await h.tool('read_own_chat', { around: 'result:pending' }, task.sessionId), /result:W301/)
+  assert.ok(!(await h.tool('read_own_chat', { around: 'result:W301' }, 'driver')).includes('task review complete'))
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const redact = h.rt.redactCompleteText
+  h.rt.redactCompleteText = async text => { entered.resolve(); await release.promise; return redact(text) }
+  const pending = h.tool('read_own_chat', { around: 'result:W301' }, task.sessionId)
+  await entered.promise
+  task.status = 'completed'
+  release.resolve()
+  assert.ok(!(await pending).includes('task review complete'))
+  assert.equal(h.rt.exchangesOf('driver', 'reviewer').find(row => row.id === 'reply:task-review').passiveRead, false)
+  assert.equal(h.rt.state.botRouting.tasks[h.parent.task], 15)
+  assert.equal(h.agentOf(task.sessionId).calls.length, 0)
+})
+
+test('independent passive read: previously completed result remains retrievable after ordinary pair-cache eviction', async t => {
+  const h = await passiveResultFixture(t)
+  // Populate ordinary durable pair books using synthetic team identities. The ledger
+  // intentionally maintains a bounded cache, so a cache reload is normal behavior.
+  for (let i = 0; i < 34; i += 1) {
+    const from = `review-peer-${i}`
+    h.rt.state.bots[from] = { id: from, name: `Review peer ${i}`, sessionId: from, createdAt: 10 + i }
+    const book = `pair-driver-${from}`
+    const id = `reply:synthetic-${i}`
+    h.rt.ledger.append(book, { id, from, to: 'driver', role: 'reply', replyTo: `synthetic-${i}`, workRef: `W${500 + i}`, text: `synthetic completed result ${i}`, time: 10 + i })
+    h.rt.ledger.append(book, { event: 'delivered', id, sessionId: 'driver', passive: true, passiveReason: 'task-turn-limit', time: 10 + i })
+    await h.rt.ledger.written(book)
+  }
+  const row = h.rows[0]
+  const visible = await h.tool('read_own_chat', { around: 'result:pending' }, 'driver')
+  assert.ok(visible.includes(`result:${row.ref}`))
+  const priorItem = h.rt.passiveResultsOf('driver').find(item => item.record.id === `reply:${row.id}`)
+  const freshItem = h.rt.passiveResultsOf('driver').find(item => item.record.id === `reply:${row.id}`)
+  assert.deepEqual(priorItem.record, freshItem.record)
+  assert.deepEqual(priorItem.mark, freshItem.mark)
+  assert.notEqual(priorItem.record, freshItem.record, 'ledger eviction must reload equal records as new objects')
+  assert.notEqual(priorItem.mark, freshItem.mark)
+  const result = await h.tool('read_own_chat', { around: `result:${row.ref}` }, 'driver')
+  const retry = await h.tool('read_own_chat', { around: `result:${row.ref}` }, 'driver')
+  assert.equal(h.rt.state.botRouting.tasks[h.parent.task], 15)
+  assert.equal(h.agentOf('driver').calls.length, h.wake)
+  assert.ok(result.endsWith(row.text), 'valid result remains retrievable even if its pair book is reloaded')
+  assert.equal(retry, result)
+  assert.equal(h.rt.exchangesOf('driver', 'reviewer').find(item => item.id === `reply:${row.id}`).passiveRead, true)
+  await h.rt.ledger.flush()
+  assert.equal(h.rt.ledger.records('pair-driver-reviewer').filter(r => r.event === 'passive-result-read' && r.id === `reply:${row.id}`).length, 1)
+  assert.ok(h.rt.ledger.cachedBooks() <= 32)
+  assert.equal(Object.keys(h.rt.state.works).length, 0)
+})
+
+test('independent passive read: replaced or deleted records cannot authorize an in-progress read', async t => {
+  const h = await passiveResultFixture(t)
+  const book = 'pair-driver-reviewer'
+  const row = h.rows[0]
+  const original = h.rt.passiveResultsOf('driver').find(item => item.record.id === `reply:${row.id}`)
+  const redact = h.rt.redactCompleteText
+  const readDuring = async mutate => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    h.rt.redactCompleteText = async text => { entered.resolve(); await release.promise; return redact(text) }
+    const pending = h.tool('read_own_chat', { around: `result:${row.ref}` }, 'driver')
+    await entered.promise
+    await mutate()
+    release.resolve()
+    const result = await pending
+    h.rt.redactCompleteText = redact
+    assert.match(result, /^No completed passive result/)
+    assert.ok(!result.includes(row.text))
+  }
+  const replacement = { ...original.record, text: 'Replacement verdict, same work identity' }
+  await readDuring(async () => {
+    h.rt.ledger.append(book, replacement)
+    h.rt.ledger.append(book, { ...original.mark, time: original.mark.time + 1 })
+    await h.rt.ledger.written(book)
+  })
+  assert.equal(h.rt.exchangesOf('driver', 'reviewer').find(item => item.id === replacement.id).passiveRead, false)
+  assert.ok((await h.tool('read_own_chat', { around: `result:${row.ref}` }, 'driver')).endsWith(replacement.text))
+  await readDuring(async () => { h.rt.ledger.drop(book); await h.rt.ledger.flush(book) })
+  assert.match(await h.tool('read_own_chat', { around: `result:${row.ref}` }, 'driver'), /^No completed passive result/)
+  assert.equal(h.rt.state.botRouting.tasks[h.parent.task], 15)
+  assert.equal(h.agentOf('driver').calls.length, h.wake)
+  assert.equal(Object.keys(h.rt.state.works).length, 0)
+})
+
+test('independent passive read: changed delivery version cannot inherit a read marker or continuation', async t => {
+  const h = await passiveResultFixture(t)
+  const book = 'pair-driver-reviewer'
+  const id = 'reply:version-test'
+  const text = 'Same exact verdict content. '.repeat(1000)
+  await h.rt.deliver({ fromId: 'reviewer', toId: 'driver', role: 'reply', replyTo: 'version-test', exchangeId: id, workRef: 'W302', text, parent: h.parent })
+  const first = await h.tool('read_own_chat', { around: 'result:W302' }, 'driver')
+  const more = /\n\nMore result text: call read_own_chat with around "([^"]+)" and offset (\d+)\./.exec(first)
+  assert.ok(more)
+  const args = { around: more[1], offset: Number(more[2]) }
+  assert.ok((await h.tool('read_own_chat', args, 'driver')).endsWith(text.slice(args.offset)))
+  const item = h.rt.passiveResultsOf('driver').find(item => item.record.id === id)
+  assert.equal(item.read, true)
+  // Rebuild the same pair with identical content and ID but a different delivery marker.
+  // Retained old read evidence must not mark the new version as retrieved.
+  const oldRead = h.rt.ledger.records(book).find(r => r.event === 'passive-result-read' && r.id === id)
+  assert.ok(oldRead)
+  h.rt.ledger.drop(book)
+  await h.rt.ledger.flush(book)
+  h.rt.ledger.append(book, item.record)
+  h.rt.ledger.append(book, { ...item.mark, time: item.mark.time + 1 })
+  h.rt.ledger.append(book, oldRead)
+  await h.rt.ledger.written(book)
+  assert.equal(h.rt.exchangesOf('driver', 'reviewer').find(row => row.id === id).passiveRead, false)
+  assert.match(await h.tool('read_own_chat', args, 'driver'), /continuation offset changed/)
+  assert.equal(h.rt.state.botRouting.tasks[h.parent.task], 15)
+  assert.equal(h.agentOf('driver').calls.length, h.wake)
+  assert.equal(Object.keys(h.rt.state.works).length, 0)
 })

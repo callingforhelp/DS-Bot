@@ -2,6 +2,7 @@
 // the first Main Bot of a new team.
 import { isMissingSessionError, openSessions, ownChatSessions, retiredTaskSessionIds } from './threads.js'
 import { installProfileNotices } from './profile-notice.js'
+import { effectiveModelRef, isModelChange, pendingModelChanges, ROUTE_FIELDS } from './pending-model-change.js'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
@@ -236,13 +237,14 @@ export function install(rt) {
     if (readOnly !== undefined) throw new Error(readOnly)
     // Checked before anything is made, so a pick that is gone or broken leaves no
     // workspace, folder, or Session behind.
-    const local = rt.isLocalAgentRef?.(bot?.model ?? bot?.appliedModel) === true
+    const local = rt.isLocalAgentRef?.(effectiveModelRef(bot, rt.engineOf)) === true
     const preset = await sessionPreset(local ? undefined : agentPreset !== undefined ? agentPreset : bot?.agentPreset)
     const usable = dir !== undefined && await rt.isFolder(dir)
     if (dir !== undefined && !usable) rt.warn('ds-bot: the working folder %s is gone; %s starts in the team workspace', dir, title)
     const known = usable ? await ctx.workspaceRegistry.resolveByPath(dir) : undefined
     const place = known !== undefined ? { workspaceId: known.id } : usable ? { cwd: dir } : { workspaceId: await ensureWorkspace() }
     const { sessionId } = await ctx.sessionController.create({ ...place, ...preset })
+    rt.noteFreshModelSession?.(sessionId)
     const agent = await rt.resolveAgent(sessionId)
     await ctx.sessionTitle.rename(agent.session, title)
     return sessionId
@@ -687,7 +689,12 @@ export function install(rt) {
     })
   }
 
-  async function updateBot(id, patch, actorId, fromSessionId) {
+  const modelChanges = pendingModelChanges(rt, applyBotUpdate, API_ACTOR)
+  function updateBot(id, patch, actorId, fromSessionId) {
+    return modelChanges.serialize(id, () => applyBotUpdate(id, patch, actorId, fromSessionId))
+  }
+
+  async function applyBotUpdate(id, patch, actorId, fromSessionId, pendingModelChange) {
     const parent = rt.live.get(fromSessionId)?.taskContext
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
@@ -735,13 +742,17 @@ export function install(rt) {
     // What a Bot runs on changes only from its settings, after the user confirmed: every
     // conversation of the Bot starts a new part for it. A Bot without a model runs on the
     // one it last ran on, and one that never ran runs on DS Bot's models.
-    const engineBefore = rt.engineOf === undefined ? undefined : rt.engineOfBot(bot) ?? 'model'
-    if (modelRef === null && engineBefore !== undefined && engineBefore !== 'model') throw new Error(`${bot.name} runs on a local agent and keeps a model of it`)
-    const engineChanged = !!modelRef && engineBefore !== undefined && rt.engineOf(modelRef) !== engineBefore
-    const toLocalAgent = engineChanged ? rt.engineOf(modelRef) !== 'model' : rt.onLocalAgent(bot)
+    const engineBefore = rt.engineOf === undefined ? undefined : rt.engineOf(bot.model ?? bot.appliedModel) ?? 'model'
+    const appliedEngine = rt.engineOf?.(bot.appliedModel) ?? engineBefore
+    if (modelRef === null && engineBefore !== undefined && (engineBefore !== 'model' || appliedEngine !== 'model')) throw new Error(`${bot.name} runs on a local agent and keeps a model of it`)
+    const preferenceChanged = !!modelRef && engineBefore !== undefined && rt.engineOf(modelRef) !== engineBefore
+    const engineChanged = preferenceChanged || (!!modelRef && appliedEngine !== undefined && rt.engineOf(modelRef) !== appliedEngine)
+    const toLocalAgent = modelRef ? rt.isLocalAgentRef?.(modelRef) === true : rt.onLocalAgent(bot)
     if (toLocalAgent && extraDirs?.length > 0) throw new Error(`${bot.name} runs on a local agent, which keeps its own file permissions, so it has no extra folders`)
     if (engineChanged && actorId !== undefined) throw new Error(`Only the user can change what ${bot.name} runs on, in the Bot's settings`)
-    if (engineChanged && patch.changeEngine !== true) throw new Error(`Changing what ${bot.name} runs on needs a confirmation in the Bot's settings`)
+    // A retry of the same previously authorized preference does not need another
+    // confirmation, but it still needs the same physical boundary as a new pick.
+    if (preferenceChanged && patch.changeEngine !== true) throw new Error(`Changing what ${bot.name} runs on needs a confirmation in the Bot's settings`)
     const executorModelRef = patch.executorModel === undefined || patch.executorModel === 'auto' ? undefined
       : patch.executorModel === null || patch.executorModel === '' ? null
       : await rt.resolveModel(patch.executorModel)
@@ -766,6 +777,14 @@ export function install(rt) {
       }
     }
     if (!liveBot(id)) throw new Error('Unknown Bot')
+    if (pendingModelChange === undefined && isModelChange(patch) && (bot.pendingModelChange !== undefined || bot.model !== undefined || bot.appliedModel !== undefined)) {
+      // Even a retry of the same preference can write a different physical
+      // route (or a partially applied task/group part). Take the boundary first.
+      if (bot.pendingModelChange !== undefined && patch.model === undefined) throw new Error('A model change is pending; pick the model and thinking level together')
+      const saved = { ...patch, ...(modelRef !== undefined ? { model: modelRef } : {}), ...(patch.effort !== undefined ? { effort: effortId } : {}), ...(patch.executorModel !== undefined ? { executorModel: executorModelRef ?? (patch.executorModel === 'auto' ? 'auto' : null) } : {}) }
+      return modelChanges.submit(bot, saved, actorId, fromSessionId)
+    }
+    const previousRoute = pendingModelChange?.previousRoute
     if (patch.name !== undefined) {
       const next = String(patch.name).trim().slice(0, 40)
       const clash = rt.findBot(next)
@@ -878,8 +897,30 @@ export function install(rt) {
         parent: rt.live.get(fromSessionId)?.taskContext })
         .catch(error => rt.warn('ds-bot: profile update for %s not delivered: %s', bot.name, error?.message ?? error))
     }
-    if (modelChanged) await rt.applyModel(bot, { force: true })
-    if (engineChanged) void rt.followEngine(bot.id)
+    if (modelChanged) {
+      try {
+        const unchanged = pendingModelChange !== undefined && await rt.modelSelectionMatches?.(bot, pendingModelChange) === true
+        if (!unchanged) await rt.applyModel(bot, { force: true, requireAll: pendingModelChange !== undefined, pendingModelChange })
+        // A missing physical Session cannot be selected. Its durable missing
+        // marker remains visible and the existing recovery path applies the pick
+        // when the Session is restored/replaced.
+        if (pendingModelChange !== undefined && modelRef && bot.sessionMissing === undefined && bot.appliedModel !== modelRef) throw new Error('Requested model selection was not confirmed')
+        if (pendingModelChange !== undefined) await rt.prepareQueuedExternalReceipts?.(bot)
+      } catch (error) {
+        if (previousRoute !== undefined) {
+          for (const field of ROUTE_FIELDS) {
+            if (previousRoute[field] === undefined) delete bot[field]
+            else bot[field] = previousRoute[field]
+          }
+          // All physical sessions still hold their maintenance boundary. Restore
+          // any selection which succeeded before another session refused it.
+          await rt.applyModel(bot, { force: true, requireAll: true, pendingModelChange }).catch(rollback => rt.warn('ds-bot: deferred model rollback for %s failed (%s)', bot.name, rollback?.code ?? rollback?.name ?? 'error'))
+          await rt.save({ required: true })
+        }
+        throw error
+      }
+    }
+    if (engineChanged && pendingModelChange === undefined) void rt.followEngine(bot.id)
     if (moved) void rt.followFolder({ botId: bot.id })
     // A new model lifted what blocked the Bot; a new thinking level alone fixes nothing.
     // releaseKickoff itself leaves when the Bot still lacks a model or holds no greeting.
@@ -1482,6 +1523,7 @@ export function install(rt) {
         delete closedArchive.archiving
       }
       const failed = await saveForDelete()
+      if (failed === undefined) rt.coordination?.closeExternalReceiptsForBot?.(id)
       for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
       // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
       // Past parts are archived too: a part move can leave tasks on the old Session,

@@ -51,6 +51,8 @@ const stateFile = process.argv.find(arg => arg.startsWith('--state-file='))?.sli
 const omitMcpCaps = process.argv.includes('--omit-mcp-caps')
 const rejectHttpMcp = process.argv.includes('--reject-http-mcp')
 const rejectMcp = process.argv.includes('--reject-mcp')
+let rejectMcpUntilPrompt = process.argv.includes('--reject-mcp-until-prompt')
+const recoveryFixture = rejectMcpUntilPrompt
 const noHttpMcp = process.argv.includes('--no-http-mcp')
 const failFirstInit = process.argv.includes('--fail-first-init')
 const failLoad = process.argv.includes('--fail-load')
@@ -116,7 +118,7 @@ const agyConfigOptions = (session, modelOptions = agyModelOptions) => [
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
 const reply = (id, result) => send({ jsonrpc: '2.0', id, result })
-const fail = (id, message) => send({ jsonrpc: '2.0', id, error: { code: -32601, message } })
+const fail = (id, message, code = -32601) => send({ jsonrpc: '2.0', id, error: { code, message } })
 const update = (sessionId, update) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } })
 const ask = (method, params) => {
   const id = `fake-${++nextId}`
@@ -385,14 +387,14 @@ process.stdin.on('data', (chunk) => {
         record('session/new', params)
         if (authRequired) { send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Authentication required' } }); break }
         const servers = params.mcpServers ?? []
-        if (rejectMcp && servers.length > 0) { fail(id, 'Invalid params: mcpServers unsupported'); break }
-        if (rejectHttpMcp && servers.some(entry => entry.type === 'http')) { fail(id, 'Invalid params: http mcp unsupported'); break }
+        if ((rejectMcp || rejectMcpUntilPrompt) && servers.length > 0) { fail(id, 'Invalid params: mcpServers unsupported', -32602); break }
+        if (rejectHttpMcp && servers.some(entry => entry.type === 'http')) { fail(id, 'Invalid params: http mcp unsupported', -32602); break }
         const server = servers.find(entry => entry.name === 'dsbot')
         if (server?.command !== undefined && (server.type !== undefined || !Array.isArray(server.env))) {
           fail(id, 'Invalid params: McpServerStdio malformed'); break
         }
         const defaultThought = String(params.cwd ?? '').includes('low-ws') ? 'low' : 'medium'
-        const session = { id: `acp-${++nextId}`, mcp: undefined, mode: MODES[0], thoughtLevel: defaultThought, ...(legacyModels ? { model: 'legacy-std' } : {}), ...(agyCatalog ? { model: 'fake-large' } : {}) }
+        const session = { id: `acp-${++nextId}`, mcp: undefined, mode: MODES[0], thoughtLevel: defaultThought, ...(legacyModels ? { model: 'legacy-std' } : {}), ...(agyCatalog || recoveryFixture ? { model: 'fake-large' } : {}) }
         if (server !== undefined) {
           session.mcp = server.command !== undefined
             ? { command: server.command, args: server.args ?? [], env: server.env }
@@ -403,7 +405,7 @@ process.stdin.on('data', (chunk) => {
         // Devin lists its commands before it answers session/new.
         update(session.id, { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'status', description: 'Show status' }, ...(listsCompact ? [{ name: 'compact', description: 'Force conversation compaction' }] : [])] })
         const configOptions = agyCatalog ? agyConfigOptions(session) : [
-          ...(legacyModels ? [] : [{ id: 'model', category: 'model', name: 'Model', options: [{ id: 'fake-large', name: 'Fake Large' }, { id: 'fake-small', name: 'Fake Small' }] }]),
+          ...(legacyModels ? [] : [{ id: 'model', category: 'model', name: 'Model', ...(recoveryFixture ? { currentValue: session.model } : {}), options: [{ id: 'fake-large', name: 'Fake Large' }, { id: 'fake-small', name: 'Fake Small' }] }]),
           ...(thoughtLevels ? [{ id: 'thought_level', category: 'thought_level', name: 'Thinking Level', currentValue: defaultThought, options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }] : []),
           { id: 'mode', category: 'mode', name: 'Mode', currentValue: MODES[0], options: MODES.map(value => ({ value, name: value })) },
         ]
@@ -432,8 +434,8 @@ process.stdin.on('data', (chunk) => {
         record('session/load', params)
         if (failLoad) { fail(id, 'session not found'); break }
         const servers = params.mcpServers ?? []
-        if (rejectMcp && servers.length > 0) { fail(id, 'Invalid params: mcpServers unsupported'); break }
-        if (rejectHttpMcp && servers.some(entry => entry.type === 'http')) { fail(id, 'Invalid params: http mcp unsupported'); break }
+        if ((rejectMcp || rejectMcpUntilPrompt) && servers.length > 0) { fail(id, 'Invalid params: mcpServers unsupported', -32602); break }
+        if (rejectHttpMcp && servers.some(entry => entry.type === 'http')) { fail(id, 'Invalid params: http mcp unsupported', -32602); break }
         const server = servers.find(entry => entry.name === 'dsbot')
         if (server?.command !== undefined && (server.type !== undefined || !Array.isArray(server.env))) {
           fail(id, 'Invalid params: McpServerStdio malformed'); break
@@ -449,6 +451,7 @@ process.stdin.on('data', (chunk) => {
         saveSaved()
         reply(id, {
           sessionId: params.sessionId,
+          ...(recoveryFixture ? { configOptions: [{id:'mode',category:'mode',currentValue:session.mode},{id:'model',category:'model',currentValue:session.model}] } : {}),
           ...(loadThoughtLevel ? {
             configOptions: [{ id: 'thought_level', category: 'thought_level', name: 'Thinking Level', currentValue: session.thoughtLevel, options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }],
           } : {}),
@@ -497,6 +500,7 @@ process.stdin.on('data', (chunk) => {
         else { sessions.get(params.sessionId).model = params.modelId; saveSaved(); reply(id, {}) }
         break
       case 'session/prompt':
+        rejectMcpUntilPrompt = false
         record('session/prompt', params)
         if (lateCancelReply) {
           const session = sessions.get(params.sessionId)

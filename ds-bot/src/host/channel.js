@@ -144,7 +144,7 @@ export function install(rt) {
     // `sessionId` is the Bot's current own-chat part; `parts` its earlier ones.
     // `waiting`: the Bot holds its greeting until the user picks its model or fixes
     // what failed it. `blocked`: the facts of a failure only the user can fix (turns.js).
-    bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, ...bot }) => {
+    bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, pendingModelChange, tasks: _rawTasks, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = rt.taskViewOf?.(state.bots[bot.id]) ?? []
       const customerSessions = (state.bots[bot.id].tasks ?? []).filter(task => task?.origin === 'customer').map(task => ({
@@ -159,6 +159,7 @@ export function install(rt) {
         ...(botTasks.length > 0 ? { tasks: botTasks } : {}),
         ...(customerSessions.length > 0 ? { customerSessions } : {}),
         ...(kickoff ? { waiting: true } : {}),
+        ...(pendingModelChange ? { pendingModelChange: { model: pendingModelChange.patch?.model, status: pendingModelChange.status, ...(pendingModelChange.error ? { error: pendingModelChange.error } : {}) } } : {}),
         // `engine` is the Bot's local-agent route, present only on abots.
         ...(rt.localAgentBadge?.(bot.model ?? bot.appliedModel) !== undefined ? { engine: rt.localAgentBadge(bot.model ?? bot.appliedModel) } : {}),
         ...botTailOf(bot.id),

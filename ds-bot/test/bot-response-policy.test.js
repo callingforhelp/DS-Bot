@@ -193,22 +193,33 @@ test('an event runs once, and the log keeps reasons and a digest, not the messag
   assert.equal(log().length, before)
 })
 
-test('concurrent admissions cannot exceed eight turns, and six hops is enforced after restarting', async () => {
+test('concurrent admissions cannot exceed fifteen turns, and six hops is enforced after restarting', async () => {
   const state = {}
   const { reserve } = gate(state)
   const parent = newTaskContext()
-  const decisions = await Promise.all(Array.from({ length: 12 }, (_, i) => reserve({ sender: 'a', recipient: bot('b'), parent, event: `child:${i}` })))
-  assert.equal(decisions.filter(result => result.allow).length, 8)
-  assert.deepEqual(decisions.slice(8).map(result => result.reason), Array(4).fill('task-turn-limit'))
+  const decisions = await Promise.all(Array.from({ length: 19 }, (_, i) => reserve({ sender: 'a', recipient: bot('b'), parent, event: `child:${i}` })))
+  assert.ok(decisions.slice(0, 15).every(result => result.allow))
+  assert.deepEqual(decisions.slice(15).map(result => result.reason), Array(4).fill('task-turn-limit'))
+  assert.equal(state.botRouting.tasks[parent.task], 15)
+  assert.equal(Object.keys(state.botRouting.events).length, 15)
   let chain = newTaskContext()
   for (let i = 0; i < 6; i += 1) {
     const decision = await reserve({ sender: 'a', recipient: bot('b'), parent: chain })
     assert.equal(decision.allow, true)
     chain = decision.routing
   }
-  const reloaded = gate(JSON.parse(JSON.stringify(state)))
+  const persisted = JSON.parse(JSON.stringify(state))
+  const reloaded = gate(persisted)
   assert.equal((await reloaded.reserve({ sender: 'a', recipient: bot('b'), parent: chain })).reason, 'chain-hop-limit')
   assert.equal((await reloaded.reserve({ sender: 'a', recipient: bot('b'), parent, event: 'after-restart' })).reason, 'task-turn-limit')
+  assert.equal((await reloaded.reserve({ sender: 'a', recipient: bot('b'), parent, event: 'child:14' })).reason, 'duplicate-event')
+  assert.equal((await reloaded.reserve({ sender: 'a', recipient: bot('b'), parent, continuation: true, event: 'auto-continue' })).reason, 'task-turn-limit')
+  assert.equal((await reloaded.reserve({ sender: 'a', recipient: bot('b', { mode: 'off' }), parent, event: 'blocked' })).reason, 'recipient-off')
+  assert.equal(persisted.botRouting.tasks[parent.task], 15)
+  assert.deepEqual(persisted.botRouting.events, state.botRouting.events)
+  assert.equal(await reloaded.claim(decisions[14].routing), true, 'already admitted work remains dispatchable at the cap')
+  assert.equal(await reloaded.claim(decisions[14].routing), false)
+  assert.equal(persisted.botRouting.tasks[parent.task], 15)
 })
 
 test('a persisted event can be dispatched once across restarts', async () => {
@@ -342,23 +353,23 @@ test('unqualified review and prose do not earn headroom', async () => {
   assert.equal(prose.reason, 'chain-hop-limit')
 })
 
-test('progressing reviews still stop at sixteen hops and eighteen admitted turns', async () => {
-  const { reserve } = gate({})
+test('progressing reviews retain the structured hop gate and stop at fifteen admitted turns', async () => {
+  const state = {}
+  const { reserve } = gate(state)
   let chain = newTaskContext()
-  for (let i = 0; i < BOT_HOP_LIMIT_MAX; i += 1) {
+  for (let i = 0; i < 15; i += 1) {
     const decision = await sendFinding(reserve, chain, review(`F-${i}`, i), `long:${i}`)
     assert.equal(decision.allow, true)
-    if (i === 12) {
-      const fan = await Promise.all(Array.from({ length: 2 }, (_, j) => sendFinding(reserve, chain, review(`fan-${j}`, 20+j), `fan:${j}`)))
-      assert.ok(fan.every(item => item.allow))
-    }
     chain = decision.routing
   }
-  assert.equal(chain.hops, BOT_HOP_LIMIT_MAX)
+  assert.equal(state.botRouting.tasks[chain.task], 15)
   assert.equal(chain.reviewProgress.length, 6)
-  assert.equal((await sendFinding(reserve, chain, review('F-next', 30), 'long:next')).reason, 'chain-hop-limit')
+  assert.equal((await sendFinding(reserve, chain, review('F-next', 30), 'long:next')).reason, 'task-turn-limit')
   const continued = await reserve({ sender: 'a', recipient: bot('b'), parent: chain, continuation: true })
   assert.equal(continued.reason, 'task-turn-limit')
+  // A previously saved chain at the old qualified hop maximum still cannot grow further.
+  const oldChain = { ...chain, task: newTaskContext().task, hops: BOT_HOP_LIMIT_MAX }
+  assert.equal((await sendFinding(reserve, oldChain, review('F-older', 31), 'old:next')).reason, 'chain-hop-limit')
 })
 
 test('a responsibility preset with a valid category still enforces finding, hop, and turn limits', async () => {
@@ -394,11 +405,11 @@ test('a responsibility preset with a valid category still enforces finding, hop,
 
   // 3) task-turn-limit still fires when category is valid.
   const stageTask = newTaskContext()
-  for (let i = 0; i < 8; i += 1) {
+  for (let i = 0; i < 15; i += 1) {
     const turn = await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coordination', parent: stageTask, event: `turn:${i}`, text: `turn ${i}` })
     assert.equal(turn.allow, true)
   }
-  assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coordination', parent: stageTask, event: 'turn:8', text: 'turn 8' })).reason, 'task-turn-limit')
+  assert.equal((await rt.botResponse.reserve({ sender: 'a', recipient: coder, category: 'coordination', parent: stageTask, event: 'turn:15', text: 'turn 15' })).reason, 'task-turn-limit')
 })
 
 test('W57-01: releasing a reserved finding attempt restores the last retained attempt digest', async () => {

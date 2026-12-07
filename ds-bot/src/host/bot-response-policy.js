@@ -34,12 +34,12 @@ export const FINDING_ATTEMPT_LIMIT = 2
 const LOG_MAX = 200
 const LOGGED_MAX = 2000
 export const BOT_HOP_LIMIT = 6
-export const BOT_TURN_LIMIT = 8
+export const BOT_TURN_LIMIT = 15
 export const BOT_HOP_LIMIT_MAX = 16
 const HOPS_PER_NEW_FINDING = 2
 const MAX_FINDINGS = 1 + (BOT_HOP_LIMIT_MAX - BOT_HOP_LIMIT) / HOPS_PER_NEW_FINDING
 // The first finding identifies the problem, not progress away from it. Keep the
-// existing turn headroom for fan-out, with a hard maximum of 18 turns per task.
+// existing structured hop headroom; the task-wide turn ceiling stays fixed.
 const headroomFor = findings => HOPS_PER_NEW_FINDING * Math.max(0, Math.min(MAX_FINDINGS, findings.length) - 1)
 const WARN_EVERY_MS = 60_000
 
@@ -334,7 +334,7 @@ export function install(rt) {
       else if (!admittedFinding && key !== undefined && (prior?.count ?? 0) >= FINDING_ATTEMPT_LIMIT) reason = 'finding-attempt-limit'
       else if (!admittedFinding && key !== undefined && prior?.digest === digest(text)) reason = 'unchanged-finding'
       else if ((parent?.hops ?? 0) + (continuation ? 0 : 1) > BOT_HOP_LIMIT + headroom) reason = 'chain-hop-limit'
-      else if ((tasks[parent?.task] ?? 0) >= BOT_TURN_LIMIT + headroom) reason = 'task-turn-limit'
+      else if ((tasks[parent?.task] ?? 0) >= BOT_TURN_LIMIT) reason = 'task-turn-limit'
       allow = reason === baseline
     }
     if (sender != null) {

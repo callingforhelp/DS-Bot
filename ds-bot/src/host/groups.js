@@ -31,6 +31,8 @@ import { REPLY_ELISION, parseReplies, presentedFiles, relayRange } from '../shar
 import { mentionSpans, speakerOf } from '../shared/mentions.js'
 import { GROUP_REF, output } from './tools.js'
 import { searchGroupBook } from './group-search.js'
+import { listPendingAssignments, readPendingAssignment } from './pending-work-scope.js'
+import { listPassiveResults, readPassiveResult } from './passive-result-scope.js'
 import { createRoomReports } from './room-reports.js'
 import { failureLine } from './turns.js'
 import { parseBook } from './ledger.js'
@@ -3221,7 +3223,7 @@ export function install(rt) {
     description: 'Read or search your own chat with the user (or your own earlier parts in a group when `group` is passed), across all its parts, including earlier parts that left your working context. Each line starts with its anchor, such as [part 2 #1234 · 10-08 14:22]; long messages are cut. Pass the anchor as `around` to read that message in full, `part` for the closing handoff note of an earlier part, or `call_id` to recall the full saved output of an earlier tool call. In a group chat the group sees that you looked, so share only what the group needs.',
     parameters: {
       query: { type: 'string', description: 'Words to look for in every part, separated by spaces. A message must have all of them; when none has, those with the most are shown. Omit for the latest messages' },
-      around: { type: 'string', description: 'An anchor from an earlier result, such as "part 2 #1234": shows that message in full and the messages just before and after it' },
+      around: { type: 'string', description: 'An anchor from an earlier result, such as "part 2 #1234": shows that message in full and the messages just before and after it. For completed results saved at the automatic turn limit in the current conversation, use "result:pending" to list or "result:W123" to read the exact saved result.' },
       part: { type: 'integer', description: 'Number of an earlier part: shows the handoff note you wrote when it ended' },
       call_id: { type: 'string', description: 'Recall the full saved output of an earlier tool call by its call_id (e.g. from Recent tool activity or after tool-output pruning)' },
       offset: { type: 'integer', description: 'Optional character offset when recalling a long tool output via call_id' },
@@ -3235,6 +3237,18 @@ export function install(rt) {
       const taskOwner = rt.taskOwners?.get(id)
       const botId = owner?.botId ?? taskOwner?.botId ?? rt.chatOwners.get(id)
       if (botId === undefined) return 'Only Bots on the team can use read_own_chat.'
+      // An exact work anchor is distinct from a session message anchor. Do not
+      // search other threads or treat the display title as assignment text.
+      const anchor = String(args.around ?? '').trim()
+      const workAnchor = /^work:(W\d+)(?::([a-f0-9]{64}))?$/i.exec(anchor)
+      if (workAnchor) return readPendingAssignment(rt, id, workAnchor[1], args.offset, workAnchor[2])
+      if (anchor.toLowerCase() === 'work:pending') return listPendingAssignments(rt, id, args.offset)
+      const resultAnchor = /^result:(W\d+)(?::([a-f0-9]{64}))?$/i.exec(anchor)
+      if (resultAnchor || anchor.toLowerCase() === 'result:pending') {
+        if (String(args.group ?? '').trim() !== '') return 'Passive result lookups are limited to the current conversation. Open that conversation first.'
+        if (resultAnchor) return readPassiveResult(rt, id, resultAnchor[1], args.offset, resultAnchor[2])
+        return listPassiveResults(rt, id, args.offset)
+      }
       const member = rt.botOf(botId)
       const room = rt.roomOf(owner?.roomId ?? taskOwner?.roomId)
       const query = String(args.query ?? '').trim().slice(0, 80)

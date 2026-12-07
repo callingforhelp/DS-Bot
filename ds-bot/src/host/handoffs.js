@@ -1060,6 +1060,8 @@ export function install(rt) {
       if (name !== undefined) unread.set(name, (unread.get(name) ?? 0) + 1)
     }
     if (unread.size > 0) lines.push(`not read yet: ${[...unread].map(([name, count]) => `${count} from ${name}`).join(', ')}`)
+    const passiveCount = (rt.passiveResultsOf?.(chat) ?? []).filter(item => !item.read).length
+    if (passiveCount > 0) lines.push(`${passiveCount} completed results saved without waking (task-turn-limit); available in its own chat on the next authorized turn`)
     return lines.join('; ')
   }
 

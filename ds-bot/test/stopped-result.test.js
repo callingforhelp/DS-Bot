@@ -217,8 +217,15 @@ test('a refusal at admission survives a failure before the receipt is written', 
   await host.stop()
 
   const again = await start(home)
+  // Startup may settle the now-unblocked parent completely. Both outcomes require
+  // the exact child to be closed and no parent wait to survive.
+  const released = () => {
+    const { works = {}, closedWorks = {} } = stateOf(home)
+    return waitReleased(home, 'recover') || (works.recover === undefined && closedWorks.recover?.status === 'closed'
+      && works.x1 === undefined && closedWorks.x1?.status === 'closed')
+  }
   await settle(() => again.rt.stoppedResultsOf('a').length === 1
-    && waitReleased(home, 'recover') && again.rt.unreadOf('a').length === 0, 6000)
+    && released() && again.rt.unreadOf('a').length === 0, 6000)
   await again.rt.deliver(reply)
   const result = await again.call('stopped-results', { sessionId: 'a' })
   assert.deepEqual(result.value.map(item => [item.text, item.reason]), [['Recover this result.', 'chain-hop-limit']])

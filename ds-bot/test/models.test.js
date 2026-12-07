@@ -128,6 +128,7 @@ function bench({ providers = { deepseek: ['v4-flash'], stepfun: ['step-5'] }, fa
     },
   }
   const rt = { ctx, state: { bots: {} }, chatOf: id => id, groupSessionsOf: () => [], save: async () => {}, warn: () => {} }
+  rt.botOf = id => rt.state.bots[id]
   install(rt)
   return { rt, selected, saved, providers, listeners, current: () => current }
 }
@@ -150,7 +151,7 @@ test('a fresh catalog sees a model list changed in DSH settings at once', async 
 
 test('applying a Bot model leaves the DSH default as the user set it', async () => {
   const { rt, selected, current } = bench()
-  const bot = { id: 'b1', model: 'deepseek/v4-flash' }
+  const bot = rt.state.bots.b1 = { id: 'b1', model: 'deepseek/v4-flash' }
   assert.equal(await rt.applyModel(bot), 'deepseek/v4-flash')
   assert.deepEqual(selected, ['b1:deepseek/v4-flash'])
   assert.deepEqual(current(), { provider: 'stepfun', model: 'step-5' })
@@ -182,7 +183,7 @@ test('a refused or missing Ultrafast model keeps the Bot selection until it is c
 
 test('a Bot model applies its thinking level, and only re-selects on a change', async () => {
   const { rt, selected } = bench({ reasoning: { 'deepseek/v4-flash': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' } } } })
-  const bot = { id: 'b1', model: 'deepseek/v4-flash', effort: 'low' }
+  const bot = rt.state.bots.b1 = { id: 'b1', model: 'deepseek/v4-flash', effort: 'low' }
   await rt.applyModel(bot)
   assert.deepEqual(selected, ['b1:deepseek/v4-flash:low'])
   assert.equal(bot.appliedEffort, 'low')
@@ -200,7 +201,7 @@ test('a Bot model applies its thinking level, and only re-selects on a change', 
 // change must reach active tasks as well as the foreground chat.
 test('a model change reaches active background tasks too', async () => {
   const { rt, selected } = bench()
-  const bot = { id: 'b1', sessionId: 'b1', model: 'deepseek/v4-flash', tasks: [{ id: 't1', sessionId: 'b1-task', status: 'running', segments: [] }] }
+  const bot = rt.state.bots.b1 = { id: 'b1', sessionId: 'b1', model: 'deepseek/v4-flash', tasks: [{ id: 't1', sessionId: 'b1-task', status: 'running', segments: [] }] }
   assert.equal(await rt.applyModel(bot), 'deepseek/v4-flash')
   assert.deepEqual(selected, ['b1:deepseek/v4-flash', 'b1-task:deepseek/v4-flash'])
   // The same values again write nothing.
@@ -210,7 +211,7 @@ test('a model change reaches active background tasks too', async () => {
 
 test('a thinking-level change reaches active background tasks too', async () => {
   const { rt, selected } = bench({ reasoning: { 'deepseek/v4-flash': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' } } } })
-  const bot = { id: 'b1', sessionId: 'b1', model: 'deepseek/v4-flash', effort: 'high', tasks: [{ id: 't1', sessionId: 'b1-task', status: 'running', segments: [] }] }
+  const bot = rt.state.bots.b1 = { id: 'b1', sessionId: 'b1', model: 'deepseek/v4-flash', effort: 'high', tasks: [{ id: 't1', sessionId: 'b1-task', status: 'running', segments: [] }] }
   await rt.applyModel(bot)
   assert.deepEqual(selected, ['b1:deepseek/v4-flash:high', 'b1-task:deepseek/v4-flash:high'])
   bot.effort = 'low'
@@ -224,7 +225,7 @@ test('a thinking-level change reaches active background tasks too', async () => 
 
 test('group selections sync per Session even when the Bot-level fields already match', async () => {
   const { rt, selected } = bench({ reasoning: { 'deepseek/v4-flash': { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'high' } } } })
-  const bot = { id: 'b1', model: 'deepseek/v4-flash', effort: 'low', appliedModel: 'deepseek/v4-flash', appliedEffort: 'low' }
+  const bot = rt.state.bots.b1 = { id: 'b1', model: 'deepseek/v4-flash', effort: 'low', appliedModel: 'deepseek/v4-flash', appliedEffort: 'low' }
   const groups = ['g1', 'g2']
   rt.groupSessionsOf = () => groups
   const select = rt.ctx.sessionController.selectModel
@@ -252,7 +253,7 @@ test('group selections sync per Session even when the Bot-level fields already m
 
 test('a failed group selection is retried without reselecting the own chat or successful groups', async () => {
   const { rt, selected } = bench()
-  const bot = { id: 'b1', model: 'deepseek/v4-flash', appliedModel: 'deepseek/v4-flash' }
+  const bot = rt.state.bots.b1 = { id: 'b1', model: 'deepseek/v4-flash', appliedModel: 'deepseek/v4-flash' }
   rt.groupSessionsOf = () => ['g1', 'g2']
   const select = rt.ctx.sessionController.selectModel
   let failed = false
@@ -299,7 +300,7 @@ test('a stored group Session on the Bot model is not resumed to select it', asyn
   const { rt, selected } = bench({ services })
   rt.state.sessionModelSelections = { g1: { provider: 'deepseek', model: 'v4-flash' } }
   rt.groupSessionsOf = () => ['g1', 'g2', 'g3', 'g4']
-  const bot = { id: 'b1', model: 'deepseek/v4-flash', appliedModel: 'deepseek/v4-flash' }
+  const bot = rt.state.bots.b1 = { id: 'b1', model: 'deepseek/v4-flash', appliedModel: 'deepseek/v4-flash' }
   await rt.applyModel(bot)
   assert.deepEqual(selected, ['g2:deepseek/v4-flash', 'g3:deepseek/v4-flash', 'g4:deepseek/v4-flash'])
   // Another model reaches every group Session, a matching record notwithstanding.
@@ -319,7 +320,7 @@ test('a stored Session recording another thinking level is resumed and reselecte
   })
   const { rt, selected } = bench({ services, reasoning: { 'deepseek/v4-flash': { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } } } })
   rt.groupSessionsOf = () => ['g1', 'g2']
-  const bot = { id: 'b1', model: 'deepseek/v4-flash', effort: 'high', appliedModel: 'deepseek/v4-flash', appliedEffort: 'high' }
+  const bot = rt.state.bots.b1 = { id: 'b1', model: 'deepseek/v4-flash', effort: 'high', appliedModel: 'deepseek/v4-flash', appliedEffort: 'high' }
   await rt.applyModel(bot)
   assert.deepEqual(selected, ['g1:deepseek/v4-flash:high', 'g2:deepseek/v4-flash:high'])
 })
@@ -327,7 +328,7 @@ test('a stored Session recording another thinking level is resumed and reselecte
 test('without a listing or a projection cache every Session is selected, as before', async () => {
   const { rt, selected } = bench({ services: { sessionQuery: { listSessions: async () => [{ header: { id: 'g1' }, live: false }] } } })
   rt.groupSessionsOf = () => ['g1']
-  await rt.applyModel({ id: 'b1', model: 'deepseek/v4-flash', appliedModel: 'deepseek/v4-flash' })
+  await rt.applyModel(rt.state.bots.b1 = { id: 'b1', model: 'deepseek/v4-flash', appliedModel: 'deepseek/v4-flash' })
   assert.deepEqual(selected, ['g1:deepseek/v4-flash'])
 })
 
@@ -339,7 +340,7 @@ test('a read that fails selects the model rather than skipping it', async () => 
   const { rt, selected } = bench({ services })
   rt.state.sessionModelSelections = { g1: { provider: 'deepseek', model: 'v4-flash' } }
   rt.groupSessionsOf = () => ['g1']
-  await rt.applyModel({ id: 'b1', model: 'deepseek/v4-flash', appliedModel: 'deepseek/v4-flash' })
+  await rt.applyModel(rt.state.bots.b1 = { id: 'b1', model: 'deepseek/v4-flash', appliedModel: 'deepseek/v4-flash' })
   assert.deepEqual(selected, ['g1:deepseek/v4-flash'])
 })
 
@@ -391,7 +392,7 @@ test('a provider registering after fallback selection cannot reuse its stale che
     services: storedSessions({ g1: { selection: route } }),
   })
   rt.state.sessionModelSelections = { g1: route }
-  const bot = { id: 'g1', model: 'late/a' }
+  const bot = rt.state.bots.g1 = { id: 'g1', model: 'late/a' }
   await rt.applyModel(bot)
   providers.late = ['a']
   rt.dropCatalog()
@@ -652,7 +653,7 @@ test('a Bot on the default model with its own thinking level leaves the default 
     await rt.ctx.get('agentDefaultModel').saveSelection(selected)
     return { selected }
   }
-  await rt.applyModel({ id: 'b1', model: 'deepseek/v4-flash', effort: 'low' })
+  await rt.applyModel(rt.state.bots.b1 = { id: 'b1', model: 'deepseek/v4-flash', effort: 'low' })
   assert.deepEqual(current(), fallback)
 })
 
@@ -1281,6 +1282,7 @@ test('a group Session picks an image-capable route when the team default is text
     groupSessionsOf: () => [],
     sessionOfRoom: room => room.sessionId ?? room.id,
     roomOf: id => Object.values(rt.state.rooms).find(room => room.id === id || room.sessionId === id),
+    botOf: id => rt.state.bots[id],
     isLocalAgentRef: ref => typeof ref === 'string' && ref.startsWith('local-'),
   }
   install(rt)
@@ -1349,6 +1351,7 @@ test('selectRoomSession checks resolveModelInfo when listModels omits inputModal
     groupSessionsOf: () => [],
     sessionOfRoom: room => room.sessionId ?? room.id,
     roomOf: id => Object.values(rt.state.rooms).find(room => room.id === id || room.sessionId === id),
+    botOf: id => rt.state.bots[id],
     isLocalAgentRef: ref => typeof ref === 'string' && ref.startsWith('local-'),
   }
   install(rt)

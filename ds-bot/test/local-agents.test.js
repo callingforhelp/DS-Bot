@@ -1950,6 +1950,30 @@ test('ACP session/load falls back to stdio or plain sessions without dropping cl
   }
 })
 
+test('ACP reattaches real loopback team tools on the next idle turn without changing sessions', async (t) => {
+  for (const flags of [[], ['--no-http-mcp']]) {
+    const records = {}
+    const adapter = makeAdapter({ records, acpArgs: ['--reject-mcp-until-prompt', ...flags] })
+    t.after(() => adapter.dispose())
+    const first = user('m1', 'first')
+    assert.equal((await collect(adapter.stream(options('s1', [first])))).finish.kind, 'stop')
+    const cliId = records.s1.cliSessionId
+    const session = adapter.live.get('s1').engineSession
+    const second = user('m2', 'call-tool')
+    const call = await collect(adapter.stream(options('s1', [first, second])))
+    assert.equal(call.finish.kind, 'tool-calls')
+    assert.equal(call.calls[0]?.name, 'message_bot')
+    assert.equal(records.s1.cliSessionId, cliId)
+    assert.equal(adapter.live.get('s1').engineSession, session)
+    assert.equal(session.mcpMode, flags.length === 0 ? 'http' : 'stdio')
+    const final = await collect(adapter.stream(options('s1', [first, second, toolResult('m3', call.calls[0].id, 'recovered tool result')])))
+    assert.match(final.text, /tool said: recovered tool result/)
+    assert.equal(final.finish.kind, 'stop')
+    assert.equal(records.s1.handedId, 'm3')
+    await adapter.dispose()
+  }
+})
+
 test('clearing reasoningEffort restores ACP thought_level after session/load and Host restart', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-effort-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

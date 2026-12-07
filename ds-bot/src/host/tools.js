@@ -238,7 +238,9 @@ export function install(rt) {
     const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', bot.executorModel ? `executor ${bot.executorModel}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
     const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
     const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
-    return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}`
+    const pending = bot.pendingModelChange
+    const modelWait = pending === undefined ? '' : `\n  model change: ${pending.patch?.model ?? 'settings'} (${pending.status === 'failed' ? 'not applied — pick the model again to retry' : 'waiting for a safe turn boundary'})`
+    return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}${modelWait}`
   }
   // The Bots and group chats list_bots shows: the whole team, one Bot, one group's
   // members, or one Bot that must be in that group.
@@ -1430,6 +1432,11 @@ export function install(rt) {
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
         const next = await rt.updateBot(bot.id, { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(args.executor_model === undefined ? {} : { executorModel: args.executor_model }), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
         const extras = extraDirs === undefined ? '' : extraDirs.length === 0 ? (bot.id === caller.id ? ' You have no extra folders now.' : ' It has no extra folders now.') : ` ${bot.id === caller.id ? 'You' : 'It'} also work${bot.id === caller.id ? '' : 's'} in ${extraDirs.join(', ')}.`
+        if (next.pendingModelChange !== undefined && (model || effort !== undefined || args.executor_model !== undefined)) {
+          return next.pendingModelChange.status === 'failed'
+            ? `Model change for ${next.name} was not applied. Pick the model again to retry.`
+            : `Model change for ${next.name} saved. Waiting for the current turns to finish; the active model has not been changed.`
+        }
         if (!moving) return `Updated ${next.name}.${extras}`
         const folder = workDir ?? 'the team workspace'
         return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}` : `Updated ${next.name}. It now works in ${folder}.${extras}`
@@ -2177,26 +2184,37 @@ export function install(rt) {
     // The local-agent tools (the CLI permission bridge) join the scope only of
     // a Bot whose route is a local agent; they are not in rt.teamTools. A Bot
     // can move onto or off a local route after its Agent exists.
-    const self = owns ? rt.botOf(rt.selfOf(id)) : undefined
-    const localBot = rt.isLocalAgentRef?.(self?.model ?? self?.appliedModel) === true
-    // A Session that left the team, a scope of the wrong kind, a fresh Agent
-    // for one Session, or a Bot that changed between a local route and a model
-    // all start over; a wanted scope is registered again below.
-    if (held !== undefined && (!wanted || held.agent !== agent || held.relay !== relayOnly || (held.tools === true && held.local !== localBot))) {
+    const botId = owns ? rt.selfOf(id) : undefined
+    const self = owns ? rt.botOf(botId) : undefined
+    const ref = self?.model ?? self?.appliedModel
+    const route = typeof ref === 'string' ? ref.split('/')[0] : undefined
+    const localBot = rt.isLocalAgentRef?.(ref) === true
+    // A Session that left the team, a scope of the wrong kind, or a fresh Agent
+    // for one Session starts over. A route change is not a new scope: DSH's
+    // ResolvedToolSet pins registration identity for the current step. Disposing
+    // and re-registering common tools would revoke calls already offered to it.
+    if (held !== undefined && (!wanted || held.agent !== agent || held.relay !== relayOnly || held.botId !== botId)) {
       unscope(id)
       held = undefined
     }
     if (!wanted) return
     if (held === undefined) {
-      held = { agent, relay: relayOnly, tools: false, restricted: false, disposers: [], unlisted: new Set() }
+      held = { agent, botId, route, relay: relayOnly, tools: false, restricted: false, disposers: [], unlisted: new Set() }
       scoped.set(id, held)
       agent.ctx?.effect?.(() => () => { if (scoped.get(id) === held) unscope(id) })
+    } else if (held.route !== route) {
+      // A different engine gets its own bounded recovery opportunity, without
+      // revoking common registrations that the current step already admitted.
+      clearTimeout(held.retryTimer)
+      held.retryTimer = undefined
+      held.retries = 0
+      held.missed?.clear()
+      held.route = route
     }
     // A live Agent can be scoped while the modules that add tools are still installing:
     // loading the plugin again walks the live Agents from the load the memory module
     // starts, and the tools added after it (memory, secrets, connectors) would never
     // join that scope. Register what it is missing, so the next request is whole.
-    const botId = owns ? rt.selfOf(id) : undefined
     const scopedDenied = botId ? (rt.pluginDeniedRules?.(botId)?.scopedDenied ?? new Set()) : new Set()
     const connectorOffPrefixes = botId ? (rt.connectorOffFor?.(botId) ?? []) : []
     const connectorDenied = name => connectorOffPrefixes.some(prefix => prefix && name.startsWith(prefix))
@@ -2205,6 +2223,15 @@ export function install(rt) {
     const swarmDefs = owns ? (rt.swarmToolsForSession?.(id) ?? []) : []
     const desiredDefs = [...new Map([...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : []), ...swarmDefs].map(def => [def.name, def])).values()]
     if (held?.tools === true) {
+      if (held.local !== localBot) {
+        held.local = localBot
+        const desiredNames = new Set(desiredDefs.map(def => def.name))
+        // Retain common registrations and their masks; revoke tools that only
+        // belonged to the previous route (e.g. the CLI approval bridge).
+        for (const name of held.added ?? []) {
+          if (!desiredNames.has(name)) disposeScopedTool(held, name)
+        }
+      }
       if (!relayOnly && held.scopeKey !== scopeKey) {
         held.scopeKey = scopeKey
         for (const name of held.added ?? []) {

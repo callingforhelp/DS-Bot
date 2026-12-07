@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
+import { effectiveModelRef, modelChangeHeld } from '../pending-model-change.js'
 import { output } from '../tools.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
@@ -390,14 +391,31 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     if (!ref) return undefined
     return isLocalAgentRef(ref) ? splitRef(ref).provider : 'model'
   }
-  // The model the Bot asked for decides, not the one last applied, which lags behind it.
-  const engineOfBot = bot => engineOf(bot?.model ?? bot?.appliedModel)
+  // During a persisted pending switch the last confirmed route still owns the
+  // live turn, including the old CLI's approval tools and card response.
+  const engineOfBot = bot => engineOf(effectiveModelRef(bot, engineOf))
   const localAgentOf = (bot) => {
-    const ref = bot?.model ?? bot?.appliedModel
+    const ref = effectiveModelRef(bot, engineOf)
     return ref !== undefined && isLocalAgentRef(ref) ? ref : undefined
+  }
+  const localAgentBusy = sessionId => {
+    const live = adapter.live.get(String(sessionId))
+    return live !== undefined && (live.state !== 'idle' || live.pending?.size > 0)
+  }
+  const activeLocalAgentRef = sessionId => {
+    const live = adapter.live.get(String(sessionId))
+    return live && localAgentBusy(sessionId) ? `${live.route}/default` : undefined
   }
   const isLocalAgentSession = (sessionId) => {
     const bot = rt.botOf(rt.selfOf(sessionId))
+    if (bot !== undefined && localAgentBusy(sessionId)) return true
+    if (modelChangeHeld(bot, engineOf)) {
+      const actual = serviceOf(ctx, 'agents')?.get?.(sessionId)?.model?.current?.()
+      if (actual?.provider && actual?.model) return isLocalAgentRoute(actual.provider)
+      const witness = state.sessionModelSelections?.[sessionId]
+      const resolved = witness?.resolved ?? witness
+      if (resolved?.provider && resolved?.model) return isLocalAgentRoute(resolved.provider)
+    }
     return bot !== undefined && localAgentOf(bot) !== undefined
   }
 
@@ -682,8 +700,34 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     return !adapter.isForkUnsupported(route) && entry.supportsFork === true
   }
 
+  const asAcp = route => route !== undefined && adapter.specOf(route)?.kind === 'acp' ? route : undefined
+  // A requested Bot model is not a witness of a physical Session's applied
+  // route. In-flight/suspended CLI work, the live Session selection and the
+  // persisted per-Session resolved selection outrank the Bot-wide fields.
+  function acpRouteOfSession(sessionId, bot = rt.botOf(rt.selfOf(sessionId)), agent) {
+    const live = adapter.live.get(String(sessionId))
+    if (live && !live.dead && ['running', 'suspended'].includes(live.state)) return asAcp(live.route)
+    const current = (agent ?? serviceOf(ctx, 'agents')?.get?.(sessionId))?.model?.current?.()
+    if (current?.provider && current?.model) return asAcp(current.provider)
+    const witness = state.sessionModelSelections?.[sessionId]
+    const resolved = witness?.resolved ?? witness
+    if (resolved?.provider && resolved?.model) return asAcp(resolved.provider)
+    return asAcp(engineOf(bot?.appliedModel ?? bot?.model))
+  }
+
+  ctx.on('llm/stream', (options, next) => {
+    // Installed after model routing; inspect the actual stream, not a requested
+    // preference or a maintenance/auxiliary call. A different route cannot
+    // settle or automatically replay an unresolved ACP prompt receipt.
+    if (options.sessionId !== undefined && options.purpose === undefined && !rt.ownRequest?.(options)) {
+      rt.observeExternalReceiptRoute?.(options.sessionId, options.provider)
+    }
+    return next()
+  })
+
   Object.assign(rt, {
     isLocalAgentRoute, isLocalAgentRef, engineOf, engineOfBot, localAgentOf, isLocalAgentSession,
+    acpRouteOfBot: bot => asAcp(engineOfBot(bot)), acpRouteOfSession,
     localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels,
     isLocalAgentAvailable: route => registeredRoutes.has(route),
     localAgentSupportsFork,
@@ -694,6 +738,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     engineNameOf: ref => (isLocalAgentRef(ref) ? adapter.providerInfo(splitRef(ref).provider).name : `the model ${ref}`),
     closeLocalAgentSession: (sessionId, reason) => adapter.closeSession(sessionId, reason),
     localAgentLaunchPreset: sessionId => adapter.live.get(String(sessionId))?.preset,
+    localAgentBusy, activeLocalAgentRef,
     // The parts module's view of a CLI session's context, and the requests it makes of
     // the CLI when the conversation grows long: condense, write the handoff note, and
     // answer the context steward when the team has no model of its own.

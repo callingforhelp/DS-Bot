@@ -72,7 +72,7 @@ function start(team = TEAM, { providers, failureFor, resolveModelInfo } = {}) {
       create: async () => ({ sessionId: `s${++sessions}` }),
       resolveAgent: async sessionId => {
         const enqueue = message => deliveries.push({ sessionId, message })
-        return { agent: { id: sessionId, session: { id: sessionId, seq: 1 }, ctx: { tools: { register: () => () => {} } }, followup: enqueue, steer: enqueue } }
+        return { agent: { id: sessionId, session: { id: sessionId, seq: 1 }, ctx: { tools: { register: () => () => {} } }, status: 'idle', runMaintenance: async fn => fn(AbortSignal.timeout(60_000)), followup: enqueue, steer: enqueue } }
       },
       selectModel: async () => {},
     },

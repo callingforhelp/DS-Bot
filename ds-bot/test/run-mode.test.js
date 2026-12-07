@@ -8,6 +8,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createRuntime } from '../index.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
+import { answerSender } from '../src/host/turns.js'
 import { probeSignIn } from '../src/host/local-agents/discover.js'
 import { agentAvatar, badgeOf, isLocalRoute, modelsFor } from '../src/client/agent-routes.js'
 import { avatarAfter, createPayload, runModeNotes, startModel } from '../src/client/bot-draft.js'
@@ -403,21 +404,247 @@ test('a group conversation that never made a request needs no new part', async (
   assert.ok(env.selected.some(([sessionId, ref]) => sessionId === 'gb' && ref === CLI))
 })
 
-test('a running turn moves on at its next step and keeps its input', async (t) => {
+for (const [from, to] of [[DS, CLI], [CLI, DS], [DS, 'ds/pro']]) {
+  test(`ordinary model switch ${from} to ${to} waits for the current turn and card`, async (t) => {
+    const env = await start(t, { saved: team({ b: { ...team().bots.b, model: from, appliedModel: from } }) })
+    const [provider, model] = from.split('/')
+    env.lastRoute.set('b', { provider, model })
+    const old = env.agentOf('b')
+    old.status = 'running'
+    let cancelled = 0
+    old.cancel = () => { cancelled++ }
+    const before = env.selected.length
+    const result = await env.call('update-bot', { id: 'b', model: to, changeEngine: true })
+    assert.equal(result.ok, true)
+    assert.equal(env.state().bots.b.model, from)
+    assert.equal(env.state().bots.b.pendingModelChange.status, 'waiting')
+    assert.match(await env.tool('list_bots', { bot: 'Writer' }, 'a'), /waiting for a safe turn boundary/)
+    assert.deepEqual(env.selected.slice(before), [])
+    const input = createUserMessage({ content: [{ type: 'text', text: 'still needed' }], source: { kind: 'bot', role: 'reply', exchangeId: 'synthetic-peer-result' } })
+    old.inbox.nextTurn.push(input)
+    assert.equal(await env.preStep('b', [], 2, { provider, model }), 'next')
+    assert.deepEqual(env.created, [])
+    // A suspended question can outlive the DSH turn; idle alone is not enough.
+    env.rt.state.questions.b = { id: 'question-fixture', callId: 'card-fixture' }
+    old.status = 'idle'
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    assert.equal(env.state().bots.b.model, from)
+    assert.equal(env.rt.state.questions.b.callId, 'card-fixture')
+    assert.equal(old.inbox.nextTurn[0].id, input.id)
+    delete env.rt.state.questions.b
+    await until(() => env.state().bots.b.model === to && env.state().bots.b.pendingModelChange === undefined, 'confirmed pending switch')
+    if (env.rt.engineOf(from) !== env.rt.engineOf(to)) {
+      await until(() => env.archived.some(([id]) => id === 'b'), 'fresh part after turn end')
+      const fresh = env.state().bots.b.sessionId
+      await until(() => env.agentOf(fresh).calls.some(([, message]) => message.source?.exchangeId === input.source.exchangeId && textOf(message) === textOf(input)), 'the queued peer result')
+      assert.equal(env.agentOf(fresh).calls.filter(([, message]) => message.source?.exchangeId === input.source.exchangeId).length, 1)
+      assert.match(env.handoffOf(fresh) ?? '', /./)
+    } else {
+      assert.equal(env.state().bots.b.sessionId, 'b')
+      assert.equal(old.inbox.nextTurn[0].id, input.id)
+    }
+    assert.equal(cancelled, 0, 'ordinary model selection must not cancel live work')
+  })
+}
+
+test('combined queued native peer result acquires receipt before ACP part intake', async t => {
   const env = await start(t)
   env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
-  env.agentOf('b').status = 'running'
+  const old = env.agentOf('b')
+  old.status = 'running'
+  const normal = old.followup.bind(old)
+  old.followup = message => { normal(message); old.inbox.nextTurn.push(message) }
+  const key = 'native-before-switch', id = `reply:${key}`
+  const work = env.rt.openWork(key, { from: 'b', to: 'a', goal: 'Synthetic queued result' })
+  assert.equal(answerSender(env.rt, 'a', { senderSessionId: 'b', exchangeId: key, workRef: work.ref }, 'RESULT-NATIVE-BEFORE-SWITCH'), true)
+  await until(() => old.inbox.nextTurn.some(message => message.source?.exchangeId === id), 'native peer result queued')
+  assert.equal(env.rt.coordination.getExternalReceipt(id), undefined)
+  assert.equal(env.rt.coordination.deliveryStatus(id), 'enqueued')
+  let beforeMove
+  const forward = env.rt.followEngine
+  env.rt.followEngine = botId => {
+    beforeMove = env.rt.coordination.getExternalReceipt(id)
+    return forward(botId)
+  }
+  const result = await env.call('update-bot', { id: 'b', model: CLI, changeEngine: true })
+  assert.equal(result.ok, true)
+  assert.equal(env.state().bots.b.pendingModelChange.status, 'waiting')
+  old.status = 'idle'
+  await until(() => env.archived.some(([sid]) => sid === 'b'), 'old part retired')
+  assert.equal(beforeMove?.status, 'awaiting_host', 'receipt is durable before maintenance permits intake or part transfer')
+  assert.equal(beforeMove.payload.sessionId, 'b')
+  const dest = env.state().bots.b.sessionId
+  const moved = env.agentOf(dest).calls.filter(([, message]) => message.source?.exchangeId === id)
+  assert.equal(moved.length, 1)
+  const message = moved[0][1]
+  assert.ok(message.source.externalPeerReceipt)
+  const before = env.rt.coordination.getExternalReceipt(id)
+  assert.equal(before.status, 'awaiting_host')
+  assert.equal(before.payload.sessionId, dest)
+  assert.equal(before.payload.messageId, message.id)
+  assert.equal(before.payload.route, 'local-acp-fake')
+  for (const listener of env.ctx.listeners.get('session/event') ?? []) {
+    if (listener.length >= 2) listener({ id: dest }, { type: 'user/message', data: message })
+  }
+  const row = env.rt.coordination.getExternalReceipt(id)
+  assert.equal(row.status, 'pending')
+  assert.equal(row.payload.hostSessionId, dest)
+  // The current coordination owner waits for all cold/live copies to be flushed.
+  await until(() => env.rt.coordination.deliveryStatus(id) === 'consumed', 'durable guarded host settlement')
+  assert.equal(env.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(env.rt.state.works?.[key], undefined)
+})
+
+test('a deferred selection cannot claim success when one member session refuses it', async (t) => {
+  const env = await start(t)
+  const old = env.agentOf('b')
+  old.status = 'running'
+  env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
   await env.call('update-bot', { id: 'b', model: CLI, changeEngine: true })
-  await settle()
+  const originalSelect = env.ctx.sessionController.selectModel
+  env.ctx.sessionController.selectModel = async request => {
+    if (request.sessionId === 'gb' && request.provider === 'local-acp-fake') throw new Error('synthetic group selection rejection')
+    return originalSelect(request)
+  }
+  old.status = 'idle'
+  await until(() => env.state().bots.b.pendingModelChange?.status === 'failed', 'visible failed selection')
+  assert.equal(env.state().bots.b.model, DS)
+  assert.equal(env.state().bots.b.appliedModel, DS)
+  assert.equal(env.selected.filter(([id]) => id === 'b').at(-1)[1], DS)
+  assert.equal(env.selected.filter(([id]) => id === 'gb2').at(-1)[1], DS)
   assert.deepEqual(env.created, [])
-  const input = createUserMessage({ content: [{ type: 'text', text: 'still needed' }], source: { kind: 'user' } })
-  const step = await env.preStep('b', [input], 2)
-  assert.deepEqual(step, { kind: 'reject' })
-  // A fresh part is made before the state names it.
-  await until(() => env.archived.some(([id]) => id === 'b'), 'the fresh part')
-  const fresh = env.state().bots.b.sessionId
-  await until(() => env.agentOf(fresh).calls.some(([, message]) => textOf(message) === 'still needed'), 'the carried input')
-  assert.match(env.handoffOf(fresh) ?? '', /./)
+  assert.match(await env.tool('list_bots', { bot: 'Writer' }, 'a'), /not applied .*pick the model again/i)
+})
+
+test('a real suspended synthetic ACP approval keeps the old route until its exact answer settles', async t => {
+  const env = await start(t, { saved: team({ b: { ...team().bots.b, model: CLI, appliedModel: CLI } }) })
+  env.lastRoute.set('b', { provider: 'local-acp-fake', model: 'default' })
+  const adapter = env.llm.routes.get('local-acp-fake')
+  const first = message('m1', 'ask-permission')
+  const options = { provider: 'local-acp-fake', model: 'default', sessionId: 'b', tools: [], signal: AbortSignal.timeout(15_000) }
+  let card
+  let finish
+  for await (const chunk of adapter.stream({ ...options, messages: [first] })) {
+    if (chunk.type === 'block-end' && chunk.block?.name === 'approve_agent_action') card = chunk.block
+    if (chunk.type === 'finish') finish = chunk.reason
+  }
+  assert.equal(finish.kind, 'tool-calls')
+  assert.ok(card, 'the synthetic ACP is suspended on its approval')
+  assert.equal(env.rt.localAgentBusy('b'), true)
+  assert.equal(env.agentOf('b').status, 'idle', 'the wrapper can report idle while the CLI is suspended')
+  const result = await env.call('update-bot', { id: 'b', model: DS, changeEngine: true })
+  assert.equal(result.ok, true)
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  assert.equal(env.state().bots.b.model, CLI)
+  assert.equal(env.state().bots.b.pendingModelChange.status, 'waiting')
+  const answer = { id: 'm2', role: 'tool', content: [{ type: 'text', text: 'denied' }], toolCallId: card.id, isError: true, source: { kind: 'tool', callId: card.id } }
+  let text = ''
+  for await (const chunk of adapter.stream({ ...options, messages: [first, answer] })) {
+    if (chunk.type === 'text-delta') text += chunk.text
+    if (chunk.type === 'finish') finish = chunk.reason
+  }
+  assert.equal(finish.kind, 'stop')
+  assert.match(text, /denied|cancelled/i)
+  assert.equal(env.rt.localAgentBusy('b'), false)
+  await until(() => env.state().bots.b.model === DS && env.state().bots.b.pendingModelChange === undefined, 'deferred native model')
+  await until(() => env.archived.some(([id]) => id === 'b'), 'old ACP part archived after confirmation')
+})
+
+test('an explicit stop releases a suspended CLI before the deferred selection advances', async t => {
+  const env = await start(t, { saved: team({ b: { ...team().bots.b, model: CLI, appliedModel: CLI } }) })
+  env.lastRoute.set('b', { provider: 'local-acp-fake', model: 'default' })
+  const adapter = env.llm.routes.get('local-acp-fake')
+  const suspended = await send(adapter, 'b', [message('m1', 'ask-permission')])
+  assert.equal(suspended.finish.kind, 'tool-calls')
+  assert.equal(env.rt.localAgentBusy('b'), true)
+  await env.call('update-bot', { id: 'b', model: DS, changeEngine: true })
+  assert.equal(env.state().bots.b.pendingModelChange.status, 'waiting')
+  // This is the existing explicit local-session shutdown, not a cancellation
+  // requested by the deferred model change itself.
+  await env.rt.closeLocalAgentSession('b', 'user stopped synthetic turn')
+  assert.equal(env.rt.localAgentBusy('b'), false)
+  await until(() => env.state().bots.b.model === DS && env.state().bots.b.pendingModelChange === undefined, 'deferred model after explicit stop')
+  await until(() => env.archived.some(([id]) => id === 'b'), 'stopped CLI part archived')
+})
+
+for (const action of ['complete', 'stop']) test(`combined suspended ACP approval and pending switch: ${action}`, async t => {
+  const env = await start(t, { saved: team({ b: { ...team().bots.b, model: CLI, appliedModel: CLI } }) })
+  env.lastRoute.set('b', { provider: 'local-acp-fake', model: 'default' })
+  const adapter = env.llm.routes.get('local-acp-fake')
+  // Actual synthetic stdio ACP, card and adapter; only the unused network MCP
+  // listener is omitted for the strict socket-free diagnostic gate.
+  adapter.ensureMcp = async () => undefined
+  const first = message('initial-card', 'ask-permission')
+  const options = { provider: 'local-acp-fake', model: 'default', sessionId: 'b', tools: [], signal: AbortSignal.timeout(10000) }
+  let card
+  let finish
+  for await (const chunk of adapter.stream({ ...options, messages: [first] })) {
+    if (chunk.type === 'block-end' && chunk.block?.name === 'approve_agent_action') card = chunk.block
+    if (chunk.type === 'finish') finish = chunk.reason
+  }
+  assert.equal(finish.kind, 'tool-calls')
+  assert.ok(card)
+  assert.equal((await env.call('update-bot', { id: 'b', model: DS, changeEngine: true })).ok, true)
+  const key = `switch-card-${action}`, id = `reply:${key}`
+  const work = env.rt.openWork(key, { from: 'b', to: 'a', goal: 'Synthetic result while approval waits' })
+  assert.equal(answerSender(env.rt, 'a', { senderSessionId: 'b', exchangeId: key, workRef: work.ref }, 'RESULT-WHILE-SWITCH-WAITS'), true)
+  await until(() => env.agentOf('b').calls.some(([, msg]) => msg.source?.exchangeId === id), 'waking peer result')
+  const received = env.agentOf('b').calls.find(([, msg]) => msg.source?.exchangeId === id)[1]
+  for (const listener of env.ctx.listeners.get('session/event') ?? []) {
+    if (listener.length >= 2) listener({ id: 'b' }, { type: 'user/message', data: received })
+  }
+  assert.equal(env.rt.coordination.getExternalReceipt(id).status, 'pending')
+  assert.equal(env.rt.localAgentBusy('b'), true)
+  await assert.rejects(send(adapter, 'b', [first, received]), error => error.code === 'LOCAL_AGENT_BUSY')
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  assert.equal(env.state().bots.b.pendingModelChange.status, 'waiting')
+  assert.equal(env.state().bots.b.model, CLI)
+  if (action === 'complete') {
+    const answer = { id: 'decision', role: 'tool', content: [{ type: 'text', text: 'denied' }], toolCallId: card.id, isError: true, source: { kind: 'tool', callId: card.id } }
+    const completed = await send(adapter, 'b', [first, received, answer])
+    assert.equal(completed.finish.kind, 'stop')
+    assert.equal(env.rt.coordination.getExternalReceipt(id).status, 'confirmed')
+  } else {
+    await env.rt.closeLocalAgentSession('b', 'synthetic explicit stop')
+    assert.equal(env.rt.coordination.getExternalReceipt(id).status, 'pending')
+  }
+  await until(() => env.state().bots.b.model === DS && env.state().bots.b.pendingModelChange === undefined, 'safe native selection')
+  await until(() => env.archived.some(([sid]) => sid === 'b'), 'old ACP part archived')
+  const dest = env.state().bots.b.sessionId
+  env.rt.observeExternalReceiptRoute(dest, 'ds')
+  assert.equal(env.rt.coordination.getExternalReceipt(id).status, action === 'complete' ? 'confirmed' : 'held')
+  assert.equal(env.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(env.agentOf('b').calls.filter(([, msg]) => msg.source?.exchangeId === id).length, 1)
+  assert.equal(env.agentOf(dest).calls.filter(([, msg]) => msg.source?.exchangeId === id).length, 0)
+})
+
+test('latest pending request supersedes an earlier one, including a request to keep the old route', async (t) => {
+  const env = await start(t)
+  const old = env.agentOf('b')
+  old.status = 'running'
+  env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
+  assert.equal((await env.call('update-bot', { id: 'b', model: CLI, changeEngine: true })).ok, true)
+  assert.equal((await env.call('update-bot', { id: 'b', model: CLI2, changeEngine: true })).ok, true)
+  assert.equal((await env.call('update-bot', { id: 'b', model: DS })).ok, true)
+  assert.equal(env.state().bots.b.pendingModelChange.patch.model, DS)
+  old.status = 'idle'
+  await until(() => env.state().bots.b.pendingModelChange === undefined, 'last pending request applied')
+  assert.equal(env.state().bots.b.model, DS)
+  assert.deepEqual(env.created, [])
+  assert.ok(env.selected.every(([, ref]) => ref !== CLI && ref !== CLI2))
+})
+
+test('pending model change saved before restart waits for recovered cards then applies', async (t) => {
+  const saved = team()
+  saved.bots.b.pendingModelChange = { patch: { model: CLI, changeEngine: true }, status: 'waiting', requestedAt: 1 }
+  saved.questions.b = { id: 'retained-question', callId: 'retained-call', question: 'Synthetic?' }
+  const env = await start(t, { saved })
+  env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  assert.equal(env.state().bots.b.model, DS)
+  assert.equal(env.rt.state.questions.b.callId, 'retained-call')
+  delete env.rt.state.questions.b
+  await until(() => env.state().bots.b.model === CLI && env.state().bots.b.pendingModelChange === undefined, 'restored intent applied')
 })
 
 test('coming back to the same run mode moves on again, in both directions', async (t) => {
@@ -886,4 +1113,549 @@ test('only prefixed routes count as local agents on the page', () => {
   assert.deepEqual(badgeOf('local-codex-cli'), ['CX', 'green'])
   assert.deepEqual(badgeOf('local-acp-a1'), ['AC', 'rose'])
   assert.equal(badgeOf('codex-cli'), undefined)
+})
+
+// Independent synthetic controls; appended only in review test overlay.
+test('independent: retrying desired model during an actual old-route turn waits', async t => {
+  const env = await start(t)
+  await env.rt.syncModels()
+  // Simulate a previously recorded preference with a partial/failed selection:
+  // the actual physical run is still native, despite the desired CLI preference.
+  const bot = env.rt.botOf('b')
+  bot.model = CLI
+  bot.appliedModel = DS
+  env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
+  const old = env.agentOf('b')
+  old.status = 'running'
+  const before = env.selected.length
+  const result = await env.call('update-bot', { id: 'b', model: CLI, changeEngine: true })
+  assert.equal(result.ok, true)
+  assert.deepEqual(env.selected.slice(before).filter(([id]) => id === 'b'), [], 'no new physical model selection during old-route turn')
+  assert.equal(bot.appliedModel, DS)
+  assert.equal(bot.pendingModelChange?.status, 'waiting')
+  old.status = 'idle'
+})
+
+test('independent: startup sync cannot advance a persisted applying switch past a recovered card', async t => {
+  const saved = team()
+  saved.bots.b.model = CLI
+  saved.bots.b.appliedModel = DS
+  // Crash after route preference is saved but before physical selectModel is confirmed.
+  saved.bots.b.pendingModelChange = { patch: { model: CLI, changeEngine: true }, status: 'applying', requestedAt: 1 }
+  saved.questions.b = { id: 'retained-question', callId: 'retained-call', question: 'Synthetic?' }
+  const env = await start(t, { saved })
+  env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
+  await env.rt.syncModels()
+  assert.equal(env.rt.state.questions.b.callId, 'retained-call')
+  assert.equal(env.rt.botOf('b').pendingModelChange?.status, 'applying')
+  assert.equal(env.rt.botOf('b').appliedModel, DS, 'startup sync must not advance the held old route')
+  assert.ok(!env.selected.some(([id, ref]) => id === 'b' && ref === CLI), 'held physical session must not select CLI')
+})
+
+test('independent: latest superseding pick waits for actual suspended ACP prompt to stop', async t => {
+  const env = await start(t, { saved: team({ b: { ...team().bots.b, model: CLI, appliedModel: CLI } }) })
+  env.lastRoute.set('b', { provider: 'local-acp-fake', model: 'default' })
+  const adapter = env.llm.routes.get('local-acp-fake')
+  // The synthetic approval peer does not consume team MCP; no listener is needed.
+  adapter.ensureMcp = async () => undefined
+  const first = message('independent-1', 'ask-permission')
+  const suspended = await send(adapter, 'b', [first])
+  assert.equal(suspended.finish.kind, 'tool-calls')
+  assert.equal(env.rt.localAgentBusy('b'), true)
+  await env.call('update-bot', { id: 'b', model: CLI2, changeEngine: true })
+  await env.call('update-bot', { id: 'b', model: DS, changeEngine: true })
+  assert.equal(env.rt.botOf('b').pendingModelChange.patch.model, DS)
+  assert.equal(env.rt.botOf('b').appliedModel, CLI)
+  await env.rt.closeLocalAgentSession('b', 'explicit synthetic stop')
+  await until(() => env.rt.botOf('b').model === DS && env.rt.botOf('b').pendingModelChange === undefined, 'latest selection')
+  assert.ok(!env.selected.some(([id, ref]) => id === 'b' && ref === CLI2))
+})
+
+test('independent: partial desired/applied mismatch cannot displace actual suspended ACP', async t => {
+  const env = await start(t, { saved: team({ b: { ...team().bots.b, model: CLI, appliedModel: CLI } }) })
+  await env.rt.syncModels()
+  env.lastRoute.set('b', { provider: 'local-acp-fake', model: 'default' })
+  const adapter = env.llm.routes.get('local-acp-fake')
+  adapter.ensureMcp = async () => undefined
+  const first = message('independent-2', 'ask-permission')
+  const suspended = await send(adapter, 'b', [first])
+  assert.equal(suspended.finish.kind, 'tool-calls')
+  assert.equal(env.rt.localAgentBusy('b'), true)
+  const bot = env.rt.botOf('b')
+  // A partial selection witness: the requested destination is native but the
+  // real old synthetic ACP operation still owns the pending approval.
+  bot.model = DS
+  const before = env.selected.length
+  const result = await env.call('update-bot', { id: 'b', model: DS })
+  assert.equal(result.ok, true)
+  assert.equal(env.rt.localAgentBusy('b'), true)
+  assert.deepEqual(env.selected.slice(before).filter(([id]) => id === 'b'), [], 'no physical route change during real suspended synthetic ACP')
+  assert.equal(bot.appliedModel, CLI)
+  assert.equal(bot.pendingModelChange?.status, 'waiting')
+})
+
+test('independent: applying recovery owns every physical selection and keeps the old card route', async t => {
+  const saved = team({ b: { ...team().bots.b, model: DS, appliedModel: CLI, tasks: [{ id: 'task-1', sessionId: 'bt', status: 'running' }] } })
+  saved.bots.b.pendingModelChange = { patch: { model: DS, changeEngine: true }, status: 'applying', requestedAt: 1 }
+  saved.questions.b = { id: 'retained-question', callId: 'retained-call', question: 'Synthetic?' }
+  const env = await start(t, { saved })
+  const bot = env.rt.botOf('b')
+  for (const id of ['b', 'gb', 'gb2', 'bt']) env.lastRoute.set(id, { provider: 'local-acp-fake', model: 'default' })
+  const before = env.selected.length
+  await env.rt.syncModels()
+  await env.rt.applyModel(bot, { force: true, requireAll: true })
+  await env.rt.reapplyModel(bot, 'b')
+  await env.rt.retryModel('b')
+  env.rt.dropCatalog()
+  await env.rt.syncModels()
+  assert.deepEqual(env.selected.slice(before).filter(([id]) => ['b', 'gb', 'gb2', 'bt'].includes(id)), [])
+  assert.equal(await env.rt.desiredModel(bot), CLI)
+  assert.equal(env.rt.engineOfBot(bot), 'local-acp-fake')
+  assert.equal(env.rt.isLocalAgentSession('b'), true)
+  assert.equal(await env.preStep('b', [], 2, { provider: 'local-acp-fake', model: 'default' }), 'next')
+  assert.equal(env.rt.state.questions.b.callId, 'retained-call')
+  assert.equal(bot.appliedModel, CLI)
+  // A persisted 'applying' record is not a live selection capability.
+  await env.rt.applyModel(bot, { force: true, pendingModelChange: bot.pendingModelChange })
+  await assert.rejects(env.rt.selectSessionModel('b', { provider: 'ds', model: 'flash' }, { force: true }), /safe turn boundary/)
+  assert.deepEqual(env.selected.slice(before).filter(([id]) => id === 'b'), [])
+  delete env.rt.state.questions.b
+  await until(() => bot.pendingModelChange === undefined && bot.appliedModel === DS, 'recovered pending selection')
+  assert.ok(env.selected.some(([id, ref]) => id === 'b' && ref === DS))
+})
+
+test('independent: same desired destination waits for a partially selected group session', async t => {
+  const env = await start(t)
+  await env.rt.syncModels()
+  const bot = env.rt.botOf('b')
+  env.agentOf('gb').status = 'running'
+  env.lastRoute.set('gb', { provider: 'local-acp-fake', model: 'default' })
+  const before = env.selected.length
+  const result = await env.call('update-bot', { id: 'b', model: DS })
+  assert.equal(result.ok, true)
+  assert.equal(bot.pendingModelChange?.status, 'waiting')
+  assert.deepEqual(env.selected.slice(before), [])
+  env.agentOf('gb').status = 'idle'
+  await until(() => bot.pendingModelChange === undefined, 'group part became idle')
+})
+
+test('independent: a partially applied member ACP card keeps its physical route and exact answer', async t => {
+  const env = await start(t)
+  await env.rt.syncModels()
+  env.lastRoute.set('gb', { provider: 'local-acp-fake', model: 'default' })
+  const adapter = env.llm.routes.get('local-acp-fake')
+  adapter.ensureMcp = async () => undefined
+  const first = message('member-input', 'ask-permission')
+  const options = { provider: 'local-acp-fake', model: 'default', sessionId: 'gb', tools: [], signal: AbortSignal.timeout(15_000) }
+  let card
+  for await (const chunk of adapter.stream({ ...options, messages: [first] })) {
+    if (chunk.type === 'block-end' && chunk.block?.name === 'approve_agent_action') card = chunk.block
+  }
+  assert.ok(card)
+  assert.equal(env.rt.localAgentBusy('gb'), true)
+  const before = env.selected.length
+  assert.equal((await env.call('update-bot', { id: 'b', model: DS })).ok, true)
+  assert.equal(env.rt.botOf('b').pendingModelChange?.status, 'waiting')
+  assert.equal(env.rt.isLocalAgentSession('gb'), true)
+  assert.equal(await env.preStep('gb', [], 2, { provider: 'local-acp-fake', model: 'default' }), 'next')
+  assert.deepEqual(env.selected.slice(before), [])
+  const answer = { id: 'member-answer', role: 'tool', content: [{ type: 'text', text: 'denied' }], toolCallId: card.id, isError: true, source: { kind: 'tool', callId: card.id } }
+  let finish
+  for await (const chunk of adapter.stream({ ...options, messages: [first, answer] })) if (chunk.type === 'finish') finish = chunk.reason
+  assert.equal(finish.kind, 'stop')
+  await until(() => env.rt.botOf('b').pendingModelChange === undefined, 'member card answered before model selection')
+  assert.equal(env.rt.botOf('b').appliedModel, DS)
+})
+
+test('independent: persisted in-flight change recovers under the boundary and rolls back a partial failure', async t => {
+  const initial = await start(t)
+  await initial.rt.syncModels()
+  let applyingSnapshot
+  const select = initial.ctx.sessionController.selectModel
+  initial.ctx.sessionController.selectModel = async request => {
+    if (request.sessionId === 'b' && request.provider === 'local-acp-fake') applyingSnapshot = initial.state()
+    return select(request)
+  }
+  assert.equal((await initial.call('update-bot', { id: 'b', model: CLI, changeEngine: true })).ok, true)
+  assert.equal(applyingSnapshot.bots.b.pendingModelChange.status, 'applying')
+  assert.equal(applyingSnapshot.bots.b.model, CLI)
+  assert.equal(applyingSnapshot.bots.b.appliedModel, DS)
+  assert.equal(applyingSnapshot.bots.b.pendingModelChange.previousRoute.model, DS)
+  // Reconstruct the host from the exact state observed before the first write.
+  applyingSnapshot.questions.b = { id: 'recovered', callId: 'recovered-call', question: 'Synthetic?' }
+  const recovered = await start(t, { saved: applyingSnapshot })
+  const bot = recovered.rt.botOf('b')
+  await recovered.rt.syncModels()
+  assert.equal(bot.appliedModel, DS)
+  assert.ok(!recovered.selected.some(([id, ref]) => id === 'b' && ref === CLI))
+  const resumedSelect = recovered.ctx.sessionController.selectModel
+  recovered.ctx.sessionController.selectModel = async request => {
+    if (request.sessionId === 'gb' && request.provider === 'local-acp-fake') throw new Error('synthetic partial failure')
+    return resumedSelect(request)
+  }
+  delete recovered.rt.state.questions.b
+  await until(() => bot.pendingModelChange?.status === 'failed', 'failed recovered selection')
+  assert.equal(bot.model, DS)
+  assert.equal(bot.appliedModel, DS)
+  for (const id of ['b', 'gb', 'gb2']) assert.equal(recovered.selected.filter(([sid]) => sid === id).at(-1)[1], DS)
+  const before = recovered.selected.length
+  await recovered.rt.reapplyModel(bot, 'gb')
+  recovered.rt.dropCatalog()
+  await recovered.rt.syncModels()
+  assert.deepEqual(recovered.selected.slice(before).filter(([id]) => ['b', 'gb', 'gb2'].includes(id)), [])
+  assert.equal(bot.pendingModelChange.status, 'failed')
+})
+
+test('independent: a verified idle same-model request makes no physical selection write', async t => {
+  const env = await start(t)
+  await env.rt.syncModels()
+  for (const id of ['b', 'gb', 'gb2']) env.agentOf(id).model = { current: () => ({ provider: 'ds', model: 'flash' }) }
+  const before = env.selected.length
+  const result = await env.call('update-bot', { id: 'b', model: DS })
+  assert.equal(result.ok, true)
+  assert.equal(env.rt.botOf('b').pendingModelChange, undefined)
+  assert.deepEqual(env.selected.slice(before).filter(([id]) => ['b', 'gb', 'gb2'].includes(id)), [])
+})
+
+// Combined SSR/receipt integration controls.
+test('combined same desired ACP retry preserves queued native receipt boundary', async t => {
+  const env = await start(t)
+  env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
+  const old = env.agentOf('b')
+  old.status = 'running'
+  const normal = old.followup.bind(old)
+  old.followup = message => { normal(message); old.inbox.nextTurn.push(message) }
+  const key = 'native-before-switch-retry', id = `reply:${key}`
+  const work = env.rt.openWork(key, { from: 'b', to: 'a', goal: 'Synthetic queued result' })
+  assert.equal(answerSender(env.rt, 'a', { senderSessionId: 'b', exchangeId: key, workRef: work.ref }, 'RESULT-NATIVE-BEFORE-SWITCH'), true)
+  await until(() => old.inbox.nextTurn.some(message => message.source?.exchangeId === id), 'native peer result queued')
+  assert.equal(env.rt.coordination.getExternalReceipt(id), undefined)
+  assert.equal(env.rt.coordination.deliveryStatus(id), 'enqueued')
+  let beforeMove
+  const forward = env.rt.followEngine
+  env.rt.followEngine = botId => {
+    beforeMove = env.rt.coordination.getExternalReceipt(id)
+    return forward(botId)
+  }
+  // Preference already persisted, but the actual old native part still owns the turn.
+  const bot = env.rt.botOf('b')
+  bot.model = CLI
+  const priorSelections = env.selected.length
+  const result = await env.call('update-bot', { id: 'b', model: CLI })
+  assert.deepEqual(env.selected.slice(priorSelections), [])
+  assert.equal(bot.appliedModel, DS)
+  assert.equal(env.rt.coordination.getExternalReceipt(id), undefined)
+  assert.equal(result.ok, true)
+  assert.equal(env.state().bots.b.pendingModelChange.status, 'waiting')
+  old.status = 'idle'
+  await until(() => env.archived.some(([sid]) => sid === 'b'), 'old part retired')
+  assert.equal(beforeMove?.status, 'awaiting_host', 'receipt is durable before maintenance permits intake or part transfer')
+  assert.equal(beforeMove.payload.sessionId, 'b')
+  const dest = env.state().bots.b.sessionId
+  const moved = env.agentOf(dest).calls.filter(([, message]) => message.source?.exchangeId === id)
+  assert.equal(moved.length, 1)
+  const message = moved[0][1]
+  assert.ok(message.source.externalPeerReceipt)
+  const before = env.rt.coordination.getExternalReceipt(id)
+  assert.equal(before.status, 'awaiting_host')
+  assert.equal(before.payload.sessionId, dest)
+  assert.equal(before.payload.messageId, message.id)
+  assert.equal(before.payload.route, 'local-acp-fake')
+  for (const listener of env.ctx.listeners.get('session/event') ?? []) {
+    if (listener.length >= 2) listener({ id: dest }, { type: 'user/message', data: message })
+  }
+  const row = env.rt.coordination.getExternalReceipt(id)
+  assert.equal(row.status, 'pending')
+  assert.equal(row.payload.hostSessionId, dest)
+  // The current coordination owner waits for all cold/live copies to be flushed.
+  await until(() => env.rt.coordination.deliveryStatus(id) === 'consumed', 'durable guarded host settlement')
+  assert.equal(env.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(env.rt.state.works?.[key], undefined)
+})
+
+test('combined restored applying intent waits for card and registers queued native receipt', async t => {
+  const saved = team()
+  saved.bots.b.model = CLI
+  saved.bots.b.appliedModel = DS
+  saved.bots.b.pendingModelChange = { patch: { model: CLI, changeEngine: true }, status: 'applying', requestedAt: 1 }
+  saved.questions.b = { id: 'synthetic-old-card', callId: 'old-call', question: 'Synthetic?' }
+  const env = await start(t, { saved })
+  env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
+  const old = env.agentOf('b')
+  old.status = 'running'
+  const normal = old.followup.bind(old)
+  old.followup = message => { normal(message); old.inbox.nextTurn.push(message) }
+  const key = 'native-before-switch-restored', id = `reply:${key}`
+  const work = env.rt.openWork(key, { from: 'b', to: 'a', goal: 'Synthetic queued result' })
+  assert.equal(answerSender(env.rt, 'a', { senderSessionId: 'b', exchangeId: key, workRef: work.ref }, 'RESULT-NATIVE-BEFORE-SWITCH'), true)
+  await until(() => old.inbox.nextTurn.some(message => message.source?.exchangeId === id), 'native peer result queued')
+  assert.equal(env.rt.coordination.getExternalReceipt(id), undefined)
+  assert.equal(env.rt.coordination.deliveryStatus(id), 'enqueued')
+  let beforeMove
+  const forward = env.rt.followEngine
+  env.rt.followEngine = botId => {
+    beforeMove = env.rt.coordination.getExternalReceipt(id)
+    return forward(botId)
+  }
+  const priorSelections = env.selected.length
+  await env.rt.syncModels()
+  assert.equal(env.rt.botOf('b').appliedModel, DS)
+  assert.ok(!env.selected.slice(priorSelections).some(([sid]) => ['b','gb','gb2'].includes(sid)))
+  assert.equal(env.rt.state.questions.b.callId, 'old-call')
+  assert.equal(env.rt.coordination.getExternalReceipt(id), undefined)
+  old.status = 'idle'
+  delete env.rt.state.questions.b
+  await until(() => env.archived.some(([sid]) => sid === 'b'), 'old part retired')
+  assert.equal(beforeMove?.status, 'awaiting_host', 'receipt is durable before maintenance permits intake or part transfer')
+  assert.equal(beforeMove.payload.sessionId, 'b')
+  const dest = env.state().bots.b.sessionId
+  const moved = env.agentOf(dest).calls.filter(([, message]) => message.source?.exchangeId === id)
+  assert.equal(moved.length, 1)
+  const message = moved[0][1]
+  assert.ok(message.source.externalPeerReceipt)
+  const before = env.rt.coordination.getExternalReceipt(id)
+  assert.equal(before.status, 'awaiting_host')
+  assert.equal(before.payload.sessionId, dest)
+  assert.equal(before.payload.messageId, message.id)
+  assert.equal(before.payload.route, 'local-acp-fake')
+  for (const listener of env.ctx.listeners.get('session/event') ?? []) {
+    if (listener.length >= 2) listener({ id: dest }, { type: 'user/message', data: message })
+  }
+  const row = env.rt.coordination.getExternalReceipt(id)
+  assert.equal(row.status, 'pending')
+  assert.equal(row.payload.hostSessionId, dest)
+  // The current coordination owner waits for all cold/live copies to be flushed.
+  await until(() => env.rt.coordination.deliveryStatus(id) === 'consumed', 'durable guarded host settlement')
+  assert.equal(env.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(env.rt.state.works?.[key], undefined)
+})
+
+test('combined same desired native retry keeps old ACP receipt and card owner', async t => {
+  const action = 'complete'
+  const env = await start(t, { saved: team({ b: { ...team().bots.b, model: CLI, appliedModel: CLI } }) })
+  env.lastRoute.set('b', { provider: 'local-acp-fake', model: 'default' })
+  const adapter = env.llm.routes.get('local-acp-fake')
+  // Actual synthetic stdio ACP, card and adapter; only the unused network MCP
+  // listener is omitted for the strict socket-free diagnostic gate.
+  adapter.ensureMcp = async () => undefined
+  const first = message('initial-card', 'ask-permission')
+  const options = { provider: 'local-acp-fake', model: 'default', sessionId: 'b', tools: [], signal: AbortSignal.timeout(10000) }
+  let card
+  let finish
+  for await (const chunk of adapter.stream({ ...options, messages: [first] })) {
+    if (chunk.type === 'block-end' && chunk.block?.name === 'approve_agent_action') card = chunk.block
+    if (chunk.type === 'finish') finish = chunk.reason
+  }
+  assert.equal(finish.kind, 'tool-calls')
+  assert.ok(card)
+  const bot = env.rt.botOf('b')
+  bot.model = DS
+  const before = env.selected.length
+  assert.equal((await env.call('update-bot', { id: 'b', model: DS })).ok, true)
+  assert.deepEqual(env.selected.slice(before), [])
+  assert.equal(bot.appliedModel, CLI)
+  const key = 'switch-card-mismatch', id = `reply:${key}`
+  const work = env.rt.openWork(key, { from: 'b', to: 'a', goal: 'Synthetic result while approval waits' })
+  assert.equal(answerSender(env.rt, 'a', { senderSessionId: 'b', exchangeId: key, workRef: work.ref }, 'RESULT-WHILE-SWITCH-WAITS'), true)
+  await until(() => env.agentOf('b').calls.some(([, msg]) => msg.source?.exchangeId === id), 'waking peer result')
+  const received = env.agentOf('b').calls.find(([, msg]) => msg.source?.exchangeId === id)[1]
+  for (const listener of env.ctx.listeners.get('session/event') ?? []) {
+    if (listener.length >= 2) listener({ id: 'b' }, { type: 'user/message', data: received })
+  }
+  assert.equal(env.rt.coordination.getExternalReceipt(id).status, 'pending')
+  assert.equal(env.rt.localAgentBusy('b'), true)
+  await assert.rejects(send(adapter, 'b', [first, received]), error => error.code === 'LOCAL_AGENT_BUSY')
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  assert.equal(env.state().bots.b.pendingModelChange.status, 'waiting')
+  assert.equal(env.state().bots.b.appliedModel, CLI)
+  if (action === 'complete') {
+    const answer = { id: 'decision', role: 'tool', content: [{ type: 'text', text: 'denied' }], toolCallId: card.id, isError: true, source: { kind: 'tool', callId: card.id } }
+    const completed = await send(adapter, 'b', [first, received, answer])
+    assert.equal(completed.finish.kind, 'stop')
+    assert.equal(env.rt.coordination.getExternalReceipt(id).status, 'confirmed')
+  } else {
+    await env.rt.closeLocalAgentSession('b', 'synthetic explicit stop')
+    assert.equal(env.rt.coordination.getExternalReceipt(id).status, 'pending')
+  }
+  await until(() => env.state().bots.b.model === DS && env.state().bots.b.pendingModelChange === undefined, 'safe native selection')
+  await until(() => env.archived.some(([sid]) => sid === 'b'), 'old ACP part archived')
+  const dest = env.state().bots.b.sessionId
+  env.rt.observeExternalReceiptRoute(dest, 'ds')
+  assert.equal(env.rt.coordination.getExternalReceipt(id).status, action === 'complete' ? 'confirmed' : 'held')
+  assert.equal(env.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(env.agentOf('b').calls.filter(([, msg]) => msg.source?.exchangeId === id).length, 1)
+  assert.equal(env.agentOf(dest).calls.filter(([, msg]) => msg.source?.exchangeId === id).length, 0)
+})
+
+
+// Independent review controls for recovery of the legacy desired/applied mismatch
+// without a pendingModelChange record (e.g. the prior application format).
+test('final review: ordinary sync cannot advance legacy desired ACP while native turn runs', async t => {
+  const env = await start(t)
+  await env.rt.syncModels()
+  const bot = env.rt.botOf('b')
+  env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
+  env.agentOf('b').status = 'running'
+  bot.model = CLI
+  assert.equal(bot.appliedModel, DS)
+  assert.equal(bot.pendingModelChange, undefined)
+  const before = env.selected.length
+  await env.rt.syncModels()
+  assert.deepEqual(env.selected.slice(before).filter(([id]) => id === 'b'), [], 'ordinary sync must leave the actual running native route alone')
+  assert.equal(bot.appliedModel, DS)
+})
+
+test('final review: ordinary sync cannot advance legacy desired native route while old ACP card waits', async t => {
+  const env = await start(t, { saved: team({ b: { ...team().bots.b, model: CLI, appliedModel: CLI } }) })
+  await env.rt.syncModels()
+  env.lastRoute.set('b', { provider: 'local-acp-fake', model: 'default' })
+  const adapter = env.llm.routes.get('local-acp-fake')
+  adapter.ensureMcp = async () => undefined
+  const first = message('final-review-card', 'ask-permission')
+  const suspended = await send(adapter, 'b', [first])
+  assert.equal(suspended.finish.kind, 'tool-calls')
+  assert.equal(env.rt.localAgentBusy('b'), true)
+  const bot = env.rt.botOf('b')
+  bot.model = DS
+  assert.equal(bot.appliedModel, CLI)
+  assert.equal(bot.pendingModelChange, undefined)
+  const before = env.selected.length
+  await env.rt.syncModels()
+  assert.equal(env.rt.localAgentBusy('b'), true)
+  assert.deepEqual(env.selected.slice(before).filter(([id]) => id === 'b'), [], 'ordinary sync must not write native model while actual ACP approval remains suspended')
+  assert.equal(bot.appliedModel, CLI)
+})
+
+test('final review: startup sync fences a saved legacy partial selection without intent', async t => {
+  const saved = team({ b: { ...team().bots.b, model: CLI, appliedModel: DS } })
+  saved.questions.b = { id: 'legacy-question', callId: 'legacy-call', question: 'Synthetic?' }
+  const env = await start(t, { saved })
+  env.lastRoute.set('b', { provider: 'ds', model: 'flash' })
+  await env.rt.syncModels()
+  assert.equal(env.rt.state.questions.b.callId, 'legacy-call')
+  assert.ok(!env.selected.some(([id, ref]) => id === 'b' && ref === CLI), 'legacy saved mismatch with recovered card must not write destination')
+  assert.equal(env.rt.botOf('b').appliedModel, DS)
+})
+
+for (const [oldRef, nextRef] of [[DS, CLI], [CLI, DS]]) {
+  test(`legacy route matrix: ${oldRef} -> ${nextRef} is held across every ordinary selection entry`, async t => {
+    const env = await start(t, { saved: team({ b: { ...team().bots.b, model: oldRef, appliedModel: oldRef } }) })
+    await env.rt.syncModels()
+    const bot = env.rt.botOf('b')
+    const [oldProvider, oldModel] = oldRef.split('/')
+    const [newProvider, newModel] = nextRef.split('/')
+    env.agentOf('b').model = { current: () => ({ provider: oldProvider, model: oldModel }) }
+    env.agentOf('b').status = 'running'
+    env.lastRoute.set('b', { provider: oldProvider, model: oldModel })
+    bot.model = nextRef
+    const before = env.selected.length
+    assert.equal(await env.rt.desiredModel(bot), oldRef, 'effective route before sync')
+    assert.equal(env.rt.localAgentOf(bot), oldRef === CLI ? CLI : undefined)
+    await assert.rejects(env.rt.selectSessionModel('b', { provider: newProvider, model: newModel }, { force: true }), /safe turn boundary/)
+    assert.equal(bot.pendingModelChange?.status, 'failed')
+    assert.equal(env.state().bots.b.pendingModelChange?.status, 'failed')
+    await env.rt.applyModel(bot, { force: true, requireAll: true })
+    await env.rt.reapplyModel(bot, 'b')
+    await env.rt.retryModel('b')
+    env.rt.dropCatalog()
+    await env.rt.syncModels()
+    assert.deepEqual(env.selected.slice(before).filter(([id]) => ['b', 'gb', 'gb2'].includes(id)), [])
+    assert.equal(bot.appliedModel, oldRef)
+    env.agentOf('b').status = 'idle'
+    await env.rt.syncModels()
+    assert.equal(bot.pendingModelChange?.status, 'failed', 'idle alone cannot authorize a legacy destination')
+    const result = await env.call('update-bot', { id: 'b', model: nextRef, changeEngine: true })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    await until(() => bot.pendingModelChange === undefined && bot.appliedModel === nextRef, 'explicitly confirmed model selection')
+  })
+}
+
+for (const sessionId of ['gb', 'bt']) {
+  test(`legacy route matrix: actual ${sessionId} engine disagreement blocks ordinary sync for the whole Bot`, async t => {
+    const env = await start(t)
+    await env.rt.syncModels()
+    const bot = env.rt.botOf('b')
+    // This is a live task, not an interrupted pre-start thread that recovery may close.
+    bot.tasks = [{ id: 'task-1', title: 'Synthetic work', sessionId: 'bt', status: 'running' }]
+    env.rt.taskOwners.set('bt', { botId: 'b', taskId: 'task-1' })
+    const old = { provider: 'local-acp-fake', model: 'default' }
+    env.agentOf(sessionId).model = { current: () => old }
+    env.agentOf(sessionId).status = 'running'
+    env.lastRoute.set(sessionId, old)
+    env.rt.state.sessionModelSelections ??= {}
+    env.rt.state.sessionModelSelections[sessionId] = { requested: old, resolved: old }
+    const before = env.selected.length
+    await env.rt.applyModel(bot, { force: true, requireAll: true })
+    assert.equal(bot.pendingModelChange?.status, 'failed')
+    assert.equal(bot.appliedModel, DS)
+    assert.equal(env.rt.isLocalAgentSession(sessionId), true)
+    assert.deepEqual(env.selected.slice(before).filter(([id]) => ['b', 'gb', 'gb2', 'bt'].includes(id)), [])
+    await assert.rejects(env.rt.selectSessionModel(sessionId, { provider: 'ds', model: 'flash' }, { force: true }), /safe turn boundary/)
+    env.agentOf(sessionId).status = 'idle'
+    await env.tool('update_bot', { model: DS }, 'b')
+    assert.equal(bot.pendingModelChange?.status, 'failed', 'Bot retry does not authorize an inconsistent physical engine')
+    assert.deepEqual(env.selected.slice(before).filter(([id]) => ['b', 'gb', 'gb2', 'bt'].includes(id)), [])
+  })
+}
+
+for (const knownModel of [CLI, DS]) test(`legacy route matrix: suspended member approval on ${knownModel} metadata can answer before sync`, async t => {
+  const env = await start(t, { saved: team({ b: { ...team().bots.b, model: knownModel, appliedModel: knownModel } }) })
+  await env.rt.syncModels()
+  const adapter = env.llm.routes.get('local-acp-fake')
+  adapter.ensureMcp = async () => undefined
+  const first = message('legacy-member-card', 'ask-permission')
+  const options = { provider: 'local-acp-fake', model: 'default', sessionId: 'gb', tools: [], signal: AbortSignal.timeout(15_000) }
+  let card
+  for await (const chunk of adapter.stream({ ...options, messages: [first] })) if (chunk.type === 'block-end' && chunk.block?.name === 'approve_agent_action') card = chunk.block
+  assert.ok(card)
+  const bot = env.rt.botOf('b')
+  bot.model = DS
+  assert.equal(env.rt.isLocalAgentSession('gb'), true)
+  const before = env.selected.length
+  assert.equal(await env.preStep('gb', [], 2, { provider: 'local-acp-fake', model: 'default' }), 'next')
+  await env.rt.syncModels()
+  assert.equal(bot.pendingModelChange?.status, 'failed')
+  const answer = { id: 'legacy-member-answer', role: 'tool', content: [{ type: 'text', text: 'denied' }], toolCallId: card.id, isError: true, source: { kind: 'tool', callId: card.id } }
+  let finish
+  for await (const chunk of adapter.stream({ ...options, messages: [first, answer] })) if (chunk.type === 'finish') finish = chunk.reason
+  assert.equal(finish.kind, 'stop')
+  assert.equal(bot.pendingModelChange?.status, 'failed')
+  assert.equal(bot.appliedModel, knownModel)
+  assert.deepEqual(env.selected.slice(before).filter(([id]) => ['b', 'gb', 'gb2'].includes(id)), [])
+})
+
+test('legacy route matrix: provider refusal cannot erase the confirmed CLI before fallback', async t => {
+  const env = await start(t, { saved: team({ b: { ...team().bots.b, model: CLI, appliedModel: CLI } }) })
+  await env.rt.syncModels()
+  const bot = env.rt.botOf('b')
+  env.agentOf('b').status = 'running'
+  env.lastRoute.set('b', { provider: 'local-acp-fake', model: 'default' })
+  const before = env.selected.length
+  await env.rt.routeRefused(CLI, bot)
+  assert.equal(bot.appliedModel, CLI)
+  assert.equal(bot.pendingModelChange?.status, 'failed')
+  assert.equal(await env.rt.desiredModel(bot), CLI)
+  assert.deepEqual(env.selected.slice(before).filter(([id]) => ['b', 'gb', 'gb2'].includes(id)), [])
+})
+
+test('legacy route matrix: restart and fresh part inherit only confirmed old engine', async t => {
+  const first = await start(t, { saved: team({ b: { ...team().bots.b, model: DS, appliedModel: CLI } }) })
+  await first.rt.syncModels()
+  const recovered = await start(t, { saved: first.state() })
+  await recovered.rt.syncModels()
+  const bot = recovered.rt.botOf('b')
+  assert.equal(bot.pendingModelChange?.status, 'failed')
+  assert.equal(bot.appliedModel, CLI)
+  assert.equal(await recovered.rt.desiredModel(bot), CLI)
+  const id = await recovered.rt.createSession('Fresh legacy group member', { bot })
+  const room = recovered.rt.roomOf('r1')
+  room.sessions.b = id
+  recovered.rt.groupOwners.set(id, { botId: 'b', roomId: room.id })
+  // A genuinely new DSH Session can have a different profile default before
+  // its first saved selection. It inherits the confirmed CLI, not the request.
+  recovered.agentOf(id).model = { current: () => ({ provider: 'ds', model: 'flash' }) }
+  await recovered.rt.selectSessionModel(id, { provider: 'local-acp-fake', model: 'default' })
+  assert.deepEqual(recovered.selected.filter(([sid]) => sid === id), [[id, CLI]])
+  await assert.rejects(recovered.rt.selectSessionModel(id, { provider: 'ds', model: 'flash' }, { force: true }), /safe turn boundary/)
+  assert.equal(bot.appliedModel, CLI)
 })

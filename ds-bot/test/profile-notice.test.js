@@ -35,6 +35,32 @@ function runtime(state) {
 
 const snapshot = state => JSON.parse(JSON.stringify(state))
 
+test('profile notice can use the fifteenth reservation, recovers once, and cannot exceed the shared task budget', async () => {
+  const state = {
+    bots: Object.fromEntries(['a', 'b'].map(id => [id, { id, sessionId: `own-${id}`, instructions: 'private instructions' }])),
+    rooms: { r: { members: ['a', 'b'], sessions: { a: 'group-a', b: 'group-b' } } },
+    botRouting: { events: {}, tasks: { 'task-a': 14 }, findings: {} },
+  }
+  const initial = runtime(state)
+  const notice = initial.stage('a')
+  assert.equal(notice?.ordinal, 15)
+  assert.equal(state.botRouting.tasks['task-a'], 15)
+  const persisted = snapshot(state)
+  const recovered = runtime(persisted)
+  await recovered.rt.recoverProfileNotices()
+  await recovered.rt.recoverProfileNotices()
+  assert.deepEqual(recovered.calls, ['own-a'])
+  const [message] = (await recovered.rt.resolveAgent('own-a')).inbox.nextTurn.splice(0)
+  assert.deepEqual(await recovered.admit('own-a', [message, message]), [message])
+  assert.deepEqual(await recovered.admit('own-a', [message]), [])
+  assert.equal(recovered.stage('a'), undefined, 'a sixteenth notice is not staged')
+  assert.equal(persisted.botRouting.tasks['task-a'], 15)
+  assert.deepEqual(persisted.profileNotices, {})
+  const again = runtime(snapshot(persisted))
+  await again.rt.recoverProfileNotices()
+  assert.deepEqual(again.calls, [])
+})
+
 for (const method of ['ensureCapabilities', 'resolveAgent']) {
   test(`profile notice restart isolates ${method} rejection, then sends the retained notice only once`, async () => {
     const state = {

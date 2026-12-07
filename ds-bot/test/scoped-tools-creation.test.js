@@ -90,8 +90,8 @@ const start = (team = TEAM, services = {}, globals = [], shared = {}) => {
         on: () => () => {},
       },
       status: 'idle',
-      followup() {},
-      steer() {},
+      followup(message) { if (shared.retainInbox) nextTurn.push(message) },
+      steer(message) { if (shared.retainInbox) nextStep.push(message) },
       inject() {},
       send(message, target) {
         ;(target === 'next-turn' ? nextTurn : nextStep).push(message)
@@ -371,6 +371,85 @@ function attachHostBuiltinFilters(root, host) {
   host.ctx.llm.stream = options => root.llm.stream(options)
 }
 
+// A model step's admission pins the registration (not just the definition/name).
+// Changing the Bot's requested route while the step is live must not revoke its
+// already-admitted common tools. The next step alone admits new route-only tools.
+for (const [from, to] of [
+  ['local-acp-agent-synthetic/default', 'mock-native/test'],
+  ['mock-native/test', 'local-acp-agent-synthetic/default'],
+  ['mock-native/test', 'mock-native/other'],
+  ['local-acp-agent-synthetic/default', 'local-acp-agent-synthetic/other'],
+]) {
+  test(`real DSH step keeps admitted delegation across ${from} -> ${to}`, async (t) => {
+    const team = structuredClone(TEAM)
+    team.bots.b.model = from
+    team.bots.c = { id: 'c', name: 'Coder', role: 'Code', sessionId: 'c', createdAt: 3 }
+    const host = start(team)
+    t.after(host.stop)
+    await host.call('state', {})
+    const root = new Context()
+    t.after(() => root.fiber.dispose())
+    await mountAgentLoopTestDependencies(root)
+    class Adapter extends LlmAdapter {
+      async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } } }
+      async *stream() { yield { type: 'finish', reason: { kind: 'stop' } } }
+    }
+    root.llm.registerAdapter(['mock-native', 'local-acp-agent-synthetic'], new Adapter())
+    await mountAgentLoopTestHarness(root)
+    host.ctx.tools.schemas = agent => root.tools.schemas(agent)
+    root.tools.register({ name: 'mcp__synthetic__hidden', description: 'Hidden connector', parameters: { type: 'object', properties: {} }, output: { schema: { type: 'string' }, render: () => [] }, execute: () => 'not allowed' })
+    rt.connectorOffFor = id => id === 'b' ? ['mcp__synthetic__'] : []
+    rt.pluginDeniedRules = id => ({ scopedDenied: new Set(id === 'b' ? ['save_capability'] : []) })
+    const [provider, model] = from.split('/')
+    const agent = await root.agentLoop.create(SessionId('b'), { provider, model })
+    const created = host.ctx.listeners.get('agent/created').find(listener => String(listener).includes('hideBotUnusedTools(agent)'))
+    await created({ agent })
+    const goal = 'A'.repeat(6648)
+    const work = rt.openWork('w84-synthetic', { from: 'a', to: 'b', toSession: 'b', goal })
+    assert.equal(work.goal.length, 80)
+    const entry = rt.liveOf('b')
+    entry.info = { kind: 'ds-bot', role: 'request', exchangeId: 'w84-synthetic' }
+    const signal = new AbortController().signal
+    const admitted = await root.tools.resolve({ agent, modelSelection: { provider, model }, signal })
+    t.after(() => admitted.dispose())
+    const offered = new Set(root.tools.schemas(agent, admitted).map(def => def.name))
+    assert.ok(offered.has('delegate_work'))
+    assert.ok(offered.has('list_bots'))
+    assert.equal(offered.has('approve_agent_action'), from.startsWith('local-'))
+    assert.equal(offered.has('create_bot'), false)
+    const listed = await root.tools.execute({ agent, signal, toolSet: admitted, calls: [{ id: 'list', name: 'list_bots', arguments: {} }] })
+    assert.equal(listed.results[0].result.isError, false)
+    // Exercise tool registration after a confirmed route change, not an
+    // ambiguous desired/applied mismatch from a legacy profile.
+    rt.state.bots.b.model = to
+    rt.state.bots.b.appliedModel = to
+    rt.hideBotUnusedTools(agent)
+    const [nextProvider, nextModel] = to.split('/')
+    const next = await root.tools.resolve({ agent, modelSelection: { provider: nextProvider, model: nextModel }, signal })
+    t.after(() => next.dispose())
+    assert.equal(root.tools.schemas(agent, next).some(def => def.name === 'approve_agent_action'), to.startsWith('local-'))
+    assert.equal(root.tools.schemas(agent, admitted).some(def => def.name === 'approve_agent_action'), from.startsWith('local-') && to.startsWith('local-'))
+    for (const denied of ['create_bot', 'mcp__synthetic__hidden', 'save_capability']) {
+      assert.equal(offered.has(denied), false)
+      assert.equal(root.tools.schemas(agent, next).some(def => def.name === denied), false)
+      const blocked = await root.tools.execute({ agent, signal, toolSet: next, calls: [{ id: `deny-${denied}`, name: denied, arguments: {} }] })
+      assert.equal(blocked.results[0].result.error?.info?.code, 'UNKNOWN_TOOL')
+    }
+    if (!from.startsWith('local-') || !to.startsWith('local-')) {
+      const blocked = await root.tools.execute({ agent, signal, toolSet: admitted, calls: [{ id: 'deny-route', name: 'approve_agent_action', arguments: { action: 'Synthetic approval' } }] })
+      assert.equal(blocked.results[0].result.error?.info?.code, 'UNKNOWN_TOOL')
+    }
+    const sent = []
+    rt.deliver = async args => { sent.push(args); return args.exchangeId }
+    const batch = await root.tools.execute({ agent, signal, toolSet: admitted, calls: [{ id: 'delegate', name: 'delegate_work', arguments: { to: 'Coder', goal: 'Perform synthetic repair.' } }] })
+    const result = batch.results[0].result
+    assert.equal(result.isError, false, JSON.stringify(result))
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].text, 'Perform synthetic repair.')
+    assert.equal(rt.workStateOf('w84-synthetic'), 'open')
+  })
+}
+
 for (const main of [false, true]) {
   for (const group of [false, true]) {
     test(`real DSH ${group ? 'group' : 'own-chat'} turn freezes team-admin during ${main ? 'demotion' : 'promotion'}`, async (t) => {
@@ -568,6 +647,42 @@ test('team tool retries stop at a bound and are cleaned up with their scope', as
   assert.equal(attempts, unloaded)
 })
 
+test('a new engine receives bounded retries after an earlier registration outage without revoking common tools', async (t) => {
+  const host = start()
+  t.after(host.stop)
+  await host.call('state', {})
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const agent = host.agentOf('b')
+  const register = agent.ctx.tools.register
+  let failOld = true
+  let oldAttempts = 0
+  let newAttempts = 0
+  agent.ctx.tools.register = tool => {
+    if (tool.name === 'list_bots' && failOld) { oldAttempts++; throw new Error('Synthetic earlier registration outage') }
+    if (tool.name === 'approve_agent_action') {
+      newAttempts++
+      if (newAttempts === 1) throw new Error('Synthetic one-time registration delay')
+    }
+    return register(tool)
+  }
+  await host.agentCreated('b')
+  const common = host.scoped.find(entry => entry.sessionId === 'b' && entry.name === 'delegate_work')
+  for (let i = 0; i < 6; i++) t.mock.timers.tick(1000)
+  assert.equal(oldAttempts, 6)
+  failOld = false
+  rt.botOf('b').model = 'local-acp-fake/default'
+  rt.hideBotUnusedTools(agent)
+  assert.equal(newAttempts, 1)
+  assert.ok(scopedNames(host, 'b').includes('list_bots'))
+  assert.equal(host.scoped.find(entry => entry.sessionId === 'b' && entry.name === 'delegate_work'), common)
+  t.mock.timers.tick(1000)
+  assert.ok(scopedNames(host, 'b').includes('approve_agent_action'), `New registration attempts: ${newAttempts}`)
+  assert.equal(newAttempts, 2)
+  t.mock.timers.tick(60_000)
+  assert.equal(newAttempts, 2)
+  assert.equal(host.scoped.find(entry => entry.sessionId === 'b' && entry.name === 'delegate_work'), common)
+})
+
 test('a Bot Session gets its eligible team tools in its own scope', async (t) => {
   const host = start()
   t.after(host.stop)
@@ -691,6 +806,192 @@ test('a group Session made for a member has the scoped tools before its first st
   void host.tool('group_relay', {}, 'r1', { callId: 'r1', signal: stop.signal }).catch(() => {})
   await until(() => hasShowView(host, 's1'), 5000)
   assert.ok(denied(host, 's1'), 'the blocking question tool is denied in the group scope')
+})
+
+for (const [from, to, active] of [
+  ['local-acp-agent-synthetic/default', 'mock-native/test', false],
+  ['local-acp-agent-synthetic/default', 'mock-native/test', true],
+  ['mock-native/test', 'local-acp-agent-synthetic/default', false],
+  ['mock-native/test', 'local-acp-agent-synthetic/default', true],
+]) {
+  test(`${active ? 'mid-turn' : 'idle'} model-engine rotation ${from} -> ${to} retains an exact lookup for an open 6648-character work without a duplicate request`, async (t) => {
+    const host = start({ ...TEAM, rooms: {} }, {}, [], { retainInbox: true })
+    t.after(host.stop)
+    await host.call('state', {})
+    const old = host.agentOf('b')
+    const goal = 'Synthetic assignment: ' + 'S'.repeat(6648 - 'Synthetic assignment: '.length - ' END-EXACT'.length) + ' END-EXACT'
+    const receipt = await host.tool('delegate_work', { to: 'Writer', goal }, 'a')
+    const ref = String(receipt).match(/#(W\d+)/)?.[1]
+    assert.ok(ref, receipt)
+    const resolved = rt.resolveWork(ref)
+    assert.equal(resolved.work.goal.length, 80)
+    const original = [...old.inbox.nextTurn, ...old.inbox.nextStep].find(message => message.source?.exchangeId === resolved.id)
+    assert.ok(original?.content[0].text.includes(goal))
+    old.inbox.remove(original.id)
+    // The canonical pair ledger is durable even if the old request was consumed
+    // before the latest, clipped transcript or compacted part.
+    assert.equal((await rt.exchangeText(rt.exchangeOf(resolved.id, 'a', 'b'))).text, goal)
+    const settledRefs = []
+    for (const cancelled of [false, true]) {
+      const id = cancelled ? 'cancelled-fixture' : 'completed-fixture'
+      const work = rt.openWork(id, { from: 'a', to: 'b', goal: 'Settled assignment', toSession: 'b' })
+      await rt.deliver({ fromId: 'a', toId: 'b', role: 'request', exchangeId: id, text: 'Settled assignment', workRef: work.ref })
+      const message = [...old.inbox.nextTurn, ...old.inbox.nextStep].find(m => m.source?.exchangeId === id)
+      old.inbox.remove(message.id)
+      if (cancelled) rt.cancelWork(id, { by: 'user', reason: 'Synthetic cancellation' })
+      else rt.closeWork(id, 'Writer', 'Done')
+      settledRefs.push(work.ref)
+    }
+    const [provider, model] = from.split('/')
+    const [nextProvider, nextModel] = to.split('/')
+    rt.state.bots.b.model = to
+    rt.isLocalAgentAvailable = () => true
+    old.session.requestHeader = () => ({ config: { provider, model } })
+    if (active) {
+      old.status = 'running'
+      rt.liveOf('b').info = original.source
+      const preStep = host.ctx.listeners.get('agent/pre-step').at(-1)
+      const answer = await preStep({ agent: old, messages: [], step: 2, modelSelection: { provider: nextProvider, model: nextModel }, signal: AbortSignal.timeout(60_000) }, async () => 'next')
+      assert.deepEqual(answer, { kind: 'reject' })
+    } else {
+      await rt.followEngine('b')
+    }
+    await until(() => rt.chatOf('b') !== 'b')
+    const freshId = rt.chatOf('b')
+    const fresh = host.agentOf(freshId)
+    await until(() => [...fresh.inbox.nextStep, ...fresh.inbox.nextTurn].some(message => message.source?.handoff === true))
+    const handoffs = [...fresh.inbox.nextStep, ...fresh.inbox.nextTurn].filter(message => message.source?.handoff === true)
+    assert.equal(handoffs.length, 1)
+    assert.ok(handoffs[0].content[0].text.includes(`read_own_chat with around "work:${ref}"`), handoffs[0].content[0].text)
+    for (const settledRef of settledRefs) {
+      assert.ok(!handoffs[0].content[0].text.includes(`around "work:${settledRef}"`))
+      assert.ok(!(await host.tool('read_own_chat', { around: `work:${settledRef}` }, freshId)).includes('Settled assignment'))
+      assert.equal(rt.resolveWork(settledRef), undefined)
+    }
+    if (active) {
+      assert.equal(handoffs[0].source.exchangeId, resolved.id, 'keep the original active routing identity')
+      assert.equal(handoffs[0].source.resume, true)
+    } else {
+      assert.notEqual(handoffs[0].source.exchangeId, resolved.id, 'idle context is not a replayed request')
+    }
+    assert.equal(rt.workStateOf(resolved.id), 'open')
+    const exact = await host.tool('read_own_chat', { around: `work:${ref}` }, freshId)
+    assert.equal(exact, `Original delivered assignment for #${ref}:\n${goal}`)
+    const denied = await host.tool('read_own_chat', { around: `work:${ref}` }, 'a')
+    assert.ok(!denied.includes(goal))
+    rt.cancelWork(resolved.id, { by: 'user', reason: 'Synthetic cancellation' })
+    const cancelled = await host.tool('read_own_chat', { around: `work:${ref}` }, freshId)
+    assert.ok(!cancelled.includes(goal))
+    assert.equal(rt.resolveWork(ref), undefined)
+  })
+}
+
+test('pending assignment retrieval pages the original attachment and refuses another thread or closure during read', async (t) => {
+  const stored = new Map()
+  let onRead
+  const attachments = {
+    async saveFile({ data, name }) {
+      const attachmentId = `saved-${stored.size + 1}`
+      stored.set(attachmentId, data)
+      return { attachmentId, name, mimeType: 'text/plain', size: data.length }
+    },
+    async* readFileStream(file) {
+      onRead?.()
+      yield stored.get(file.attachmentId)
+    },
+  }
+  const host = start(TEAM, { attachments }, [], { retainInbox: true })
+  t.after(host.stop)
+  await host.call('state', {})
+  const goal = 'X'.repeat(19_999) + '🚀' + 'Y'.repeat(4_000)
+  const receipt = await host.tool('delegate_work', { to: 'Writer', goal }, 'a')
+  const ref = String(receipt).match(/#(W\d+)/)?.[1]
+  assert.ok(ref, receipt)
+  const { id, work } = rt.resolveWork(ref)
+  const record = rt.exchangeOf(id, 'a', 'b')
+  assert.equal(record.files.length, 1)
+  assert.ok(!record.text.includes(goal))
+  const page1 = await host.tool('read_own_chat', { around: `work:${ref}` }, 'b')
+  const pageAnchor = page1.match(/around "(work:W\d+:[a-f0-9]{64})" and offset 19999/)
+  assert.ok(pageAnchor)
+  assert.equal(page1, `Original delivered assignment for #${ref}:\n${goal.slice(0, 19_999)}\n\nMore assignment text: call read_own_chat with around "${pageAnchor[1]}" and offset 19999 before acting.`)
+  const page2 = await host.tool('read_own_chat', { around: pageAnchor[1], offset: 19_999 }, 'b')
+  assert.equal(page2, `Original delivered assignment for #${ref} (offset 19999):\n${goal.slice(19_999)}`)
+  // A same-Bot background thread cannot read a foreground assignment by ref.
+  rt.state.bots.b.tasks = [{ id: 'unrelated', title: 'Other work', status: 'running', sessionId: 'b-other', segments: [], startedAt: 2, updatedAt: 2 }]
+  await rt.save()
+  assert.ok(!(await host.tool('read_own_chat', { around: `work:${ref}` }, 'b-other')).includes('Original delivered assignment'))
+  assert.equal(rt.resolveWork(ref).work, work)
+  onRead = () => rt.closeWork(id, 'Writer', 'Done')
+  assert.ok(!(await host.tool('read_own_chat', { around: `work:${ref}` }, 'b')).includes('Original delivered assignment'))
+  assert.equal(rt.resolveWork(ref), undefined)
+})
+
+test('assignment recovery redacts complete attachment before paging and refuses stale continuation offsets', async (t) => {
+  const stored = new Map()
+  const attachments = {
+    async saveFile({ data, name }) {
+      const attachmentId = `saved-${stored.size + 1}`
+      stored.set(attachmentId, data)
+      return { attachmentId, name, mimeType: 'text/plain', size: data.length }
+    },
+    async* readFileStream(file) { yield stored.get(file.attachmentId) },
+  }
+  const host = start(TEAM, { attachments }, [], { retainInbox: true })
+  t.after(host.stop)
+  await host.call('state', {})
+  const dummy = 'FIXTURE_ONLY_NOT_A_REAL_SECRET_VALUE'
+  const goal = 'X'.repeat(19_990) + ' ' + dummy + ' Y' + 'Z'.repeat(5000)
+  const receipt = await host.tool('delegate_work', { to: 'Writer', goal }, 'a')
+  const ref = String(receipt).match(/#(W\d+)/)?.[1]
+  assert.ok(ref, receipt)
+  assert.equal((await host.call('secret-set', { name: 'TEST_ASSIGNMENT', value: dummy })).ok, true)
+  const clean = rt.redactSecrets(goal)
+  const first = await host.tool('read_own_chat', { around: `work:${ref}` }, 'b')
+  assert.ok(!first.includes(dummy.slice(0, 9)), 'no partial protected fixture at page boundary')
+  const continuation = first.match(/around "(work:W\d+:[a-f0-9]{64})" and offset (\d+)/)
+  assert.ok(continuation, 'a continuation binds the redacted text version')
+  const offset = Number(continuation[2])
+  assert.equal(first.split('\n\nMore assignment text:')[0], `Original delivered assignment for #${ref}:\n${clean.slice(0, offset)}`)
+  assert.equal(await host.tool('read_own_chat', { around: continuation[1], offset }, 'b'), `Original delivered assignment for #${ref} (offset ${offset}):\n${clean.slice(offset)}`)
+  // If the redacted text has changed, the old offset cannot silently skip scope.
+  const redactor = rt.redactCompleteText
+  rt.redactCompleteText = async text => (await redactor(text)).replace(' Y', ' [additional redaction]')
+  assert.match(await host.tool('read_own_chat', { around: continuation[1], offset }, 'b'), /changed.*start again/i)
+  rt.redactCompleteText = undefined
+  assert.doesNotMatch(await host.tool('read_own_chat', { around: `work:${ref}` }, 'b'), /Original delivered assignment/)
+})
+
+test('small-context rotation bounds pending assignments and offers a complete current lookup', async (t) => {
+  const host = start({ ...TEAM, rooms: {} }, {}, [], { retainInbox: true })
+  t.after(host.stop)
+  await host.call('state', {})
+  const old = host.agentOf('b')
+  const refs = []
+  for (let i = 0; i < 60; i++) {
+    const id = `synthetic-pending-${i}`
+    const work = rt.openWork(id, { from: 'a', to: 'b', goal: `Pending ${i}`, toSession: 'b' })
+    await rt.deliver({ fromId: 'a', toId: 'b', role: 'request', exchangeId: id, text: `Pending ${i}`, workRef: work.ref })
+    refs.push(work.ref)
+    const message = [...old.inbox.nextTurn, ...old.inbox.nextStep].find(m => m.source?.exchangeId === id)
+    old.inbox.remove(message.id)
+  }
+  rt.state.bots.b.model = 'mock-native/test'
+  rt.isLocalAgentAvailable = () => true
+  host.ctx.llm.resolveModelInfo = async () => ({ context: { contextWindow: 1500 } })
+  old.session.requestHeader = () => ({ config: { provider: 'local-acp-agent-synthetic', model: 'default' } })
+  await rt.followEngine('b')
+  await until(() => rt.chatOf('b') !== 'b')
+  const freshId = rt.chatOf('b')
+  const fresh = host.agentOf(freshId)
+  await until(() => [...fresh.inbox.nextStep, ...fresh.inbox.nextTurn].some(message => message.source?.handoff === true))
+  const text = [...fresh.inbox.nextStep, ...fresh.inbox.nextTurn].find(message => message.source?.handoff === true).content[0].text
+  assert.match(text, /work:pending/)
+  assert.ok((text.match(/around "work:W\d+"/g) ?? []).length < refs.length, 'a small context must not carry every anchor')
+  const list = await host.tool('read_own_chat', { around: 'work:pending' }, freshId)
+  for (const ref of refs) assert.ok(list.includes(`work:${ref}\"`), `missing ${ref}`)
+  assert.ok((await host.tool('read_own_chat', { around: `work:${refs.at(-1)}` }, freshId)).endsWith('Pending 59'))
+  assert.doesNotMatch(await host.tool('read_own_chat', { around: 'work:pending' }, 'a'), /work:W\d+/)
 })
 
 test('a fresh part Session has the scoped tools before its first step', async (t) => {

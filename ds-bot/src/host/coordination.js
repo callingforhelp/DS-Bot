@@ -191,6 +191,9 @@ export function install(rt) {
     deleteObligation: 'DELETE FROM obligations WHERE obligation_id = ?',
     listPendingObligations: "SELECT obligation_id, kind, owner_id, bot_id, address_json, payload_json, status, delivery_id, created_at, updated_at FROM obligations WHERE status IN ('pending', 'dispatched') ORDER BY created_at ASC",
     getObligation: 'SELECT obligation_id, kind, owner_id, bot_id, address_json, payload_json, status, delivery_id, created_at, updated_at FROM obligations WHERE obligation_id = ?',
+    listExternalReceipts: "SELECT * FROM obligations WHERE kind = 'external_peer_receipt' ORDER BY created_at ASC",
+    listExternalReceiptsForBot: "SELECT * FROM obligations WHERE kind = 'external_peer_receipt' AND bot_id = ? ORDER BY created_at ASC",
+    pruneExternalReceipts: "DELETE FROM obligations WHERE kind = 'external_peer_receipt' AND status = 'external_confirmed' AND obligation_id NOT IN (SELECT obligation_id FROM obligations WHERE kind = 'external_peer_receipt' AND status = 'external_confirmed' ORDER BY updated_at DESC, obligation_id DESC LIMIT 500)",
 
     insertSilentNote: `
       INSERT OR IGNORE INTO silent_notes (scope, target_key, exchange_id, message_json, ledger_json, created_at)
@@ -823,7 +826,9 @@ export function install(rt) {
       if (found == null) return 0
       const row = deliveryRowOf(found)
       if ((expected?.receiptKey !== undefined && receiptKeyOf(row.args) !== expected.receiptKey)
-        || (expected?.sessionId !== undefined && row.sessionId !== expected.sessionId)) return 0
+        || (expected?.sessionId !== undefined && row.sessionId !== expected.sessionId)
+        || (expected?.transferId !== undefined && row.args?.transferId !== expected.transferId)
+        || (expected?.peer !== undefined && (row.args?.fromId !== expected.peer.fromId || row.args?.toId !== expected.peer.toId || row.args?.replyTo !== expected.peer.replyTo))) return 0
       const ts = Date.now()
       if (!s.markDeliveryConsumed.run(ts, exchangeId)?.changes) return 0
       const args = row.args
@@ -843,6 +848,11 @@ export function install(rt) {
       const ts = Date.now()
       const info = s.markDeliveryHeld.run(String(reason ?? 'held'), ts, exchangeId)
       s.markContinuousExchangeHeld.run(ts, exchangeId)
+      const external = externalRow(s.getObligation.get(externalId(exchangeId)))
+      if (external && !['confirmed', 'held', 'cancelled'].includes(external.status)) {
+        writeExternal(s, external, 'held', { ...external.payload, reason: String(reason ?? 'held') })
+        return bumpGen(s)
+      }
       if ((info?.changes ?? 0) === 0) return 0
       return bumpGen(s)
     }) ?? 0
@@ -1109,6 +1119,7 @@ export function install(rt) {
   function markObligation(id, status, deliveryId = null) {
     if (!canWrite() || typeof id !== 'string' || id === '') return false
     return withTx((s) => {
+      if (s.getObligation.get(id)?.kind === 'external_peer_receipt') return false
       if (status === 'settled' || status === 'cancelled') {
         s.deleteObligation.run(id)
       } else {
@@ -1140,6 +1151,137 @@ export function install(rt) {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     })), [])
+  }
+
+  // External prompt receipt is a separate obligation, not a host-delivery status.
+  // Namespaced statuses are invisible to older generic obligation replay code, too.
+  const externalId = deliveryId => `external-peer-receipt:${deliveryId}`
+  const externalRow = row => row?.kind === 'external_peer_receipt' ? {
+    id: row.obligation_id, kind: row.kind, ownerId: row.owner_id, botId: row.bot_id,
+    address: parseJson(row.address_json), payload: parseJson(row.payload_json, {}),
+    deliveryId: row.delivery_id, status: row.status.slice('external_'.length),
+    createdAt: row.created_at, updatedAt: row.updated_at,
+  } : undefined
+  const getExternalReceipt = deliveryId => withRead(s => externalRow(s.getObligation.get(externalId(deliveryId))), undefined)
+  const listExternalReceipts = (botId) => withRead(s => (botId === undefined
+    ? s.listExternalReceipts.all() : s.listExternalReceiptsForBot.all(botId)).map(externalRow), [])
+  const writeExternal = (s, receipt, status, payload = receipt.payload) => {
+    const now = Date.now()
+    s.upsertObligation.run(receipt.id, 'external_peer_receipt', receipt.ownerId, receipt.botId,
+      JSON.stringify(receipt.address), JSON.stringify(payload), `external_${status}`, receipt.deliveryId, receipt.createdAt ?? now, now)
+  }
+
+  function registerExternalReceipt({ deliveryId, ownerId, botId, address, sessionId, route, message, replay = false }) {
+    if (!canWrite() || !deliveryId || !ownerId || !botId || !address || !sessionId || !route || !message?.id
+      || message.source?.kind !== SOURCE_KIND || message.source.role !== 'reply' || message.source.exchangeId !== deliveryId
+      || message.source.replyTo !== ownerId || !message.source.externalPeerReceipt) return false
+    return withTx(s => {
+      const id = externalId(deliveryId)
+      const previous = externalRow(s.getObligation.get(id))
+      if (previous !== undefined) {
+        // Only a still-unconsumed host delivery may be rebound on its existing replay path.
+        if (!replay || previous.status !== 'awaiting_host' || previous.botId !== botId || previous.ownerId !== ownerId
+          || JSON.stringify(previous.address) !== JSON.stringify(address)) return false
+      }
+      const delivery = s.getDelivery.get(deliveryId)
+      if (delivery?.status === 'held' || delivery?.status === 'cancelled' || delivery?.status === 'consumed') return false
+      writeExternal(s, previous ?? { id, deliveryId, ownerId, botId, address }, 'awaiting_host', {
+        sessionId, route, messageId: message.id, marker: message.source.externalPeerReceipt, transferId: message.source.transferId, message,
+      })
+      bumpGen(s)
+      return true
+    }) === true
+  }
+
+  function takeExternalHostReceipt(sessionId, source) {
+    if (!canWrite() || source?.kind !== SOURCE_KIND || source.role !== 'reply') return false
+    // Native intake has an already-persisted transfer identity, but its logged
+    // source cannot be rewritten. Only an exact registered marker can match.
+    const marker = source.externalPeerReceipt ?? source.transferId
+    if (!marker) return false
+    return withTx(s => {
+      const entry = externalRow(s.getObligation.get(externalId(source.exchangeId)))
+      if (!entry || !['awaiting_host', 'held'].includes(entry.status) || entry.payload.hostSessionId !== undefined
+        || (entry.payload.sessionId !== sessionId && (rt.externalReceiptConversation ?? rt.externalReceiptTarget)?.(entry) !== sessionId)
+        || entry.ownerId !== source.replyTo || entry.payload.marker !== marker) return false
+      const delivery = s.getDeliveryRow.get(entry.deliveryId)
+      const args = delivery && parseJson(delivery.args_json)
+      if (receiptKeyOf(entry.payload.message?.source) !== receiptKeyOf(source)
+        || entry.payload.message?.source?.senderSessionId !== source.senderSessionId
+        || (delivery && (!args || args.toId !== entry.botId || args.replyTo !== entry.ownerId
+          || args.transferId !== (entry.payload.transferId ?? entry.payload.message?.source?.transferId ?? marker)
+          || source.transferId !== args.transferId || receiptKeyOf(args) !== receiptKeyOf(source) || args.fromId !== source.senderSessionId))) return false
+      const keepHeld = entry.status === 'held' || ['held', 'cancelled'].includes(delivery?.status)
+      writeExternal(s, entry, keepHeld ? 'held' : 'pending', { ...entry.payload, hostSessionId: sessionId })
+      bumpGen(s)
+      return true
+    }) === true
+  }
+
+  // One transaction for all the peer results included in one ACP session/prompt.
+  // This write-ahead boundary precedes the RPC write; a crash here is ambiguous.
+  function beginExternalPrompt(deliveryIds, attempt) {
+    if (!canWrite() || !deliveryIds.length || !attempt?.id || !attempt.sessionId || !attempt.cliSessionId || !attempt.route) return false
+    return withTx(s => {
+      const entries = deliveryIds.map(id => externalRow(s.getObligation.get(externalId(id))))
+      if (entries.some(entry => !entry || entry.status !== 'pending' || entry.payload.route !== attempt.route
+        || rt.externalReceiptTarget?.(entry, attempt.route) !== attempt.sessionId
+        || ['held', 'cancelled'].includes(s.getDelivery.get(entry.deliveryId)?.status))) return false
+      for (const entry of entries) writeExternal(s, entry, 'sent', { ...entry.payload, attempt })
+      bumpGen(s)
+      return true
+    }) === true
+  }
+
+  function finishExternalPrompt(deliveryIds, attempt, outcome) {
+    if (!canWrite() || !['confirmed', 'rejected', 'held'].includes(outcome)) return false
+    return withTx(s => {
+      const entries = deliveryIds.map(id => externalRow(s.getObligation.get(externalId(id))))
+      if (!entries.length || entries.some(entry => !entry || entry.status !== 'sent'
+        || entry.payload.attempt?.id !== attempt.id || entry.payload.attempt.sessionId !== attempt.sessionId
+        || entry.payload.attempt.cliSessionId !== attempt.cliSessionId || entry.payload.attempt.route !== attempt.route)) return false
+      for (const entry of entries) {
+        const payload = { ...entry.payload, outcome }
+        if (outcome === 'confirmed') delete payload.message
+        writeExternal(s, entry, outcome === 'rejected' ? 'pending' : outcome, payload)
+      }
+      if (outcome === 'confirmed') s.pruneExternalReceipts.run()
+      bumpGen(s)
+      return true
+    }) === true
+  }
+
+  function holdExternalReceipt(deliveryId, reason, { cancel = false } = {}) {
+    if (!canWrite()) return false
+    return withTx(s => {
+      const entry = externalRow(s.getObligation.get(externalId(deliveryId)))
+      if (!entry || ['confirmed', 'held', 'cancelled'].includes(entry.status)) return false
+      const cancelled = cancel && entry.status !== 'sent'
+      const payload = { ...entry.payload, reason }
+      if (cancelled) delete payload.message
+      writeExternal(s, entry, cancelled ? 'cancelled' : 'held', payload)
+      bumpGen(s)
+      return true
+    }) === true
+  }
+
+  // The recipient's explicit deletion ends its delivery authority. Keep the
+  // identity and disposition for deduplication, not a second copy of its body.
+  function closeExternalReceiptsForBot(botId) {
+    if (!canWrite() || typeof rt.botOf !== 'function' || rt.botOf(botId) !== undefined) return false
+    return withTx(s => {
+      let changed = false
+      for (const row of s.listExternalReceiptsForBot.all(botId)) {
+        const entry = externalRow(row)
+        if (!entry || entry.status === 'confirmed' || (entry.status === 'cancelled' && entry.payload.message === undefined)) continue
+        const payload = { ...entry.payload, reason: 'recipient-deleted', priorStatus: entry.status }
+        delete payload.message
+        writeExternal(s, entry, 'cancelled', payload)
+        changed = true
+      }
+      if (changed) bumpGen(s)
+      return changed
+    }) === true
   }
 
   // Durable work-scoped mid-step notes (`scope = 'work'`).
@@ -1329,6 +1471,8 @@ export function install(rt) {
     markObligation,
     hasPendingObligation,
     listPendingObligations,
+    registerExternalReceipt, takeExternalHostReceipt, getExternalReceipt, listExternalReceipts,
+    beginExternalPrompt, finishExternalPrompt, holdExternalReceipt, closeExternalReceiptsForBot,
     listTerminalMarkers,
     clearTerminalMarker,
     addWorkNote,

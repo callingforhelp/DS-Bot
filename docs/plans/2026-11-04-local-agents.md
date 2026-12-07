@@ -59,6 +59,20 @@ and model changes all work the same way.
   a team tool, the call leaves the stream as a normal assistant tool call so DSH
   runs it — logged, with approvals and the usual presentation — and its result
   answers the suspended CLI call on the next step.
+- If an ACP session opened without team tools, a later eligible idle input may
+  retry attachment to that same saved session. Only typed pre-execution RPC
+  rejection permits another attachment transport or plain-session continuation;
+  unknown outcomes hold the saved session rather than sending another prompt.
+  Recovery preserves the verified effective model, permission mode and any known
+  effort using same-session response evidence (not the shared model catalog or
+  bare setter acknowledgements). An opaque prior configuration stays degraded
+  without attempting `session/load`. Capped retry pacing applies to failures;
+  uncertainty is not cleared merely by waiting. An unanswered concurrent card
+  stays pending and unrelated peer input remains unread until the cards settle.
+  ACP notifications have no prompt ID: drop pre-prompt replay notices, and never
+  use uncorrelated post-dispatch notices as proof that a recovered prompt was
+  accepted. Only the matching RPC completion establishes that protocol evidence;
+  it cannot prove the provenance of every notice or model comprehension.
 - The CLI's own work — its thoughts, plans, and tool calls — shows as the
   Bot's thinking rows, one compact line per action. Its final answer is the
   message text. Usage it reports is recorded.

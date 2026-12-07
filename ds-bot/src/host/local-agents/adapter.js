@@ -10,9 +10,11 @@ import { basename, dirname, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmAdapter, LlmError, isContextWindowExceededError, isQuotaExceededError, offloadedImageText, resolveImageAttachmentAccess, resolveRetryPolicy, textOnlyImageText } from '@deepseek-ai/dsh-llm'
 import { isClockSource, isContextOnlyMessage, isSnapshotContextSource } from '../context-messages.js'
+import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { buildCompactDigest, buildReplayPack } from '../context-pack.js'
 import { truncateUtf8Bytes, utf8Bytes } from '../handoff-budget.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE } from '../memory-copy.js'
+import { redactDeep } from '../secrets.js'
 import { textOf } from '../text.js'
 import { engineOf, cliMode, signInFor } from './engines.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
@@ -51,6 +53,31 @@ const toolSignature = tools => (tools ?? []).map(tool => tool.name).sort().join(
 // A local CLI may have already performed actions before its request fails.
 const LOCAL_RETRY_POLICY = resolveRetryPolicy({ mode: 'normal', maxRetries: 0 }, 'local-agent')
 const APPROVE_TOOL = 'approve_agent_action'
+const QUESTION_TOOLS = new Set(['ask_user', 'ask_question', 'show_view', 'browser_handoff', 'computer_handoff'])
+const HOST_REPLY_TOOLS = new Map([['secret', 'request_secret'], ['connector', 'request_connector'], ['mail', 'mail_send']])
+
+function interactiveCall(pending, source, { legacy = false } = {}) {
+  const unique = predicate => {
+    const matches = [...pending.entries()].filter(([, entry]) => predicate(entry))
+    return matches.length === 1 ? matches[0] : undefined
+  }
+  if (source?.kind === REPLY_KIND && source.callId !== undefined) {
+    const entry = pending.get(source.callId)
+    return QUESTION_TOOLS.has(entry?.name) ? [source.callId, entry] : undefined
+  }
+  // Legacy plain answers have no call id; ambiguity must not select the first
+  // arbitrary MCP request. A tagged answer with the wrong id never falls here.
+  if (source == null || source.kind === 'user' || source.kind === REPLY_KIND) {
+    return legacy ? unique(entry => QUESTION_TOOLS.has(entry.name)) : undefined
+  }
+  if (source.kind !== SOURCE_KIND) return undefined
+  if (source.role === 'answer' && source.work !== undefined && source.senderSessionId !== undefined) {
+    return unique(entry => entry.name === 'ask_back' && entry.workId === source.work && entry.callerId === source.senderSessionId)
+  }
+  const hostTool = HOST_REPLY_TOOLS.get(source.role)
+  if (hostTool !== undefined && source.senderSessionId === undefined) return unique(entry => entry.name === hostTool)
+  return undefined
+}
 // A CLI that answers its compaction command first and condenses after (Devin) says
 // that it started within this long, or it is taken to have condensed without a word.
 const COMPACT_START_MS = 15_000
@@ -127,6 +154,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.deps = deps
     this.engines = new Map()   // route -> engine driver
     this.live = new Map()      // sessionId -> live session
+    this.acpOwners = new Set() // one stream or maintenance reader per ACP session
     this.modelCache = new Map()
     this.nextModelEpoch = 0
     this.globalModelEpoch = 0
@@ -304,6 +332,8 @@ export class LocalAgentAdapter extends LlmAdapter {
   async liveFor(options, preset) {
     const sessionId = String(options.sessionId)
     const route = options.provider
+    const saved = this.deps.record(sessionId)
+    if (saved?.mcpRecoveryHold === true && saved.route === route) throw new LlmError('Team tools unavailable: the saved local agent session has an uncertain reattachment outcome.', 'LOCAL_AGENT_ERROR')
     let spec = this.specOf(route)
     if (spec === undefined) {
       const existing = this.live.get(sessionId)
@@ -334,6 +364,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // sign-in, for one): the cached bridge is dead, so the next call starts a
       // new process instead of writing into the one that is gone.
       if (live.engineSession?.dead === true) {
+        this.holdExternalPrompt(live)
         this.rollbackUnread(live, sessionId)
         live.engineSession = undefined
         live.pumpToken = {}
@@ -432,7 +463,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (live.dead || !(idleCloseMs > 0)) return
       live.idle = setTimeout(() => {
         if (live.dead) return
-        if (live.state === 'suspended') {
+        if (live.state === 'suspended' || live.state === 'recovering') {
           live.scheduleIdle()
           return
         }
@@ -445,7 +476,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     live.push = (event) => {
       if (live.dead) return
-      if (TURN_CONFIRMING_EVENTS.has(event?.type)) {
+      if (live.state === 'recovering' && event?.type !== 'error') return
+      if (event?.unconfirmed !== true && TURN_CONFIRMING_EVENTS.has(event?.type)) {
         const hadFlushed = live.flushedContext !== undefined
         live.turnConfirmed = true
         live.flushedContext = undefined
@@ -474,6 +506,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       handedId: live.handed,
       promptHash: live.promptHash,
       model: live.model,
+      ...(live.mcpRecoveryHold === true || live.engineSession?.mcpRepairRequired === true ? { mcpRecoveryHold: true } : {}),
       ...(live.defaultEffort === undefined ? {} : { defaultEffort: live.defaultEffort }),
       ...(live.effort === undefined ? {} : { effort: live.effort }),
       ...(live.forkFrom === true ? { forkFrom: true } : {}),
@@ -566,6 +599,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   async closeLive(live, { idle = false, error } = {}) {
     if (live.dead) return
+    this.holdExternalPrompt(live)
     live.dead = true
     clearTimeout(live.idle)
     if (error !== undefined) {
@@ -596,6 +630,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   // The turn under way ends: the CLI stops, and a call it waits on gets an answer.
   stopTurn(live, reason) {
+    this.holdExternalPrompt(live)
     live.state = 'idle'
     live.stopped = true
     live.queue.length = 0
@@ -802,15 +837,85 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     live.toolNamesSig = sig
     const mcp = new LoopbackMcp(() => live.tools(), ({ name, arguments: args, callId }) => {
+      const session = live.engineSession
+      if (live.dead || live.state === 'recovering' || session?.mcpRepairRequired === true
+        || (session?.recoveryNoticeFence && !session.running)) return { text: 'The local agent session is not available for tool calls.', isError: true }
       const dshCallId = `dsbot-${callId}`
       return new Promise((resolve) => {
-        live.pending.set(dshCallId, { name, mcpCallId: callId, resolve })
-        live.push({ type: 'call', name, args, dshCallId })
+        const rt = this.deps.rt
+        const work = name === 'ask_back'
+          ? rt?.resolveWork?.(args?.work_id?.trim?.() || rt.workOf?.(rt.live?.get(live.sessionId)?.info))
+          : undefined
+        live.pending.set(dshCallId, { name, mcpCallId: callId, resolve,
+          ...(work?.id && work.work?.from && work.work.to === rt.selfOf?.(live.sessionId) ? { workId: work.id, callerId: work.work.from } : {}) })
+        live.push({ type: 'call', name, args, dshCallId, ...(session?.recoveryNoticeFence ? { unconfirmed: true } : {}) })
       })
     })
     await mcp.listen()
     live.mcp = mcp
     return mcp
+  }
+
+  // A host-consumed result is neither a human card answer nor historical replay.
+  // Its exact content rides once on the next eligible ACP prompt, independent of
+  // the handed cursor (which may have advanced past it before a crash).
+  pendingExternalInputs(live) {
+    const rt = this.deps.rt
+    if (live.spec.kind !== 'acp' || !rt?.coordination) return []
+    const reserved = new Set([
+      ...(live.externalPrompt?.ids ?? []),
+      ...live.queue.flatMap(entry => entry.externalReceipts ?? []),
+    ])
+    const botId = rt.selfOf?.(live.sessionId)
+    if (botId === undefined) return []
+    return rt.coordination.listExternalReceipts(botId).filter(entry =>
+      entry.status === 'pending' && !reserved.has(entry.deliveryId)
+      && entry.payload.route === live.route && rt.externalReceiptTarget?.(entry, live.route) === live.sessionId
+      && entry.payload.message?.id === entry.payload.messageId)
+  }
+
+  async historicalExternalInputs(live, rawMessages, signal) {
+    const rt = this.deps.rt
+    const botId = rt?.selfOf?.(live.sessionId)
+    if (botId === undefined || !rt?.coordination) return []
+    const entries = rt.coordination.listExternalReceipts(botId).filter(entry => entry.status === 'confirmed'
+      && rt.externalReceiptConversation?.(entry) === live.sessionId).slice(-REPLAY_MESSAGES)
+    const historyBySession = new Map()
+    const historic = []
+    for (const entry of entries) {
+      const matches = source => source?.role === 'reply' && source.exchangeId === entry.deliveryId
+        && source.replyTo === entry.ownerId && (source.externalPeerReceipt ?? source.transferId) === entry.payload.marker
+      const observed = rawMessages.find(message => message.id === entry.payload.messageId && matches(message.source))
+      let content = observed?.content
+      if (content === undefined && entry.payload.hostSessionId !== undefined && rt.readSessionEvidence) {
+        const sid = entry.payload.hostSessionId
+        if (!historyBySession.has(sid)) {
+          signal?.throwIfAborted()
+          historyBySession.set(sid, await rt.readSessionEvidence(sid, signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(2000)]) : AbortSignal.timeout(2000)))
+        }
+        const history = historyBySession.get(sid)
+        content = history.status === 'ok' ? history.events.find(event => event.type === 'user/message' && matches(event.data?.source))?.data?.content : undefined
+      }
+      const text = rt.redactSecrets?.(textOf(content)) ?? textOf(content)
+      if (text.trim() === '') continue
+      historic.push({ id: `historic:${entry.payload.messageId}`, role: 'user',
+        content: [{ type: 'text', text: `[Historical completed peer result ${entry.deliveryId}; context only, not a new delivery or assignment]\n${truncateUtf8Bytes(text, REPLAY_LINE_MAX, '…')}` }] })
+    }
+    return historic
+  }
+
+  holdExternalPrompt(live) {
+    const prompt = live.externalPrompt
+    live.externalPrompt = undefined
+    if (!prompt?.sent) return
+    const rt = this.deps.rt
+    for (const id of prompt.ids) {
+      const receipt = rt.coordination.getExternalReceipt(id)
+      if (receipt?.payload.attempt?.id === prompt.attempt.id && receipt.status === 'sent') {
+        rt.holdExternalReceipt(receipt, 'prompt-outcome-unverified')
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -830,38 +935,92 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const sessionId = options.sessionId
     if (sessionId === undefined) throw new LlmError('a local agent request needs a session', 'INVALID_REQUEST')
+    const key = String(sessionId)
+    if (this.acpOwners.has(key)) throw new LlmError('the local agent is in the middle of a turn', 'LOCAL_AGENT_BUSY')
+    const acp = this.specOf(options.provider)?.kind === 'acp'
+    if (acp) this.acpOwners.add(key)
+    try {
+      yield* this.streamSession(options, sessionId)
+    } finally {
+      if (acp) this.acpOwners.delete(key)
+    }
+  }
+
+  async *streamSession(options, sessionId) {
     const preset = this.deps.presetFor(sessionId)
     const live = await this.liveFor(options, preset)
 
     // What the request carries past the last handed message. When the marker is
     // gone the CLI session is stale or new: it gets a replay instead of a delta.
-    const messages = options.messages ?? []
+    const rawMessages = options.messages ?? []
+    let externalReceipts = []
+    const externalMessages = []
+    for (const entry of this.pendingExternalInputs(live)) {
+      const observed = rawMessages.find(message => message.id === entry.payload.messageId
+        && (message.source?.externalPeerReceipt ?? message.source?.transferId) === entry.payload.marker)
+      const original = entry.payload.message
+      // The durable text is authoritative. A request projection may offload an
+      // image, but must not silently erase an expected attachment or text block.
+      const images = observed?.content?.filter(block => block.type === 'image')
+      let imageIndex = 0
+      const content = original.content?.map(block => {
+        if (block.type !== 'image' || observed === undefined) return block
+        const projected = images?.[imageIndex++]
+        return projected?.attachment?.attachmentId === block.attachment?.attachmentId ? projected : undefined
+      })
+      if (!content?.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')
+        || content.some(block => !block || !['text', 'image'].includes(block.type)
+          || (block.type === 'text' && typeof block.text !== 'string') || (block.type === 'image' && !block.attachment?.attachmentId))) {
+        this.deps.rt.holdExternalReceipt(entry, 'message-projection-unverified')
+        continue
+      }
+      externalReceipts.push(entry.deliveryId)
+      externalMessages.push({ ...original, content: redactDeep(content, text => this.deps.rt?.redactSecrets?.(text) ?? text) })
+    }
+    const isExternal = message => {
+      if (message.source?.externalPeerReceipt !== undefined) return true
+      if (message.source?.role !== 'reply') return false
+      const coord = this.deps.rt?.coordination
+      return coord?.getExternalReceipt?.(message.source.exchangeId) !== undefined
+        || coord?.deliveryStatus?.(message.source.exchangeId) === 'held'
+    }
+    // Keep the cursor in terms of the original DSH ids. A marked peer result may
+    // only enter a prompt through its independent receipt, even on a fresh CLI.
+    const messages = rawMessages.filter(message => !isExternal(message))
     const queuedDelivery = live.queue.at(-1)?.delivery
     const handed = queuedDelivery?.id ?? live.handed
-    const at = handed === undefined ? -1 : messages.findIndex(message => message.id === handed)
+    const at = handed === undefined ? -1 : rawMessages.findIndex(message => message.id === handed)
     const fresh = at === -1
-    const delta = fresh ? [] : messages.slice(at + 1)
+    const delta = fresh ? [] : rawMessages.slice(at + 1).filter(message => !isExternal(message))
 
     // Results of the calls the last step emitted answer the suspended CLI calls.
     // A user message never resolves an approve_agent_action pending: only that
     // tool's own result may. User text may answer a pending bridged MCP call
     // whose DSH tool concluded the turn (a question-type card).
-    const settled = []
+    // Partial ACP answers do not advance the input cursor over an unrelated
+    // peer report. Remember which exact messages already resolved a live call
+    // until a later step hands that batch; never reinterpret them as new input.
+    const partial = live.spec.kind === 'acp' ? (live.partialAnswers ??= new Map()) : undefined
+    const settled = delta.flatMap(message => partial?.has(message.id) ? [partial.get(message.id)] : [])
+    const settle = (message, result) => {
+      settled.push(result)
+      if (partial !== undefined && message.id !== undefined) partial.set(message.id, result)
+    }
     for (const message of delta) {
-      if (message.role !== 'tool') continue
+      if (message.role !== 'tool' || partial?.has(message.id)) continue
       const pending = live.pending.get(message.toolCallId)
       if (pending !== undefined) {
         live.pending.delete(message.toolCallId)
         const text = textOf(message.content) || (message.isError ? 'the call failed' : '')
         pending.resolve({ text, isError: message.isError === true })
-        settled.push({ name: pending.name, text, isError: message.isError === true })
+        settle(message, { name: pending.name, text, isError: message.isError === true })
         continue
       }
       const orphaned = live.orphanedPending?.get(message.toolCallId)
       if (orphaned === undefined) continue
       live.orphanedPending.delete(message.toolCallId)
       const text = textOf(message.content) || (message.isError ? 'the call failed' : '')
-      settled.push({ name: orphaned.name, text, isError: message.isError === true })
+      settle(message, { name: orphaned.name, text, isError: message.isError === true })
     }
     // Runtime/time context snapshots, memory context messages, and silent Bot notices
     // are context, not input: keep the latest snapshot per source, fold them into the
@@ -869,32 +1028,47 @@ export class LocalAgentAdapter extends LlmAdapter {
     // their own, and never hijack an open ask_user / bridged MCP call.
     const contextMessages = delta.filter(isContextOnlyMessage)
     if (!fresh && contextMessages.length > 0) stagePendingContext(live, contextMessages)
-    const users = delta.filter(message => message.role === 'user' && !isContextOnlyMessage(message))
-    // The first open bridged call that is not an approval may take the user's
-    // next message as its answer; the rest of the input is new.
-    const openCall = [...live.pending.entries()].find(([, entry]) => entry.name !== APPROVE_TOOL)
-    const remaining = []
-    let answered = openCall === undefined
-    for (const message of users) {
-      if (!answered && openCall !== undefined) {
+    const users = delta.filter(message => message.role === 'user' && !isContextOnlyMessage(message) && !partial?.has(message.id))
+    // A peer relay is new input unless it is the answer to the exact work
+    // that a pending ask_back requested. Card answers use their call id;
+    // approvals still require their own tool result above.
+    const answered = new Set()
+    // A correlated answer wins over untagged human text earlier in the same
+    // batch. Unmatched messages stay in their original order in the prompt.
+    for (const legacy of [false, true]) {
+      for (const message of users) {
+        if (answered.has(message)) continue
+        const openCall = interactiveCall(live.pending, message.source, { legacy })
+        if (openCall === undefined) continue
         const [id, pending] = openCall
         live.pending.delete(id)
         const answer = textOf(message.content)
         pending.resolve({ text: answer })
         // The CLI may have finished while this call waited; the answer is then a
         // settled result the turn below has to carry, like a tool result (#1513).
-        settled.push({ name: openCall[1].name, text: answer, isError: false })
-        answered = true
-      } else {
-        remaining.push(message)
+        settle(message, { name: pending.name, text: answer, isError: false })
+        answered.add(message)
       }
+    }
+    const remaining = users.filter(message => !answered.has(message))
+
+    // A partially answered batch still belongs to the suspended prompt. Keep
+    // the other cards and the unhanded cursor, even if the CLI has meanwhile
+    // ended. Drain only to expose newly arrived calls, never wait indefinitely
+    // for a turn blocked on an unanswered card.
+    if (live.spec.kind === 'acp' && live.state === 'suspended' && live.pending.size > 0) {
+      if (live.engine.canSteer?.(live.engineSession) === true && live.events.some(event => ['call', 'permission'].includes(event.type))) {
+        yield* this.drain(live, options, { partialWaiting: true })
+        return
+      }
+      throw new LlmError('The local agent is waiting for an outstanding tool answer; new input has not been handed to it.', 'LOCAL_AGENT_BUSY')
     }
 
     // Idle context-only steps (e.g. periodic clock updates or silent notices with no
     // user input or settled call) never open or wake the CLI on their own; they ride
     // along with the next real user input.
-    if (!fresh && remaining.length === 0 && settled.length === 0 && live.state === 'idle' && live.queue.length === 0) {
-      const last = messages.at(-1)
+    if (!fresh && remaining.length === 0 && externalMessages.length === 0 && settled.length === 0 && live.state === 'idle' && live.queue.length === 0) {
+      const last = rawMessages.at(-1)
       if (last !== undefined && live.closeFailure === undefined) this.markHanded(live, last.id, live.promptHash)
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
@@ -949,6 +1123,35 @@ export class LocalAgentAdapter extends LlmAdapter {
       ? live.forkFallbackContext
       : undefined
     let resumeDropped = false
+    // An attachment rejected on an earlier open may recover without losing the
+    // saved CLI session. Do not reload while a prompt, card, or queued input owns
+    // this session, and don't retry on clock/context-only or maintenance requests.
+    if (live.spec.kind === 'acp' && live.engineSession?.mcpMode === 'none'
+      && live.state === 'idle' && live.pending.size === 0 && live.queue.length === 0
+      && live.waiters.length === 0 && !live.events.some(event => ['call', 'permission', 'done', 'error'].includes(event.type))
+      && (remaining.length > 0 || externalMessages.length > 0) && Date.now() >= (live.engineSession.mcpRetryAt ?? 0)) {
+      const recovering = live.engineSession
+      live.state = 'recovering'
+      // Preserve a fail-closed marker across adapter replacement/restart. The
+      // record is saved before sending load; only a definite rejection or
+      // verified success clears it. This is not a consumption receipt.
+      live.mcpRecoveryHold = true
+      this.deps.saveRecord(sessionId, this.recordOf(live))
+      this.discardTurnOutput(live)
+      try {
+        const result = await live.engine.retryMcp?.(recovering, mcp, { cwd, model: options.model, signal: options.signal })
+        if (live.dead || live.engineSession !== recovering) throw new LlmError('the local agent session closed during reattachment', 'LOCAL_AGENT_EXIT')
+        if (result !== undefined) this.reportMcpAttachment(live, result)
+      } catch (error) {
+        throw toLlmError(error, live)
+      } finally {
+        if (!live.dead && live.engineSession === recovering) {
+          live.state = 'idle'
+          live.mcpRecoveryHold = recovering.mcpRepairRequired === true
+          this.deps.saveRecord(sessionId, this.recordOf(live))
+        }
+      }
+    }
     if (live.engineSession === undefined) {
       const isForkOpen = live.forkFrom === true && priorCliId !== undefined
       const openArgs = {
@@ -1017,6 +1220,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (live.spec.kind === 'acp') {
         if (live.engineSession.defaultEffort !== undefined) live.defaultEffort = live.engineSession.defaultEffort
         live.effort = live.engineSession.effort
+        if (live.engineSession.mcpMode === 'none') this.reportMcpAttachment(live, 'degraded')
       }
       const discovered = live.engine.discoveredModels?.(live.engineSession)
       if (Array.isArray(discovered) && discovered.length > 0) this.recordDiscoveredModels(live.route, discovered)
@@ -1054,9 +1258,35 @@ export class LocalAgentAdapter extends LlmAdapter {
     const startedFreshCli = freshCli || resumeDropped
     const needsReplay = fresh || resumeDropped
     const canSteer = live.engine.canSteer?.(live.engineSession) !== false
-    const willDispatchNow = needsReplay || remaining.length > 0 || (settled.length > 0 && !canSteer)
     const supportsImages = live.spec.kind !== 'acp' || live.engine.supportsImages?.(live.engineSession) !== false
     const resolveImage = block => this.resolveImageBlock(block, { supportsImages, signal: options.signal })
+    const externalBlocks = []
+    const completeReceipts = []
+    for (const [i, message] of externalMessages.entries()) {
+      let incomplete = false
+      const blocks = await blocksOfMessage(message, { resolveImage: async block => {
+        const projected = await resolveImage(block)
+        // A placeholder or inaccessible file hint does not prove image bytes
+        // reached this CLI. Keep the entire peer result held, not half delivered.
+        if (projected.type !== 'image' || !projected.data) incomplete = true
+        return projected
+      } })
+      if (incomplete || blocks.length === 0) {
+        const entry = this.deps.rt.coordination.getExternalReceipt(externalReceipts[i])
+        if (entry) this.deps.rt.holdExternalReceipt(entry, 'message-projection-unverified')
+      } else {
+        externalBlocks.push(...blocks)
+        completeReceipts.push(externalReceipts[i])
+      }
+    }
+    externalReceipts = completeReceipts
+    const willDispatchNow = needsReplay || remaining.length > 0 || externalBlocks.length > 0 || (settled.length > 0 && !canSteer)
+    if (!willDispatchNow && settled.length === 0 && live.state === 'idle' && live.queue.length === 0) {
+      const last = rawMessages.at(-1)
+      if (last !== undefined && live.closeFailure === undefined) this.markHanded(live, last.id, live.promptHash)
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
     let flushedContext
     let contextText = ''
     if (needsReplay) {
@@ -1065,8 +1295,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       flushedContext = live.pendingContext.splice(0)
       contextText = flushedContext.map(entry => entry.text).join('\n')
     }
+    const history = needsReplay && startedFreshCli ? await this.historicalExternalInputs(live, rawMessages, options.signal) : []
+    // Let the existing bounded replay pack count historical result text against
+    // its budget, before the current input rather than as a new user message.
+    const replayMessages = history.length === 0 ? messages : [
+      ...messages.slice(0, -1), ...history, ...messages.slice(-1),
+    ]
     let promptBlocks = needsReplay
-      ? await renderReplay(messages, system, resolveImage, {
+      ? await renderReplay(replayMessages, system, resolveImage, {
           preserve: remaining,
           freshMemory,
           memoryNote: appliedMemory.note,
@@ -1075,7 +1311,13 @@ export class LocalAgentAdapter extends LlmAdapter {
           // the replay prompt itself.
           includeSystem: live.spec.kind === 'acp',
         })
-      : await renderDelta(contextText, remaining, resolveImage)
+      : mergeTextBlocks([
+          ...(contextText !== '' ? [{ type: 'text', text: contextText }] : []),
+          ...externalBlocks, ...await renderDelta('', remaining, resolveImage),
+        ])
+    if (needsReplay && externalBlocks.length > 0) {
+      promptBlocks = mergeTextBlocks([...promptBlocks, ...externalBlocks])
+    }
     if (forkFallback !== undefined) {
       promptBlocks = mergeTextBlocks([{ type: 'text', text: forkFallback }, ...promptBlocks])
       live.applyForkFallback = false
@@ -1124,16 +1366,17 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (sentInstructions) nextPromptHash = promptHash
       promptBlocks = []
       if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
-      await this.startTurn(live, blocks, options.signal, options.reasoningEffort)
+      await this.startTurn(live, blocks, options.signal, options.reasoningEffort, externalReceipts)
+      externalReceipts = []
     } else if (settledText !== '') {
       // The turn still looks alive; keep any staged context in `live.pendingContext`
       // until either the fallback continuation actually starts in drain() or a later
       // prompt/steer carries it, so normal tool-continuation replies never drop it.
       live.continuation = settledText
-      if (remaining.length === 0) promptBlocks = []
+      if (remaining.length === 0 && externalBlocks.length === 0) promptBlocks = []
     }
     if (promptBlocks.length > 0) {
-      await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext)
+      await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext, externalReceipts)
       if (sentInstructions) nextPromptHash = promptHash
       // ACP only counts instructions once they reach the agent with a prompt.
       if (live.spec.kind === 'acp' && (startedFreshCli || sentInstructions)) nextPromptHash = promptHash
@@ -1144,7 +1387,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
 
     // A queued ACP input is not handed until drain sends its prompt.
-    const last = messages.at(-1)
+    const last = rawMessages.at(-1)
     const queued = live.queue.at(-1)
     if (queued !== undefined) {
       if (last !== undefined) queued.delivery = { id: last.id, promptHash: sentInstructions ? nextPromptHash : undefined }
@@ -1162,10 +1405,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.scheduleIdle()
       }
       yield* this.drain(live, options)
+      if (partial !== undefined && live.turnConfirmed) {
+        const handedAt = rawMessages.findIndex(message => message.id === live.handed)
+        for (const message of rawMessages.slice(0, handedAt + 1)) partial.delete(message.id)
+      }
     } catch (error) {
       // The caller sees the failure now: a start that died before accepting its
       // prompt must not count as delivered, in case the host retries or restarts next.
       this.rollbackUnread(live, sessionId)
+      if (live.engineSession?.mcpRepairRequired) this.deps.saveRecord(sessionId, this.recordOf(live))
       if (live.closeFailure === undefined && live.promptFileRetry === true) {
         live.promptFileRetry = false
         yield* this.stream(options)
@@ -1193,6 +1441,18 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
+  reportMcpAttachment(live, result) {
+    const text = result === 'attached'
+      ? 'Local agent accepted team-tool attachment on the saved session with reported configuration matching. Notices without turn IDs cannot establish prompt acceptance.'
+      : result === 'unverified-config'
+        ? 'Local agent team tools unavailable; reattachment was not attempted because the existing session configuration is not sufficiently evidenced. Continuing on the unchanged plain session.'
+        : 'Local agent team tools unavailable; continuing without them. Attachment will be retried on an eligible idle turn.'
+    // The peer's error may echo its MCP configuration (including credentials).
+    // Only report the fixed status, never request parameters or error text.
+    this.deps.rt?.warn?.('local-agents: %s', text)
+    this.deps.rt?.noteLocalAgentEvent?.(live.sessionId, { type: 'status', text })
+  }
+
   markHanded(live, id, promptHash, prevPromptHash = live.promptHash) {
     live.handedBefore = live.handed
     live.promptHashBefore = prevPromptHash
@@ -1211,7 +1471,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // started, or the prompt is away. The caller waits for it before reading the CLI,
   // so a steer that fails after the finished turn's `done` arrived still gets a turn
   // of its own instead of being read as this turn's end (#1513).
-  sendInput(live, input, signal, effort, settled, flushedContext) {
+  sendInput(live, input, signal, effort, settled, flushedContext, externalReceipts = [], onDispatch) {
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const steerInput = typeof input === 'string' ? input : blocks
     live.mute = false
@@ -1222,7 +1482,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       : mergeTextBlocks([{ type: 'text', text: settled }, ...blocks])
     if (live.state !== 'idle') {
       if (live.spec.kind === 'acp') {
-        live.queue.push({ blocks, ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}) })
+        live.queue.push({ blocks, externalReceipts, ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}) })
         return Promise.resolve()
       }
       if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
@@ -1257,7 +1517,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
     }
     if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
-    this.startTurn(live, blocks, signal, effort)
+    this.startTurn(live, blocks, signal, effort, externalReceipts, onDispatch)
     return Promise.resolve()
   }
 
@@ -1267,7 +1527,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Codex resolves on acceptance; ACP resolves only when the entire turn ends.
-  startTurn(live, input, signal, effort) {
+  startTurn(live, input, signal, effort, externalReceipts = [], onDispatch) {
     if (live.dead) return Promise.resolve()
     if (live.stopped) {
       this.discardTurnOutput(live)
@@ -1280,8 +1540,35 @@ export class LocalAgentAdapter extends LlmAdapter {
     // The turn an engine names is the one this stream reads: a finished turn's late
     // events carry another id and are dropped instead of answering this one (#1513).
     live.turnTag = undefined
+    let onPromptReceipt
+    if (externalReceipts.length > 0) {
+      const rt = this.deps.rt
+      const attempt = { id: randomUUID(), sessionId: live.sessionId, cliSessionId: live.cliSessionId, route: live.route,
+        promptHash: createHash('sha256').update(JSON.stringify(blocks)).digest('hex') }
+      const prompt = live.externalPrompt = { ids: externalReceipts, attempt, sent: false }
+      onPromptReceipt = outcome => {
+        if (outcome === 'sending') {
+          if (live.externalPrompt !== prompt || live.dead || live.stopped || signal?.aborted
+            || !rt.coordination.beginExternalPrompt(prompt.ids, attempt)) {
+            throw new LlmError('External result prompt was not durably admitted', 'LOCAL_AGENT_ERROR')
+          }
+          prompt.sent = true
+          return
+        }
+        if (live.externalPrompt !== prompt || !prompt.sent) return
+        if (outcome === 'held') this.holdExternalPrompt(live)
+        else if (rt.coordination.finishExternalPrompt(prompt.ids, attempt, outcome)) live.externalPrompt = undefined
+        else this.holdExternalPrompt(live)
+      }
+    }
     try {
-      const started = Promise.resolve(live.engine.prompt(live.engineSession, blocks, { signal, effort, onProgress: live.scheduleIdle }))
+      const session = live.engineSession
+      const onConfigHold = (held) => {
+        if (live.dead || live.engineSession !== session) return
+        live.mcpRecoveryHold = held
+        this.deps.saveRecord(live.sessionId, this.recordOf(live))
+      }
+      const started = Promise.resolve(live.engine.prompt(session, blocks, { signal, effort, onProgress: live.scheduleIdle, onDispatch, onConfigHold, onPromptReceipt }))
         .then((turnId) => {
           if (live.spec.kind === 'codex') {
             const hadFlushed = live.flushedContext !== undefined
@@ -1337,7 +1624,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Consume the CLI's events until the turn ends or a bridged call suspends it.
-  async *drain(live, options) {
+  async *drain(live, options, { partialWaiting = false } = {}) {
     let index = 0
     let textBuf = ''
     let textIndex = -1
@@ -1379,12 +1666,16 @@ export class LocalAgentAdapter extends LlmAdapter {
     const report = payload => this.deps.rt?.noteLocalAgentEvent?.(live.sessionId, payload)
     try {
     for (;;) {
+      if (partialWaiting && live.pending.size > 0 && !live.events.some(event => ['call', 'permission'].includes(event.type))) {
+        throw new LlmError('The local agent is waiting for an outstanding tool answer; new input has not been handed to it.', 'LOCAL_AGENT_BUSY')
+      }
       const next = this.take(live)
       const event = await Promise.race([next.event, abortPromise])
         .catch(error => ({ type: 'abort', error }))
         .finally(() => next.drop())
       if (event.type === 'abort') {
         this.stopTurn(live, 'the turn was stopped')
+        if (live.engineSession?.recoveryNoticeFence && !live.turnConfirmed) this.rollbackUnread(live, live.sessionId)
         yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'the turn was stopped' } } }
         return
       }
@@ -1514,7 +1805,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           // inside the same drain (ACP takes one prompt at a time).
           const next = live.queue.shift()
           if (next !== undefined) {
-            this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext)
+            this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext, next.externalReceipts)
             if (next.delivery !== undefined) {
               const prevPromptHash = live.promptHash
               live.promptHash = next.delivery.promptHash ?? live.promptHash
@@ -1526,6 +1817,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           return
         }
         case 'error': {
+          this.holdExternalPrompt(live)
           live.state = 'idle'
           throw toLlmError(event.error, live)
         }
@@ -1565,8 +1857,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     let promptDispatched = false
     try {
       return await this.maintain(sessionId, signal, async (live) => {
-        await this.sendInput(live, text, signal)
-        promptDispatched = true
+        await this.sendInput(live, text, signal, undefined, undefined, undefined, [], () => { promptDispatched = true })
+        if (live.spec.kind !== 'acp') promptDispatched = true
         return this.meter(live, await this.collect(live, () => this.take(live), signal)).text
       })
     } catch (error) {
@@ -1579,6 +1871,20 @@ export class LocalAgentAdapter extends LlmAdapter {
   // Session has no process for is opened for it and let go of after, so the next turn
   // opens it again with its own tools and instructions.
   async maintain(sessionId, signal, work) {
+    const key = String(sessionId)
+    if (this.acpOwners.has(key)) throw new LlmError('the local agent is in the middle of a turn', 'LOCAL_AGENT_BUSY')
+    const record = this.deps.record(sessionId)
+    if (record?.mcpRecoveryHold === true) throw new LlmError('Team tools unavailable: the saved local agent session has an uncertain reattachment outcome.', 'LOCAL_AGENT_ERROR')
+    const acp = this.live.get(sessionId)?.spec.kind === 'acp' || (record?.route !== undefined && this.specOf(record.route)?.kind === 'acp')
+    if (acp) this.acpOwners.add(key)
+    try {
+      return await this.maintainSession(sessionId, signal, work)
+    } finally {
+      if (acp) this.acpOwners.delete(key)
+    }
+  }
+
+  async maintainSession(sessionId, signal, work) {
     let live = this.live.get(sessionId)
     const record = live === undefined ? this.deps.record(sessionId) : undefined
     if (live === undefined && record?.cliSessionId === undefined) throw new LlmError('this conversation has no session of its local agent yet', 'LOCAL_AGENT_ERROR')

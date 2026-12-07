@@ -16,10 +16,11 @@ import { join } from 'node:path'
 import { HISTORY_TIMEOUT_MS, isWorkTool, MESSAGE_INLINE_MAX, SOURCE_KIND, STEER_CUT } from './constants.js'
 import { eventMatchesReceipt, receiptKeyOf } from './coordination.js'
 import { replaceFile } from './files.js'
+import { redactDeep } from './secrets.js'
 import { stripOwnName } from './groups.js'
 import { answerSender, cutOffText, failureLine, turnFailure } from './turns.js'
 import { textOf } from './text.js'
-import { addressedSession, isActiveTask, ownChatSessions, returnAddress, sameConversation, sessionRoomId, threadCurrentOfPart, threadOfPart } from './threads.js'
+import { addressedSession, isActiveTask, isMissingSessionError, ownChatSessions, returnAddress, sameConversation, sessionRoomId, threadCurrentOfPart, threadOfPart } from './threads.js'
 import { BotResponseRefusal } from './bot-response-policy.js'
 
 // Long enough for DSH to finish opening its workspaces after a start.
@@ -189,6 +190,52 @@ export function install(rt) {
   const { ctx, home } = rt
   const file = join(home, 'inflight.json')
   const coord = rt.coordination
+  let startupExternal = coord?.listExternalReceipts?.() ?? []
+  rt.externalReceiptConversation = receipt => {
+    const dest = addressedSession(rt, receipt.botId, receipt.address)
+    return dest !== undefined && sameConversation(rt.state, receipt.botId, receipt.payload.sessionId, dest) ? dest : undefined
+  }
+  rt.externalReceiptTarget = (receipt, actualRoute) => {
+    const dest = rt.externalReceiptConversation(receipt)
+    if (dest === undefined) return undefined
+    if ((actualRoute ?? rt.acpRouteOfSession?.(dest, rt.botOf(receipt.botId))) !== receipt.payload.route) return undefined
+    if (rt.closedWorkOf?.(receipt.ownerId)?.status === 'cancelled') return undefined
+    const parent = receipt.payload.message?.source?.work
+    if (parent && (rt.closedWorkOf?.(parent) !== undefined || ['paused', 'need_input'].includes(rt.workStateOf?.(parent)))) return undefined
+    return dest
+  }
+  rt.holdExternalReceipt = (receipt, reason, options) => {
+    if (!coord?.holdExternalReceipt?.(receipt.deliveryId, reason, options)) return
+    rt.noteFailure?.({ level: 'warn', source: 'delivery', code: 'EXTERNAL_PEER_RECEIPT_HELD',
+      text: `Peer result ${receipt.deliveryId} has no verified CLI prompt receipt (${reason}). It was not repeated.`,
+      sessionId: receipt.payload.sessionId })
+  }
+  rt.observeExternalReceiptRoute = (sessionId, provider) => {
+    const botId = rt.selfOf?.(sessionId)
+    if (botId === undefined || typeof provider !== 'string') return
+    for (const receipt of coord?.listExternalReceipts?.(botId) ?? []) {
+      if (['pending', 'sent'].includes(receipt.status) && receipt.payload.route !== provider
+        && rt.externalReceiptConversation(receipt) === sessionId) {
+        rt.holdExternalReceipt(receipt, 'effective-prompt-route-changed')
+      }
+    }
+  }
+  const externalMatchesArgs = (receipt, args) => receipt !== undefined && receipt.deliveryId === args?.exchangeId
+    && receipt.botId === args?.toId && receipt.ownerId === args?.replyTo && args?.role === 'reply'
+    && (receipt.payload.transferId ?? receipt.payload.message?.source?.transferId ?? receipt.payload.marker) === args.transferId
+  const externalForArgs = args => {
+    if (args?.role !== 'reply') return undefined
+    const receipt = coord?.getExternalReceipt?.(args?.exchangeId)
+    return externalMatchesArgs(receipt, args) ? receipt : undefined
+  }
+  const peerIdentityOf = args => externalForArgs(args) ? { fromId: args.fromId, toId: args.toId, replyTo: args.replyTo } : undefined
+  const samePeer = (args, peer) => peer === undefined || (args.fromId === peer.fromId && args.toId === peer.toId && args.replyTo === peer.replyTo)
+  const readPeer = peer => peer && ['fromId', 'toId', 'replyTo'].every(key => typeof peer[key] === 'string')
+    ? { fromId: peer.fromId, toId: peer.toId, replyTo: peer.replyTo } : undefined
+  const externalSuppressesReplay = exchangeId => {
+    const receipt = coord?.getExternalReceipt?.(exchangeId)
+    return receipt !== undefined && receipt.status !== 'awaiting_host'
+  }
 
   // What the last run left; loaded from coordination.sqlite (importing legacy inflight.json if needed).
   let interrupted = coord?.loadInitialState?.() ?? { turns: {}, queued: {}, silent: {}, obligations: [] }
@@ -279,7 +326,8 @@ export function install(rt) {
     }
     for (const [sessionId, list] of Object.entries(queued)) {
       const at = list.findIndex(item => item.args.exchangeId === exchangeId && (routingKey === undefined || item.args.routing?.key === routingKey)
-        && (expected === undefined || (receiptKeyOf(item.args) === expected.receiptKey && (expected.sessionId === undefined || sessionId === expected.sessionId))))
+        && (expected === undefined || (receiptKeyOf(item.args) === expected.receiptKey && (expected.sessionId === undefined || sessionId === expected.sessionId)
+          && (expected.transferId === undefined || item.args.transferId === expected.transferId) && samePeer(item.args, expected.peer))))
       if (at === -1) continue
       const rest = list.toSpliced(at, 1)
       queued = { ...queued }
@@ -348,6 +396,19 @@ export function install(rt) {
   rt.deliver = async (args) => {
     const address = inferAddress(args)
     const noted = { ...args, exchangeId: args.exchangeId ?? randomUUID(), transferId: args.transferId ?? randomUUID(), ...(address !== undefined ? { address } : {}) }
+    if (noted.role === 'reply' && externalSuppressesReplay(noted.exchangeId)) {
+      const receipt = coord.getExternalReceipt(noted.exchangeId)
+      const found = lookupRow(noted.exchangeId)
+      if (!found.ok || (found.row && !externalMatchesArgs(receipt, found.row.args))
+        || (args.transferId !== undefined && args.transferId !== (receipt.payload.transferId ?? receipt.payload.message?.source?.transferId ?? receipt.payload.marker))
+        || receipt.botId !== noted.toId || receipt.ownerId !== noted.replyTo) {
+        throw Object.assign(new Error('External result receipt identity does not match'), { code: 'bot/unresolved-return', delivered: false })
+      }
+      if (receipt.payload.hostSessionId === undefined) {
+        throw Object.assign(new Error('External result host receipt is unverified; held without another wake'), { code: 'bot/unresolved-return', delivered: false })
+      }
+      return noted.exchangeId
+    }
     // Non-waking silent notices (note_bot, cancel_work, stop_bot) do not open turns, so
     // they must never enter inflight `queued` (would inflate unread counts and resend as work).
     if (noted.wake === false) return deliver(noted)
@@ -468,6 +529,50 @@ export function install(rt) {
 
   // What a Session was sent and no turn has read yet.
   rt.unreadOf = sessionId => (queued[sessionId] ?? []).map(item => item.args)
+  // A result originally queued on a native route can reach ACP before intake.
+  // Require the exact existing unread delivery and its transfer identity; do
+  // not turn historical native messages or a new work request into receipts.
+  rt.prepareMovedExternalReceipt = (sessionId, message, agent) => {
+    const source = message?.source
+    if (!message?.id || source?.kind !== SOURCE_KIND || source.role !== 'reply' || source.silent
+      || source.deferred || source.resumed || source.retried || !source.replyTo || !source.transferId || source.externalPeerReceipt) return message
+    const botId = rt.selfOf(sessionId)
+    const bot = rt.botOf(botId)
+    const route = rt.acpRouteOfSession?.(sessionId, bot, agent)
+    if (!route) return message
+    const match = Object.entries(queued).flatMap(([sid, items]) => items.map(item => ({ sid, args: item.args })))
+      .find(({ args }) => args?.toId === botId && args.exchangeId === source.exchangeId && args.replyTo === source.replyTo
+        && args.fromId === source.senderSessionId && args.transferId === source.transferId && args.role === 'reply' && args.wake !== false
+        && !args.deferred && !args.resumed && !args.retried)
+    if (!match || !sameConversation(rt.state, botId, match.sid, sessionId)) return message
+    const address = match.args.address ?? returnAddress(bot, match.sid, sessionRoomId(rt.state, botId, match.sid))
+    if (addressedSession(rt, botId, address) !== sessionId) return message
+    const previous = coord.getExternalReceipt(source.exchangeId)
+    const marked = { ...message, role: 'user', source: { ...source, externalPeerReceipt: source.transferId } }
+    if (previous && previous.payload.marker === source.transferId && previous.payload.messageId === message.id) return marked
+    if (!coord.registerExternalReceipt({ deliveryId: source.exchangeId, ownerId: source.replyTo, botId, address, sessionId, route,
+      message: { ...marked, content: redactDeep(marked.content, text => rt.redactSecrets?.(text) ?? text) },
+      replay: previous?.status === 'awaiting_host' && previous.payload.marker === source.transferId })) {
+      throw new Error('Could not durably register the transferred external peer result')
+    }
+    return marked
+  }
+  // Called while the model-selection owner still holds every part's maintenance
+  // lock. Register its unread native peer messages before the new route can
+  // claim them. The existing inbox and delivery row remain their only queue.
+  rt.prepareQueuedExternalReceipts = async bot => {
+    for (const sid of new Set([...ownChatSessions(bot), ...rt.groupSessionsOf(bot.id)])) {
+      let agent
+      try { agent = await rt.resolveAgent(sid) } catch (error) {
+        if (isMissingSessionError(error)) continue
+        throw error
+      }
+      if (!rt.acpRouteOfSession?.(sid, bot, agent)) continue
+      for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
+        rt.prepareMovedExternalReceipt(sid, message, agent)
+      }
+    }
+  }
   rt.markDeliveryEnqueued = (exchangeId, continuousCtx) => {
     if (typeof exchangeId !== 'string' || exchangeId === '') return
     if (!stopped && rt.readOnly() === undefined) coord?.markDeliveryEnqueued?.(exchangeId)
@@ -500,6 +605,10 @@ export function install(rt) {
   rt.forgetWorkDeliveries = forgetWorkDeliveries
   rt.hasPendingRecovery = sessionId => Object.hasOwn(recoveringTurns, sessionId) || Object.hasOwn(turns, sessionId)
     || (queued[sessionId]?.length ?? 0) > 0
+  // A model change may carry unread queued inputs into its next part. An
+  // unresolved interrupted turn or a running recovery pass still owns its route.
+  rt.hasPendingTurnRecovery = sessionId => activeKeptWorks !== undefined
+    || Object.hasOwn(recoveringTurns, sessionId) || Object.hasOwn(turns, sessionId)
   rt.hasPendingTaskReport = taskId => Object.values(queued).some(list => Array.isArray(list)
     && list.some(item => item?.args?.role === 'task-report' && item.args.taskId === taskId))
     || (!rt.isTaskSettling?.(taskId) && coord?.hasPendingObligation?.(`task-report:${taskId}`) === true)
@@ -583,17 +692,17 @@ export function install(rt) {
   // True once the exchange needs nothing more: the row was consumed, was never this
   // receipt's, or is gone. False while the matching row is still pending after the write,
   // or cannot be read, so the settlement stays on record and is tried again.
-  const settleExchange = (exchangeId, senderSessionId, { receiptKey, sessionId } = {}) => {
+  const settleExchange = (exchangeId, senderSessionId, { receiptKey, sessionId, transferId, peer } = {}) => {
     const found = lookupRow(exchangeId)
     if (!found.ok) return false
     const row = found.row
     if (row === undefined) return true
     if (!receiptKey) return false
-    if (receiptKeyOf(row.args) !== receiptKey) return true
+    if (receiptKeyOf(row.args) !== receiptKey || (transferId !== undefined && row.args.transferId !== transferId) || !samePeer(row.args, peer)) return true
     if (!sessionId) return false
     if (row.sessionId !== sessionId) return true
     // Continuous accounting follows the sender, when one is known; the settlement does not.
-    forgetQueued(exchangeId, undefined, { consumed: true, expected: { receiptKey, sessionId } })
+    forgetQueued(exchangeId, undefined, { consumed: true, expected: { receiptKey, sessionId, transferId, peer } })
     const reservation = coord?.getContinuousExchange?.(exchangeId)
     if (senderSessionId && row.args.fromId === senderSessionId && (!reservation || (
       reservation.state === 'consumed' && reservation.botId === senderSessionId && reservation.toBotId === row.args.toId
@@ -611,13 +720,15 @@ export function install(rt) {
   // The one settlement operation: confirm the matching row durably, or journal the settlement
   // (receipt key + recipient, already flushed) under `holdSid` and retry it. Live receipts,
   // cold-history receipts and replayed obligations all end here (W99-03).
-  const settleOrHold = (holdSid, exchangeId, { receiptKey, sessionId, senderSessionId } = {}) => {
-    if (settleExchange(exchangeId, senderSessionId, { receiptKey, sessionId })) return true
+  const settleOrHold = (holdSid, exchangeId, { receiptKey, sessionId, senderSessionId, transferId, peer } = {}) => {
+    if (settleExchange(exchangeId, senderSessionId, { receiptKey, sessionId, transferId, peer })) return true
     addObligation(holdSid, undefined, {
       exchangeId,
       receiptKey,
       flushed: true,
-      settle: { ...(senderSessionId !== undefined ? { senderSessionId } : {}), receiptKey, sessionId },
+      ...(transferId !== undefined ? { transferId } : {}),
+      ...(peer !== undefined ? { peer } : {}),
+      settle: { ...(senderSessionId !== undefined ? { senderSessionId } : {}), receiptKey, sessionId, ...(transferId !== undefined ? { transferId } : {}), ...(peer !== undefined ? { peer } : {}) },
     })
     persistObligations().catch(error => rt.warn?.('ds-bot: noting the unfinished settlement failed: %s', error))
     scheduleWithdrawalFlushRetry()
@@ -653,7 +764,8 @@ export function install(rt) {
       }
       let sessionId = group.settle.sessionId
       const row = found.row
-      if (row && receiptKeyOf(row.args) === receiptKey) {
+      if (row && receiptKeyOf(row.args) === receiptKey
+        && (group.settle.transferId === undefined || row.args.transferId === group.settle.transferId) && samePeer(row.args, group.settle.peer)) {
         const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
         if (sessionId === undefined) {
           const parts = receiptParts(row.args, row.sessionId, dest)
@@ -675,7 +787,7 @@ export function install(rt) {
           }
         }
       }
-      if (settleExchange(group.exchangeId, group.settle.senderSessionId, { receiptKey, sessionId })) detachSettle(group.exchangeId, group.receiptKey)
+      if (settleExchange(group.exchangeId, group.settle.senderSessionId, { receiptKey, sessionId, transferId: group.settle.transferId, peer: group.settle.peer })) detachSettle(group.exchangeId, group.receiptKey)
       else allSettled = false
     }
     return allSettled
@@ -697,6 +809,8 @@ export function install(rt) {
             addObligation(sid, undefined, {
               exchangeId: item.exchangeId,
               receiptKey: typeof item.receiptKey === 'string' ? item.receiptKey : (typeof item.settle?.receiptKey === 'string' ? item.settle.receiptKey : undefined),
+              ...(typeof item.transferId === 'string' ? { transferId: item.transferId } : {}),
+              ...(readPeer(item.peer) !== undefined ? { peer: readPeer(item.peer) } : {}),
               // The sender only matters to Continuous accounting; the settlement itself is the
               // receipt (key and recipient), kept whether or not a sender was recorded (W130-02).
               ...(item.settle !== null && typeof item.settle === 'object'
@@ -704,6 +818,8 @@ export function install(rt) {
                     ...(typeof item.settle.senderSessionId === 'string' ? { senderSessionId: item.settle.senderSessionId } : {}),
                     receiptKey: typeof item.settle.receiptKey === 'string' ? item.settle.receiptKey : undefined,
                     sessionId: typeof item.settle.sessionId === 'string' ? item.settle.sessionId : undefined,
+                    ...(typeof item.settle.transferId === 'string' ? { transferId: item.settle.transferId } : {}),
+                    ...(readPeer(item.settle.peer) !== undefined ? { peer: readPeer(item.settle.peer) } : {}),
                   } }
                 : {}),
             })
@@ -722,7 +838,7 @@ export function install(rt) {
     if (stopped || rt.readOnly() !== undefined) return Promise.resolve()
     const sessions = {}
     for (const [sid, entry] of withdrawalObligations) {
-      sessions[sid] = [...entry.items.values()].map(item => (item.legacy ? { legacy: true } : { exchangeId: item.exchangeId, receiptKey: item.receiptKey, ...(item.settle !== undefined ? { settle: item.settle } : {}) }))
+      sessions[sid] = [...entry.items.values()].map(item => (item.legacy ? { legacy: true } : { exchangeId: item.exchangeId, receiptKey: item.receiptKey, ...(item.transferId !== undefined ? { transferId: item.transferId } : {}), ...(item.peer !== undefined ? { peer: item.peer } : {}), ...(item.settle !== undefined ? { settle: item.settle } : {}) }))
     }
     const unchecked = [...uncheckedReceipts.values()]
     const empty = !hasWithdrawals()
@@ -753,6 +869,8 @@ export function install(rt) {
   const copyMatches = (message, item) => {
     const source = message?.source
     if (source?.exchangeId !== item.exchangeId || (item.settle && !item.receiptKey)) return false
+    if (item.transferId !== undefined && source.transferId !== item.transferId) return false
+    if (item.peer !== undefined && (source.senderSessionId !== item.peer.fromId || source.replyTo !== item.peer.replyTo)) return false
     return source.role === undefined || item.receiptKey === undefined || receiptKeyOf(source) === item.receiptKey
   }
   // What a legacy (bare Session id) obligation owes is not recorded: rebuild it from the
@@ -886,6 +1004,11 @@ export function install(rt) {
       const found = lookupRow(receipt.exchangeId)
       if (!found.ok) continue
       const row = found.row
+      if (receipt.externalSource !== undefined) {
+        uncheckedReceipts.delete(key)
+        noteReceipt(receipt.reader, receipt.externalSource, { liveRead: false })
+        continue
+      }
       if (row && receiptKeyOf(row.args) === receipt.receiptKey) {
         const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
         if (receiptParts(row.args, row.sessionId, dest).includes(receipt.reader)) {
@@ -937,16 +1060,14 @@ export function install(rt) {
   // (CM-9DCF-01), and records what each Session is now owed. Synchronous.
   const removeLiveCopies = (args, sessionId, dest, resolvedAgent) => {
     const candidates = []
-    const item = { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args) }
+    const item = { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args), ...(externalForArgs(args) ? { transferId: args.transferId, peer: peerIdentityOf(args) } : {}) }
     // `remaining`: a matching copy is still queued after its removal, so it is still runnable.
     candidates.remaining = false
     for (const sid of receiptParts(args, sessionId, dest)) {
       const live = (sid === dest ? resolvedAgent : undefined) ?? liveAgentOf(sid) ?? withdrawalObligations.get(sid)?.agent
       const found = []
       for (const message of [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])]) {
-        const source = message?.source
-        if (source?.exchangeId !== args.exchangeId) continue
-        if (source.role !== undefined && receiptKeyOf(source) !== receiptKeyOf(args)) continue
+        if (!copyMatches(message, item)) continue
         found.push(message)
       }
       // Owed from the moment a copy is found, whether or not remove() succeeds (CM-9DCF-01).
@@ -960,7 +1081,7 @@ export function install(rt) {
         }
       }
       const left = [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])]
-      if (left.some(message => message?.source?.exchangeId === args.exchangeId && (message.source.role === undefined || receiptKeyOf(message.source) === receiptKeyOf(args)))) candidates.remaining = true
+      if (left.some(message => copyMatches(message, item))) candidates.remaining = true
       if (found.length > 0 || withdrawalObligations.has(sid)) candidates.push(sid)
     }
     return candidates
@@ -1021,6 +1142,10 @@ export function install(rt) {
     const source = message?.source
     if (source?.kind === SOURCE_KIND && source.exchangeId) {
       if (coord?.deliveryStatus?.(source.exchangeId) === 'held') return
+      const external = coord?.getExternalReceipt?.(source.exchangeId)
+      if (external && external.payload.marker === (source.externalPeerReceipt ?? source.transferId) && external.status === 'awaiting_host') {
+        rt.holdExternalReceipt(external, 'host-inbox-discarded', { cancel: true })
+      }
       rt.continuousRetireReplay?.(source.senderSessionId, undefined, undefined, source.exchangeId)
       forgetQueued(source.exchangeId)
     }
@@ -1034,8 +1159,19 @@ export function install(rt) {
   // shares an exchange id with a pending delivery (a reply joined to a request) is not that
   // delivery's receipt (CM-9DCF-04).
   let taken = (Object.keys(interrupted.queued).length > 0 || coord?.hadInitialReadFailure?.() === true) ? new Map() : undefined
-  const receiptMatches = (info, args) => info?.exchangeId === args?.exchangeId
-    && (info.role === undefined || args.role === undefined || receiptKeyOf(info) === receiptKeyOf(args))
+  const receiptMatches = (info, args) => {
+    if (info?.exchangeId !== args?.exchangeId || (info.role !== undefined && args.role !== undefined && receiptKeyOf(info) !== receiptKeyOf(args))) return false
+    if (args.role !== 'reply') return info.externalPeerReceipt === undefined
+    const external = externalForArgs(args)
+    // An exact physical host event remains read evidence even if an old confirmed
+    // external marker has been pruned. It is never evidence of CLI confirmation.
+    if (external !== undefined || info.externalPeerReceipt !== undefined) {
+      if (info.role !== 'reply' || !args.transferId || info.transferId !== args.transferId
+        || info.replyTo !== args.replyTo || info.senderSessionId !== args.fromId) return false
+      if (external !== undefined && info.externalPeerReceipt !== undefined && info.externalPeerReceipt !== external.payload.marker) return false
+    }
+    return info.transferId === undefined || args.transferId === undefined || info.transferId === args.transferId
+  }
   // Only a receipt in one of the delivery's own receipt parts counts (W112-01).
   const isTaken = (args, savedId, dest) => {
     const entries = args?.exchangeId === undefined ? undefined : taken?.get(args.exchangeId)
@@ -1085,27 +1221,36 @@ export function install(rt) {
   // first, and the row is settled only when that cleanup is recorded (CM-9DCF-03, W99-03).
   // A message that only shares the exchange id with the pending delivery settles nothing
   // (CM-9DCF-04).
-  const noteReceipt = (consumerId, info) => {
+  const noteReceipt = (consumerId, info, { liveRead = true } = {}) => {
     const exchangeId = info.exchangeId
     const looked = deliveryRowOf(exchangeId)
     if (!looked.ok) {
       // The row cannot be read now: the receipt's own key and the reading Session are kept,
       // and the recipient is established once it can be (W127-01).
-      rememberUnchecked({ reader: consumerId, exchangeId, receiptKey: receiptKeyOf(info), senderSessionId: info.senderSessionId })
+      rememberUnchecked({ reader: consumerId, exchangeId, receiptKey: receiptKeyOf(info), senderSessionId: info.senderSessionId,
+        ...(info.role === 'reply' && (info.externalPeerReceipt ?? info.transferId) ? { externalSource: { kind: SOURCE_KIND, exchangeId, role: info.role, replyTo: info.replyTo, senderSessionId: info.senderSessionId, transferId: info.transferId, externalPeerReceipt: info.externalPeerReceipt, deferred: info.deferred, resumed: info.resumed, retried: info.retried } } : {}) })
       persistObligations().catch(error => rt.warn?.('ds-bot: saving an unchecked receipt failed: %s', error))
       scheduleWithdrawalFlushRetry()
       return
     }
     const row = looked.row
-    if (row === undefined || !receiptMatches(info, row.args)) return
+    const external = coord?.getExternalReceipt?.(exchangeId)
+    const exactExternal = external && (info.externalPeerReceipt ?? info.transferId) === external.payload.marker
+    if (row === undefined) {
+      if (exactExternal && info.role === 'reply') coord.takeExternalHostReceipt(consumerId, { ...info, kind: SOURCE_KIND })
+      return
+    }
+    if (!receiptMatches(info, row.args) || (exactExternal && (!externalMatchesArgs(external, row.args)
+      || info.replyTo !== row.args.replyTo || info.senderSessionId !== row.args.fromId))) return
     const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
     if (!receiptParts(row.args, row.sessionId, dest).includes(consumerId)) return
-    const owed = prepareRecoveredRead(row.args, row.sessionId, dest, undefined, info.senderSessionId, row.sessionId, consumerId)
+    if (exactExternal) coord.takeExternalHostReceipt(consumerId, { ...info, kind: SOURCE_KIND })
+    const owed = prepareRecoveredRead(row.args, row.sessionId, dest, undefined, info.senderSessionId, row.sessionId, liveRead ? consumerId : undefined)
     if (owed.length) settleWithdrawals(owed).catch(error => rt.warn?.('ds-bot: withdrawing other copies failed: %s', error))
   }
   // Attach the read before the first retryable removal/flush returns to its caller.
   const prepareReadWithdrawal = (args, sessionId, dest, agent, senderSessionId, rowSession = sessionId) => {
-    const identity = { receiptKey: receiptKeyOf(args), sessionId: rowSession, senderSessionId }
+    const identity = { receiptKey: receiptKeyOf(args), sessionId: rowSession, senderSessionId, ...(externalForArgs(args) ? { transferId: args.transferId, peer: peerIdentityOf(args) } : {}) }
     const removed = removeLiveCopies(args, sessionId, dest, agent)
     const owed = attachSettle(args.exchangeId, identity)
     owed.remaining = removed.remaining
@@ -1118,7 +1263,7 @@ export function install(rt) {
   const prepareRecoveredRead = (args, sessionId, dest, agent, senderSessionId, rowSession = sessionId, activeReader) => {
     for (const sid of receiptParts(args, sessionId, dest)) {
       if (sid === activeReader || (sid === dest && agent) || liveAgentOf(sid)) continue
-      addObligation(sid, undefined, { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args) })
+      addObligation(sid, undefined, { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args), ...(externalForArgs(args) ? { transferId: args.transferId, peer: peerIdentityOf(args) } : {}) })
     }
     return prepareReadWithdrawal(args, sessionId, dest, agent, senderSessionId, rowSession)
   }
@@ -1130,6 +1275,21 @@ export function install(rt) {
     }
     if (event.type === 'user/message') {
       const source = event.data?.source
+      if (source?.kind === SOURCE_KIND && source.role === 'reply') {
+        const found = lookupRow(source.exchangeId)
+        const row = found.row
+        const dest = row && resolveReplayTarget(row.sessionId, row.args)?.sessionId
+        if (found.ok && row && receiptMatches(source, row.args) && row.args.transferId === source.transferId
+          && row.args.replyTo === source.replyTo && row.args.fromId === source.senderSessionId
+          && receiptParts(row.args, row.sessionId, dest).includes(id)) {
+          try { rt.prepareMovedExternalReceipt(id, event.data) } catch {
+            coord?.markDeliveryHeld?.(source.exchangeId, 'external-receipt-admission-unverified')
+            rt.noteFailure?.({ level: 'warn', source: 'delivery', code: 'EXTERNAL_PEER_RECEIPT_HELD',
+              text: 'Peer result admission on the changed route could not be verified. It was not repeated.', sessionId: id })
+            return
+          }
+        }
+      }
       // What the history reader counts as a receipt: the message's own exchange and every
       // exchange that joined it (CM-9DCF-04). All are taken before anything awaits.
       for (const info of receiptSourcesOf(source)) {
@@ -1405,6 +1565,25 @@ export function install(rt) {
         continue
       }
       const dest = target.sessionId
+      const external = externalForArgs(args)
+      if (external && external.status !== 'awaiting_host') {
+        // A CLI hold is not evidence that the host consumed this delivery.
+        const found = lookupRow(args.exchangeId)
+        const row = found.row
+        if (!found.ok || !row || !externalMatchesArgs(external, row.args)) continue
+        const reader = external.payload.hostSessionId
+        if (reader && receiptParts(row.args, row.sessionId, dest).includes(reader)) {
+          await settleWithdrawals(prepareRecoveredRead(row.args, row.sessionId, dest, undefined, row.args.fromId, row.sessionId))
+        } else {
+          coord?.markDeliveryHeld?.(args.exchangeId, 'external-host-receipt-unverified')
+          for (const sid of receiptParts(row.args, row.sessionId, dest)) {
+            if (!liveAgentOf(sid)) addObligation(sid, undefined, { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(row.args), transferId: row.args.transferId, peer: peerIdentityOf(row.args) })
+          }
+          await settleWithdrawals(removeLiveCopies(row.args, row.sessionId, dest))
+        }
+        active.add(dest)
+        continue
+      }
       if (!agents.has(dest)) agents.set(dest, await rt.resolveAgent(dest))
       const agent = agents.get(dest)
       const dropQueuedOnly = () => {
@@ -1475,7 +1654,7 @@ export function install(rt) {
       const receiptSessions = receiptParts(args, sessionId, dest)
       const evidence = await Promise.all(receiptSessions.map(readEvidence))
       const alreadyConsumed = consumedNow()
-        || evidence.some(history => history.status === 'ok' && history.events.some(ev => eventMatchesReceipt(ev, args)))
+        || evidence.some(history => history.status === 'ok' && history.events.some(ev => eventMatchesReceipt(ev, args) && receiptSourcesOf(ev.data?.source).some(info => receiptMatches(info, args))))
       if (alreadyConsumed) {
         await settleConsumed()
         continue
@@ -1716,6 +1895,57 @@ export function install(rt) {
     }
   }
 
+  // External receipts never wake a host Session. The adapter alone may include a
+  // proven-unsent result on its next real request, at the current logical target.
+  async function recoverExternalReceipts() {
+    const keep = new Set()
+    if (stopped || rt.readOnly?.() !== undefined) return keep
+    for (const saved of startupExternal) {
+      const receipt = coord.getExternalReceipt(saved.deliveryId)
+      if (!receipt || receipt.status === 'confirmed') continue
+      if (rt.botOf(receipt.botId) === undefined) {
+        coord.closeExternalReceiptsForBot(receipt.botId)
+        continue
+      }
+      if (receipt.status === 'cancelled') continue
+      const dest = rt.externalReceiptTarget(receipt)
+      if (dest === undefined) rt.holdExternalReceipt(receipt, 'recipient-no-longer-verifiable')
+      else keep.add(dest)
+      if (receipt.status === 'sent') {
+        if (saved.status === 'sent' && saved.payload.attempt?.id === receipt.payload.attempt?.id) {
+          rt.holdExternalReceipt(receipt, 'restart-before-prompt-confirmation')
+        }
+        continue
+      }
+      // Even a held result can acquire independent positive host evidence. The
+      // evidence never clears an uncertain CLI outcome or causes another wake.
+      if (receipt.payload.hostSessionId !== undefined || !['awaiting_host', 'held'].includes(receipt.status)) continue
+      const found = lookupRow(receipt.deliveryId)
+      const row = found.row
+      if (!found.ok || (row && !externalMatchesArgs(receipt, row.args))) continue
+      const readerParts = row ? receiptParts(row.args, row.sessionId, rt.externalReceiptConversation(receipt)) : []
+      for (const sid of new Set([receipt.payload.sessionId, rt.externalReceiptConversation(receipt), ...readerParts])) {
+        if (sid === undefined) continue
+        const history = await rt.readSessionEvidence(sid, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+        if (history.status !== 'ok') continue
+        const evidence = history.events.filter(ev => ev.type === 'user/message').flatMap(ev => receiptSourcesOf(ev.data?.source))
+          .find(source => source.exchangeId === receipt.deliveryId && source.replyTo === receipt.ownerId
+            && (source.externalPeerReceipt ?? source.transferId) === receipt.payload.marker)
+        if (evidence) {
+          // The external receipt is independent of host row settlement. Route this
+          // positive evidence through the same identity-guarded withdrawal owner.
+          noteReceipt(sid, evidence, { liveRead: false })
+          if (coord.getExternalReceipt(receipt.deliveryId)?.payload.hostSessionId !== undefined) break
+        }
+      }
+      const current = coord.getExternalReceipt(receipt.deliveryId)
+      if (current?.status === 'awaiting_host' && !['queued', 'enqueued'].includes(coord.deliveryStatus(receipt.deliveryId))) {
+        rt.holdExternalReceipt(current, 'host-receipt-not-verifiable')
+      }
+    }
+    return keep
+  }
+
   // Replays durable pending obligations (`task_report`, `room_report`, `peer_result`)
   // committed in `coordination.sqlite` before a crash or restart. Verifies durable
   // session evidence and pair-ledger state first so every owed delivery lands once.
@@ -1733,6 +1963,16 @@ export function install(rt) {
       }
       if (rt.botOf(payload.toId) === undefined) {
         coord.markObligation(obl.id, 'cancelled')
+        continue
+      }
+      if (obl.kind === 'peer_result' && externalSuppressesReplay(payload.exchangeId ?? obl.deliveryId ?? obl.id)) {
+        const external = coord.getExternalReceipt(payload.exchangeId ?? obl.deliveryId ?? obl.id)
+        const found = lookupRow(external.deliveryId)
+        if (found.ok && (!found.row || externalMatchesArgs(external, found.row.args))
+          && external.botId === payload.toId && external.ownerId === payload.replyTo && external.payload.hostSessionId !== undefined) {
+          coord.markObligation(obl.id, 'settled')
+        }
+        // Suppressing ambiguous repetition is not proof of host delivery.
         continue
       }
       const target = resolveReplayTarget(payload.sessionId, { ...payload, address: obl.address })
@@ -1775,7 +2015,7 @@ export function install(rt) {
       const histories = await Promise.all(receiptSessions.map(sid => rt.readSessionEvidence(sid, AbortSignal.timeout(HISTORY_TIMEOUT_MS))))
       // A positive receipt in any part settles the obligation even if another
       // history cannot be read, and withdraws any stale live inbox copies.
-      if (histories.some(history => history.status === 'ok' && history.events.some(ev => eventMatchesReceipt(ev, deliverArgs)))) {
+      if (histories.some(history => history.status === 'ok' && history.events.some(ev => eventMatchesReceipt(ev, deliverArgs) && receiptSourcesOf(ev.data?.source).some(info => receiptMatches(info, deliverArgs))))) {
         if ((await withdrawLiveDeliveryCopies(deliverArgs, payload.sessionId, dest, agent)).unrecorded) continue
         coord.markObligation(obl.id, 'settled')
         continue
@@ -2112,6 +2352,7 @@ export function install(rt) {
       if (source.audience === 'user') continue
       const exchangeId = source.exchangeId
       if (typeof exchangeId !== 'string' || exchangeId === '' || seen.has(exchangeId)) continue
+      if (source.role === 'reply' && (source.externalPeerReceipt || externalSuppressesReplay(exchangeId))) continue
       if (source.role === 'request' && primaryWork !== undefined && exchangeId === primaryWork) continue
       seen.add(exchangeId)
 
@@ -2634,6 +2875,7 @@ export function install(rt) {
   const ensureRecoveredBeforeReplay = () => {
     if (stopped || rt.readOnly?.() !== undefined || !rt.hasLoaded?.()) return
     if (coord?.recoverAfterLock?.() === true) {
+      startupExternal = coord.listExternalReceipts()
       coord?.syncLegacyInflight?.()
       if (mergeRecoveredSnapshot(coord.loadInitialState?.())) recoveredSnapshotPending = true
     } else {
@@ -2661,6 +2903,7 @@ export function install(rt) {
     await rt.load()
     if (rt.readOnly() !== undefined) return
     ensureRecoveredBeforeReplay()
+    const externalKeep = await recoverExternalReceipts()
     if (Object.keys(rt.state.profileNotices ?? {}).length) {
       await rt.recoverProfileNotices().catch(error => rt.warn('ds-bot: recovering profile notices failed: %s', error))
     }
@@ -2715,7 +2958,7 @@ export function install(rt) {
       persist()
       // Agents and inboxes are read before anything wakes their Sessions.
       const cut = []
-      const keepTaskSessions = new Set()
+      const keepTaskSessions = new Set(externalKeep)
       const unverified = {}
       const holdTurn = (sessionId, record) => {
         unverified[sessionId] = { ...record, unverified: true }
@@ -2816,6 +3059,11 @@ export function install(rt) {
       }
       taken = undefined
       for (const [sessionId, record, events, turn] of cut) {
+        const external = record.trigger?.role === 'reply' && coord?.getExternalReceipt?.(record.trigger.exchangeId)
+        if (external && external.status !== 'awaiting_host' && external.status !== 'confirmed') {
+          holdTurn(sessionId, record)
+          continue
+        }
         const resumed = await resumeTurn(sessionId, record).catch((error) => {
           rt.warn('ds-bot: picking up the turn of %s failed: %s', sessionId, error)
           return false
@@ -2869,7 +3117,7 @@ export function install(rt) {
       || (interrupted.terminalMarkers?.length ?? 0) > 0
     // With nothing to pick up, orphaned tasks and group batches a restart left are settled at once.
     let fastStartup = Promise.resolve()
-    const continueFastStartup = async () => {
+    const continueFastStartup = async (externalKeep = new Set()) => {
       firstTurn = undefined
       taken = undefined
       if (rt.readOnly() === undefined && ((coord?.listHeldDeliveries?.().length ?? 0) > 0 || hasWithdrawals())) {
@@ -2878,24 +3126,26 @@ export function install(rt) {
       const hasWork = (coord?.listTerminalMarkers?.().length ?? 0) > 0
         || (coord?.listPendingObligations?.().length ?? 0) > 0
       return hasWork
-        ? reconcileTerminalMarkers().then(() => recoverObligations()).then(() => rt.reconcileTasksAfterRestart?.(new Set()))
-        : rt.reconcileTasksAfterRestart?.(new Set())
+        ? reconcileTerminalMarkers().then(() => recoverObligations()).then(() => rt.reconcileTasksAfterRestart?.(externalKeep))
+        : rt.reconcileTasksAfterRestart?.(externalKeep)
     }
     const timer = pending
       ? setTimeout(() => void resumeAll().catch(error => rt.warn('ds-bot: picking up interrupted work failed: %s', error)), RESUME_DELAY_MS)
       : setTimeout(() => {
         fastStartup = rt.load()
           .then(async () => {
+            let externalKeep = new Set()
             if (rt.readOnly() === undefined) {
               ensureRecoveredBeforeReplay()
               if (recoveredSnapshotPending || Object.keys(rt.state.profileNotices ?? {}).length) {
                 recoveredSnapshotPending = false
                 return resumeAll()
               }
+              externalKeep = await recoverExternalReceipts()
               const legacyRelays = rt.recoverLegacyGroupRelays?.()
-              if (legacyRelays !== undefined) return legacyRelays.then(continueFastStartup)
+              if (legacyRelays !== undefined) return legacyRelays.then(() => continueFastStartup(externalKeep))
             }
-            return continueFastStartup()
+            return continueFastStartup(externalKeep)
           })
           .then(() => rt.settleRoomBatches?.())
           .then(() => rt.settleRoomReports?.(undefined, { startup: true }))

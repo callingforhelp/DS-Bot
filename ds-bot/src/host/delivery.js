@@ -4,9 +4,11 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, normalizeWorkRef, READ_LINE_MAX, sameWorkRef, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
 import { isContextOnlySource } from './context-messages.js'
 import { BotResponseRefusal, reviewFixOf } from './bot-response-policy.js'
+import { redactDeep } from './secrets.js'
 import { headOf, textOf } from './text.js'
-import { addressedSession, sameConversation, sessionRoomId, threadCurrentOfPart } from './threads.js'
+import { addressedSession, returnAddress, sameConversation, sessionRoomId, threadCurrentOfPart } from './threads.js'
 import { workNotes } from './work-notes.js'
+import { currentPassiveResult, passiveResultNotice, passiveResultVersion } from './passive-result-scope.js'
 
 export function install(rt) {
   const { ctx, state } = rt
@@ -298,8 +300,14 @@ export function install(rt) {
   ctx.on('agent/pre-step', async ({ agent, step, messages, signal }, next) => {
     const raw = await next()
     if (raw?.kind === 'reject' || signal?.aborted || !Array.isArray(raw?.messages)) return raw
-    const decision = addressedNotes.atStep(agent, step, raw)
+    let decision = addressedNotes.atStep(agent, step, raw)
     if (step !== 1 || !decision.messages.some(isWakingPreStepMessage) || (Array.isArray(messages) && !messages.some(isWakingPreStepMessage))) return decision
+    // Only a turn already admitted by the inner policy gate may see this lookup
+    // pointer. It is context-only, never a result delivery or a waking message.
+    const notice = passiveResultNotice(rt, agent.id)
+    if (notice !== '' && decision.kind === 'enter' && !decision.messages.some(m => m.source?.kind === 'bot-passive-results')) {
+      decision = { ...decision, messages: [createUserMessage({ content: [{ type: 'text', text: notice }], source: { kind: 'bot-passive-results', form: 'snapshot' } }), ...decision.messages] }
+    }
     if (!pendingSilent.has(agent.id)) return decision
     const entries = takeSilentEntries(agent.id)
     if (entries.length === 0) return decision
@@ -429,6 +437,8 @@ export function install(rt) {
         shown: new Map(),
         cancelled: new Set(),
         marks: [],
+        passiveResults: new Map(),
+        passiveReads: new Map(),
         replies: new Map(),
         failures: new Map(),
       }
@@ -447,10 +457,23 @@ export function install(rt) {
         const message = cache.written.get(record.id)
         if (message !== undefined) indexShown(message)
         cache.marks.push(record)
+        if (record.passive === true && record.passiveReason === 'task-turn-limit' && message?.role === 'reply'
+          && /^W\d+$/i.test(message.workRef ?? '') && typeof message.replyTo === 'string' && message.replyTo !== '') {
+          // Keep the first completed passive delivery and its actual receiving part.
+          if (!cache.passiveResults.has(record.id)) cache.passiveResults.set(record.id, record)
+        }
         if (typeof record.failureRequestId === 'string' && record.failureRequestId !== '') {
           let list = cache.failures.get(record.failureRequestId)
           if (list === undefined) { list = []; cache.failures.set(record.failureRequestId, list) }
           list.push(record)
+        }
+      } else if (record.event === 'passive-result-read') {
+        const mark = cache.passiveResults.get(record.id)
+        const message = cache.shown.get(record.id)
+        if (mark !== undefined && message !== undefined && record.to === message.to && record.deliverySessionId === mark.sessionId) {
+          const version = passiveResultVersion({ book, record: message, mark })
+          // Legacy read markers cover the version present when they were indexed.
+          if (record.resultVersion === undefined || record.resultVersion === version) cache.passiveReads.set(record.id, version)
         }
       } else if (record.event === 'cancelled') {
         if (!cache.shown.has(record.id)) {
@@ -467,6 +490,44 @@ export function install(rt) {
     return cache
   }
   const pairMessages = (a, b) => [...pairRecords(a, b).shown.values()]
+
+  function passiveResultsOf(sessionId) {
+    if (!rt.isBotSession?.(sessionId)) return []
+    const to = rt.selfOf(sessionId)
+    const bot = rt.botOf(to)
+    if (!bot) return []
+    const roomId = sessionRoomId(state, to, sessionId)
+    const room = roomId === undefined ? undefined : rt.roomOf(roomId)
+    const taskRoom = rt.taskOwners?.get(sessionId)?.roomId
+    if (roomId !== undefined && !room?.members.includes(to)) return []
+    if (taskRoom !== undefined && !rt.roomOf(taskRoom)?.members.includes(to)) return []
+    const address = returnAddress(bot, sessionId, roomId)
+    if (addressedSession(rt, to, address) !== sessionId) return []
+    const items = []
+    for (const from of Object.keys(state.bots ?? {})) {
+      if (from === to) continue
+      const book = pairBook(from, to)
+      if (!pairCache.has(book) && typeof rt.ledger.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      const cache = pairRecords(from, to)
+      for (const [id, mark] of cache.passiveResults) {
+        const record = cache.shown.get(id)
+        if (record?.from !== from || record.to !== to || record.role !== 'reply' || !/^W\d+$/i.test(record.workRef ?? '')
+          || !sameConversation(state, to, mark.sessionId, sessionId)) continue
+        const item = { record, mark, book }
+        items.push({ ...item, read: cache.passiveReads.has(id) && cache.passiveReads.get(id) === passiveResultVersion(item) })
+      }
+    }
+    return items.sort((a, b) => a.mark.time - b.mark.time || a.record.id.localeCompare(b.record.id))
+  }
+
+  async function markPassiveResultRead(sessionId, ref, version) {
+    const current = currentPassiveResult(rt, sessionId, ref, version)
+    if (!current) return false
+    if (!current.read) {
+      rt.ledger.append(current.book, { event: 'passive-result-read', id: current.record.id, to: current.record.to, deliverySessionId: current.mark.sessionId, resultVersion: version, time: Date.now() })
+    }
+    try { await rt.ledger.written(current.book); return true } catch { return false }
+  }
 
   function dropBotLedgers(botId) {
     if (typeof botId !== 'string' || botId === '') return
@@ -756,6 +817,7 @@ export function install(rt) {
       : (pairFrom !== undefined && rt.botOf(pairFrom) !== undefined ? pairFrom : undefined)
     const book = bookPeer !== undefined && recordExchange && EXCHANGE_ROLES.has(role) && !deferred && !resumed && !retried ? pairBook(bookPeer, toId) : undefined
     let enqueued = false
+    let externalRegistered = false
     let wroteFreshRecord = false
     let deliveredNow = true
     const ledgerMeta = book !== undefined
@@ -811,6 +873,9 @@ export function install(rt) {
       // (buffering until idle if the target is currently running, so DSH never runs an extra
       // model step or starts a spurious turn). A steered message cuts into a running turn at
       // its next step; a follow-up queues.
+      const externalRoute = wake !== false && role === 'reply' && replyTo && from !== undefined && !deferred && !resumed && !retried
+        ? rt.acpRouteOfSession?.(targetSessionId, to, agent) : undefined
+      if (externalRoute !== undefined) source.externalPeerReceipt = randomUUID()
       const message = createUserMessage({
         content: [
           { type: 'text', text: `${customerDelivery && role === 'reply' ? '[Reply from Customer support]' : headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}` },
@@ -833,6 +898,17 @@ export function install(rt) {
         }
       } else {
         beforeEnqueue?.()
+        if (externalRoute !== undefined) {
+          const logicalAddress = address ?? returnAddress(to, targetSessionId, sessionRoomId(state, toId, targetSessionId))
+          if (addressedSession(rt, toId, logicalAddress) !== targetSessionId
+            || !rt.coordination?.registerExternalReceipt({ deliveryId: exchangeId, ownerId: replyTo, botId: toId,
+              address: logicalAddress, sessionId: targetSessionId, route: externalRoute,
+              message: { ...message, content: redactDeep(message.content, text => rt.redactSecrets?.(text) ?? text) }, replay: resent })) {
+            // Do not send a failure-reply fallback or settle an unrecorded wake.
+            throw Object.assign(new Error('Could not durably register the external peer result'), { code: 'bot/unresolved-return', delivered: false })
+          }
+          externalRegistered = true
+        }
         const takenSilent = !isBusyAgent(agent, targetSessionId) && pendingSilent.has(targetSessionId)
           ? takeSilentEntries(targetSessionId)
           : []
@@ -859,6 +935,13 @@ export function install(rt) {
         if (takenSilent.length > 0) void markSilentDelivered(takenSilent, targetSessionId)
       }
     } catch (error) {
+      if (!enqueued && externalRegistered) {
+        const receipt = rt.coordination.getExternalReceipt(exchangeId)
+        if (receipt) rt.holdExternalReceipt?.(receipt, 'host-enqueue-outcome-unverified')
+        // The call may have entered the inbox before throwing. Do not generate a
+        // second failure-notice wake for the same result.
+        throw Object.assign(new Error('External result host enqueue could not be verified', { cause: error }), { code: 'bot/unresolved-return', delivered: false })
+      }
       if (!enqueued && wroteFreshRecord && book !== undefined) {
         rt.ledger.append(book, { event: 'cancelled', id: exchangeId, sessionId: targetSessionId, time: Date.now() })
         await rt.ledger.written(book).catch(() => {})
@@ -933,11 +1016,20 @@ export function install(rt) {
     return { text, whole: true }
   }
 
-  const exchangesOf = (a, b) => pairMessages(a, b).map((record) => {
-    const kept = headOf(record.text ?? '', TEXT_KEPT)
-    const { delivered: _delivered, ...rest } = record
-    return { ...rest, text: kept, ...(record.length === undefined && kept.length < (record.text ?? '').length ? { length: record.text.length } : {}) }
-  })
+  const exchangesOf = (a, b) => {
+    const cache = pairRecords(a, b)
+    const book = pairBook(a, b)
+    return pairMessages(a, b).map((record) => {
+      const kept = headOf(record.text ?? '', TEXT_KEPT)
+      const { delivered: _delivered, ...rest } = record
+      const mark = cache.passiveResults.get(record.id)
+      const passive = mark === undefined ? {} : {
+        passive: true, passiveReason: 'task-turn-limit',
+        passiveRead: cache.passiveReads.has(record.id) && cache.passiveReads.get(record.id) === passiveResultVersion({ book, record, mark }),
+      }
+      return { ...rest, ...passive, text: kept, ...(record.length === undefined && kept.length < (record.text ?? '').length ? { length: record.text.length } : {}) }
+    })
+  }
   const formatExchangeRecord = (record) => {
     if (record === undefined) return undefined
     // Imported from before the ledger: as whole as it was kept then.
@@ -1064,6 +1156,10 @@ export function install(rt) {
     const chatSid = rt.chatOf?.(botId)
     if (bot === undefined || chatSid === undefined) return { flushed: false, reason: 'unknown-bot' }
     if (exchangeId === undefined && workRef === undefined) return { flushed: false, reason: 'ambiguous-or-missing' }
+    const external = exchangeId === undefined ? undefined : rt.coordination?.getExternalReceipt?.(`reply:${exchangeId}`)
+    if (external?.botId === botId && external.ownerId === exchangeId && external.status !== 'awaiting_host') {
+      return { flushed: false, reason: 'external-peer-receipt', exchangeId: external.deliveryId }
+    }
     const lockKey = `${botId}\u0000${exchangeId ?? normalizeWorkRef(workRef) ?? workRef}`
     if (flushingUnread.has(lockKey)) return { flushed: false, pendingInInbox: true, reason: 'in-flight' }
     flushingUnread.add(lockKey)
@@ -1124,6 +1220,7 @@ export function install(rt) {
     markSilentDelivered, moveSilentNotes, restoreSilentNotes, injectSilent, dropBotLedgers,
     migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById, stoppedResultsOf, stoppedResult, publishStoppedResult, hasExchangeRecord, hasConfirmedExchangeRecord, isExchangeCancelled,
     deliveredReplyOf, wasReplyDelivered, deliveredFailuresOf, wasFailureRequestDelivered,
+    passiveResultsOf, markPassiveResultRead,
     flushContinuousUnread, flushUnreadWork: flushContinuousUnread, findContinuousQueuedReply: findStrictQueuedReply,
   })
 }

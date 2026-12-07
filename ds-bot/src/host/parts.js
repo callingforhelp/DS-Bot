@@ -27,6 +27,8 @@ import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, DEFAULT_KEV_URL, STEWARD_SYSTEM, askKevSteward, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { buildGroupTrace, saveGroupTrace } from './group-trace.js'
 import { openTasksOf } from './tasks.js'
+import { fitPendingAssignmentAnchors, pendingAssignmentHeader, pendingAssignmentRefs } from './pending-work-scope.js'
+import { modelChangeHeld } from './pending-model-change.js'
 import { RESUME_DELAY_MS } from './resume.js'
 import { clip, createClock, escapeRegExp, estimateTokens, messageFileRefs, reminderPrompts, splitRef, textOf } from './text.js'
 import { pageThinkingMs } from './thinking.js'
@@ -420,6 +422,7 @@ export function install(rt) {
       carry,
       held,
       maxHistoryTokens: budget + LIST_TOKENS + TOOL_TRAIL_TOKENS,
+      assignments: pendingAssignmentRefs(rt, agent.id),
     })
     const text = handoffPackage({
       room,
@@ -529,12 +532,13 @@ export function install(rt) {
 
   // Enforces the exact UTF-8 byte budget on a deterministic handoff payload while
   // strictly preserving the active turn's initiating input and carried attachments.
-  function applyHandoffBudget(carried, { session, targetWindowTokens, noteBody = '', carry = [], held = [], maxHistoryTokens, pinCurrentTurn = true } = {}) {
-    if (!Number.isInteger(targetWindowTokens) || targetWindowTokens <= 0) return carried
+  function applyHandoffBudget(carried, { session, targetWindowTokens, noteBody = '', carry = [], held = [], maxHistoryTokens, pinCurrentTurn = true, assignments = [] } = {}) {
+    const knownWindow = Number.isInteger(targetWindowTokens) && targetWindowTokens > 0
+    if (!knownWindow && assignments.length === 0) return carried
     const recent = carried?.recent ?? []
     const earlier = carried?.earlier ?? []
     const tools = carried?.tools ?? []
-    if (recent.length === 0 && earlier.length === 0 && tools.length === 0) return carried
+    if (recent.length === 0 && earlier.length === 0 && tools.length === 0 && assignments.length === 0) return carried
     const hasStructured = Array.isArray(carried?.currentTurn)
     const currentTurn = !pinCurrentTurn ? [] : (hasStructured ? carried.currentTurn : (recent.length > 0 ? [recent.at(-1)] : []))
     const olderBefore = !pinCurrentTurn ? recent : (hasStructured ? (carried.olderRecent ?? []) : (recent.length > 0 ? recent.slice(0, -1) : []))
@@ -548,22 +552,25 @@ export function install(rt) {
     // Only pending (`carry` + `held`) messages forward their original content blocks;
     // historical lines are carried as a single text block without image payloads.
     const attachmentCount = countMessageAttachments(pending)
-    const nativeUsedBytes = utf8Bytes(noteBody) + sessionNativeBytes(session) + 1024
+    const assignmentHeader = pendingAssignmentHeader(assignments)
+    const headerBytes = utf8Bytes(assignmentHeader)
+    const nativeUsedBytes = utf8Bytes(noteBody) + sessionNativeBytes(session) + 1024 + headerBytes
     const maxHistoryBytes = maxHistoryTokens !== undefined
-      ? Math.floor(maxHistoryTokens * DEFAULT_BYTES_PER_TOKEN) : undefined
-    const computed = computeHandoffBudget({
+      ? Math.max(0, Math.floor(maxHistoryTokens * DEFAULT_BYTES_PER_TOKEN) - headerBytes) : undefined
+    const availableBytes = knownWindow ? computeHandoffBudget({
       targetWindowTokens,
       nativeUsedBytes,
       currentTurnBytes,
       attachmentCount,
       maxHistoryBytes,
-    })
+    }).availableBytes : maxHistoryBytes ?? 0
+    const anchors = fitPendingAssignmentAnchors(assignments, availableBytes)
     const fitted = fitHandoffHistory({
       currentTurn,
       recent: trimmableRecent,
       earlier,
       tools,
-      availableBytes: computed.availableBytes,
+      availableBytes: availableBytes - anchors.usedBytes,
     })
     const keptOlderCount = Math.max(0, olderBefore.length - fitted.droppedRecent)
     const keptOlder = fitted.recent.slice(0, keptOlderCount)
@@ -572,6 +579,7 @@ export function install(rt) {
     const trimmed = fitted.droppedRecent > 0 || fitted.droppedEarlier > 0 || fitted.truncatedEntries > 0
     return {
       ...carried,
+      assignmentNotice: assignmentHeader + anchors.text,
       recent: mergedRecent,
       earlier: fitted.earlier,
       tools: fitted.tools,
@@ -2249,7 +2257,7 @@ export function install(rt) {
       ...(failed !== undefined || lines.hasImages === true ? ['Images from the previous part are not in this conversation; if one matters, ask the user to send it again.'] : []),
       '',
       '## Handoff note',
-      noteText(segment) ?? '(none)',
+      `${noteText(segment) ?? '(none)'}${lines.assignmentNotice ?? ''}`,
       ...(room || (earlier.length === 0 && omitted.length === 0) ? [] : [
         '',
         `## Messages to you in part ${number - 1}, before the latest ones (oldest first)`,
@@ -2267,7 +2275,7 @@ export function install(rt) {
       ...(room ? omitted : []),
       '',
       !resume && bare ? 'This fresh conversation starts without the latest messages from the previous part because it no longer fit in the context window. Wait for the next message.'
-        : !resume ? 'Every message above has had its answer. Nothing needs an answer now; wait for the next message.'
+        : !resume ? (lines.assignmentNotice ? 'This handoff does not start a new turn for any pending assignment. Wait for the next message.' : 'Every message above has had its answer. Nothing needs an answer now; wait for the next message.')
         : bare ? `Your last turn could not finish because the model request kept failing, also in a fresh conversation with the latest messages carried over, so they are left out this time. First tell ${room ? 'the group' : 'the user'} in one short sentence that the last message could not be sent, and ask for it again.`
         : failed !== undefined ? room
           ? 'Your last turn could not finish because the model request kept failing. Go on with it now from the messages above, and first tell the group in one short sentence that the last message could not be sent as it was and you moved on to a fresh conversation, and write your reply to the group.'
@@ -2558,7 +2566,8 @@ export function install(rt) {
       const source = message.source
         ? { ...message.source, ...(key !== undefined && message.source.transferId === undefined ? { transferId: key } : {}) }
         : (key !== undefined ? { transferId: key } : undefined)
-      const copy = createUserMessage({ content: message.content, ...(source ? { source } : {}) })
+      let copy = createUserMessage({ content: message.content, ...(source ? { source } : {}) })
+      if (!isSilentRelay(message)) copy = rt.prepareMovedExternalReceipt?.(target, copy, agent) ?? copy
       if (isSilentRelay(message)) {
         if (rt.injectSilent ? rt.injectSilent(target, copy, agent) : (agent.inject(copy), true)) flushNeeded = true
       } else if (isWakingSource(message.source)) {
@@ -2833,6 +2842,7 @@ export function install(rt) {
       held: recoveredHeld,
       maxHistoryTokens: budget + LIST_TOKENS + TOOL_TRAIL_TOKENS,
       pinCurrentTurn: !hasRuntimeLostUnread,
+      assignments: pendingAssignmentRefs(rt, targetId),
     })
     if (segment.fallback === 'whole' && budgeted.whole !== true) {
       segment.fallback = 'trimmed'
@@ -2857,6 +2867,7 @@ export function install(rt) {
         held: recoveredHeld,
         maxHistoryTokens: budget + LIST_TOKENS + TOOL_TRAIL_TOKENS,
         pinCurrentTurn: !hasRuntimeLostUnread,
+        assignments: pendingAssignmentRefs(rt, targetId),
       })
     }
     const text = handoffPackage({
@@ -3432,26 +3443,37 @@ export function install(rt) {
   // cannot take the other side's history. This also catches a part saved from before
   // this rule, an earlier part opened again and a fresh part whose route did not apply.
   const engineOfRoute = route => (route?.provider && route?.model ? rt.engineOf?.(`${route.provider}/${route.model}`) : undefined)
-  function offEngine(agent, place, selection) {
-    const wanted = place?.botId === undefined ? undefined : rt.engineOfBot?.(rt.botOf(place.botId))
+  function offEngine(agent, place, selection, continuing = false) {
+    const bot = place?.botId === undefined ? undefined : rt.botOf(place.botId)
+    // A partially persisted selection can leave a member's actual old route
+    // different from its Bot-level applied record. Finish its existing prompt
+    // or exact card answer; an unconfirmed intent must not force a part switch.
+    if (modelChangeHeld(bot, rt.engineOf) && (continuing || rt.localAgentBusy?.(agent.id) === true
+      || state.questions?.[agent.id] !== undefined || state.views?.[agent.id] !== undefined)) return false
+    const wanted = rt.engineOfBot?.(bot)
     if (wanted === undefined) return false
     return [agent.session.requestHeader?.()?.config, selection].some(route => engineOfRoute(route) !== undefined && engineOfRoute(route) !== wanted)
   }
-  const engineMoved = (agent, place, selection) => Date.now() >= (engineRetry.get(agent.id) ?? 0) && offEngine(agent, place, selection)
+  const engineMoved = (agent, place, selection) => (place?.botId === undefined || !modelChangeHeld(rt.botOf(place.botId), rt.engineOf))
+    && rt.localAgentBusy?.(agent.id) !== true && state.questions?.[agent.id] === undefined && state.views?.[agent.id] === undefined
+    && Date.now() >= (engineRetry.get(agent.id) ?? 0) && offEngine(agent, place, selection)
 
   // A part that could not follow its Bot's run mode takes no step on the other side:
   // its input goes back into its inbox and waits for the next try.
   function holdStep(agent, payload) {
     restore(agent, payload.messages)
     rt.warn('ds-bot: %s waits for a part on what it runs on now; its input is kept', rt.botOf(placeOf(agent.id)?.botId)?.name ?? agent.id)
-    if (!readOnly() && !engineWakes.has(agent.id)) {
-      const place = placeOf(agent.id)
+    const place = placeOf(agent.id)
+    const bot = place?.botId === undefined ? undefined : rt.botOf(place.botId)
+    const pending = bot?.pendingModelChange
+    const heldLegacy = pending === undefined && modelChangeHeld(bot, rt.engineOf)
+    if (!readOnly() && !heldLegacy && pending?.status !== 'failed' && !engineWakes.has(agent.id)) {
       const timer = setTimeout(() => {
         engineWakes.delete(agent.id)
         // A part that moved on meanwhile handed its input on with the rest.
         if (place === undefined || currentOf(place) !== agent.id) return
         try { wake(agent) } catch (error) { rt.warn('ds-bot: part %s could not be woken for its kept input: %s', agent.id, error) }
-      }, Math.max(0, (engineRetry.get(agent.id) ?? 0) - Date.now()))
+      }, Math.max(pending === undefined ? 0 : 1000, (engineRetry.get(agent.id) ?? 0) - Date.now()))
       timer.unref?.()
       engineWakes.set(agent.id, timer)
     }
@@ -3526,6 +3548,7 @@ export function install(rt) {
         carry: job.carry,
         held: previewHeld,
         maxHistoryTokens: budget + LIST_TOKENS + TOOL_TRAIL_TOKENS,
+        assignments: pendingAssignmentRefs(rt, agent.id),
       })
     }
     // A short part with no tool work that survives the destination budget intact
@@ -3813,6 +3836,7 @@ export function install(rt) {
         held,
         maxHistoryTokens: budget + LIST_TOKENS + TOOL_TRAIL_TOKENS,
         pinCurrentTurn: !hasRuntimeLostUnread,
+        assignments: pendingAssignmentRefs(rt, freshId),
       })
       // Keep the persisted fallback and rendered note text honest if concurrent
       // input or a model change tightened the final budget after the whole check.
@@ -3827,6 +3851,7 @@ export function install(rt) {
           held,
           maxHistoryTokens: budget + LIST_TOKENS + TOOL_TRAIL_TOKENS,
           pinCurrentTurn: !hasRuntimeLostUnread,
+          assignments: pendingAssignmentRefs(rt, freshId),
         })
       }
       const text = handoffPackage({ room: effectiveRoom, self: bot === undefined, segment, lines: budgeted, number: number + 1, resume: handoffResume, overflow: job.overflow, cutoff: job.cutoff === true, runtimeLost: job.runtimeLost === true, failed: job.failed, bare: job.bare, folder, engine, preset: job.preset })
@@ -4000,8 +4025,16 @@ export function install(rt) {
       if (running !== undefined) return joinSwitch(agent, running, payload)
       return next()
     }
+    const bot = rt.botOf(place.botId)
+    if (!readOnly() && bot !== undefined && !modelChangeHeld(bot, rt.engineOf)
+      && (rt.localAgentBusy?.(agent.id) === true || state.questions?.[agent.id] !== undefined || state.views?.[agent.id] !== undefined)
+      && await rt.conflictingSessionRoute?.(bot, agent.id, bot.appliedModel ?? bot.model) === true) {
+      // A restored/partial member can still own an exact answer even before
+      // startup model sync has seen its disagreeing physical route.
+      await rt.holdUnconfirmedModelChange?.(bot)
+    }
     if (!readOnly() && engineMoved(agent, place, payload.modelSelection)) return switchBeforeStep(agent, payload, { engine: true })
-    if (offEngine(agent, place, payload.modelSelection)) return holdStep(agent, payload)
+    if (offEngine(agent, place, payload.modelSelection, payload.step > 1)) return holdStep(agent, payload)
     // A local agent CLI condenses on its own inside a running turn, and DS Bot cannot
     // step in between its model calls: a part on one is checked when its turn ends.
     if (localPart(agent.session)) return next()
