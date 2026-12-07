@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { HISTORY_TIMEOUT_MS, isWorkTool, MESSAGE_INLINE_MAX, SOURCE_KIND, STEER_CUT } from './constants.js'
 import { eventMatchesReceipt, receiptKeyOf } from './coordination.js'
 import { replaceFile } from './files.js'
@@ -406,18 +407,60 @@ export function install(rt) {
     && receiptKeyOf(row.args) === receiptKeyOf(args) && row.args?.transferId === args.transferId && samePeer(row.args, peerIdentityOf(args))
     && row.args.work === args.work && row.args.text === args.text
     && (args.address === undefined || JSON.stringify(row.args.address) === JSON.stringify(args.address))
+  // An identityless legacy reply is still owned by its original unread row. Only
+  // a matching completed work in its known conversation may acquire an identity.
+  const legacyReplyMatches = (row, sessionId, args) => {
+    const original = row?.args
+    if (!original || row.status !== 'queued' || row.sessionId !== sessionId || original.role !== 'reply'
+      || original.transferId !== undefined || original.routing !== undefined || original.passive || original.wake === false
+      || original.deferred || original.resumed || original.retried || original.exchangeId !== `reply:${original.replyTo}`
+      || !original.replyTo || !original.fromId || !original.toId || !original.workRef) return false
+    const owner = rt.closedWorkOf?.(original.replyTo)
+    if (owner?.id !== original.replyTo || owner.status !== 'closed' || owner.from !== original.toId
+      || owner.to !== original.fromId || owner.ref !== original.workRef) return false
+    const bot = rt.botOf(original.toId)
+    const scope = bot && replayPartAddress(bot, sessionId, sessionRoomId(rt.state, original.toId, sessionId))
+    if (!scope || addressedSession(rt, original.toId, scope) !== sessionId || rt.selfOf(sessionId) !== original.toId
+      || !isDeepStrictEqual(args.address, scope) || (original.address !== undefined && !isDeepStrictEqual(original.address, scope))
+      || (original.sessionId !== undefined && original.sessionId !== sessionId)
+      || receiptParts(original, sessionId, sessionId).some(sid => sid !== sessionId)) return false
+    const payload = value => JSON.parse(JSON.stringify({ ...value, transferId: undefined, address: undefined, beforeEnqueue: undefined }))
+    return isDeepStrictEqual(payload(original), payload(args))
+  }
+  const legacyUnverified = (sessionId) => {
+    rt.noteFailure?.({ level: 'warn', source: 'delivery', code: 'LEGACY_REPLY_UNVERIFIED',
+      text: 'The original unread reply remains saved; its legacy delivery identity could not be verified.', sessionId })
+    return unavailable()
+  }
+  const verifyLegacyReply = async (row, sessionId, args) => {
+    if (!legacyReplyMatches(row, sessionId, args)) throw legacyUnverified(sessionId)
+    const receipt = lookupExternalForArgs(args)
+    if (!receipt.ok || receipt.row !== undefined) throw legacyUnverified(sessionId)
+    const agent = await rt.resolveAgent(sessionId)
+    const history = await rt.readSessionEvidence(sessionId, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
+    const mentions = source => receiptSourcesOf(source).some(info => info.exchangeId === args.exchangeId)
+    if (history.status !== 'ok' || history.events.some(event => event.type === 'user/message' && mentions(event.data?.source))
+      || [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])].some(message => mentions(message.source))
+      || (rt.claimedOf?.(sessionId) ?? []).some(mentions) || isTaken(row.args, sessionId, sessionId) || hasPendingObligationFor(row.args)
+      || rt.deliveredReplyOf?.(args.fromId, args.toId, args.replyTo)?.id === args.exchangeId
+      || !legacyReplyMatches(row, sessionId, args)) throw legacyUnverified(sessionId)
+  }
   // A queue write must precede any admission. For replies, never certify a write
   // that failed or update a different transfer's row after an await.
-  const saveDeliveryNote = (sessionId, args, at, { update = false } = {}) => {
+  const saveDeliveryNote = (sessionId, args, at, { update = false, legacyReply } = {}) => {
     const { beforeEnqueue: _beforeEnqueue, ...saved } = args
     if (args.role === 'reply') {
       if (stopped || rt.readOnly() !== undefined) throw unavailable()
       const found = lookupRow(args.exchangeId)
-      if (!found.ok || (update && !sameReplyRow(found.row, sessionId, args))
+      if (legacyReply !== undefined) {
+        const receipt = lookupExternalForArgs(args)
+        if (!coord || !found.ok || !isDeepStrictEqual(found.row, legacyReply) || !legacyReplyMatches(found.row, sessionId, args)
+          || !receipt.ok || receipt.row !== undefined) throw legacyUnverified(sessionId)
+      } else if (!found.ok || (update && !sameReplyRow(found.row, sessionId, args))
         || (!update && found.row && !args.deferred && !args.resumed && !args.retried && !sameReplyRow(found.row, sessionId, args))) throw unavailable()
       if (coord) {
-        try { if (!coord.upsertDelivery(sessionId, saved, at)) throw unavailable() }
-        catch (cause) { throw Object.assign(unavailable(), { cause }) }
+        try { if (!coord.upsertDelivery(sessionId, saved, at, legacyReply)) throw unavailable() }
+        catch (cause) { throw Object.assign(legacyReply === undefined ? unavailable() : legacyUnverified(sessionId), { cause }) }
       }
     } else coord?.upsertDelivery?.(sessionId, saved, at)
     const waiting = queued[sessionId] ?? []
@@ -527,10 +570,15 @@ export function install(rt) {
         if (noted.role === 'reply' && (running.args.role !== 'reply' || !samePeer(running.args, peerIdentityOf(noted))
           || running.args.work !== noted.work || running.args.text !== noted.text
           || (args.transferId !== undefined && running.args.transferId !== args.transferId))) throw unavailable()
+        if (running.legacyReply && (args.transferId !== undefined || !legacyReplyMatches(running.legacyReply, sessionId, noted))) throw legacyUnverified(sessionId)
         return running.run
       }
     }
-    if (freshResult && externalLookup.ok) {
+    const existing = freshResult && noted.role === 'reply' ? lookupRow(noted.exchangeId) : undefined
+    if (existing && !existing.ok) throw unavailable()
+    const legacyReply = existing?.ok && existing.row?.args?.role === 'reply' && existing.row.args.transferId === undefined ? existing.row : undefined
+    if (legacyReply && args.transferId !== undefined) throw legacyUnverified(sessionId)
+    if (freshResult && externalLookup.ok && legacyReply === undefined) {
       const alreadyQueued = queued[sessionId]?.find(item => item.args?.exchangeId === noted.exchangeId
         && item.args.fromId === noted.fromId && item.args.toId === noted.toId && item.args.role === noted.role
         && item.args.replyTo === noted.replyTo && item.args.work === noted.work
@@ -561,7 +609,8 @@ export function install(rt) {
       // obligation is visible to unreadOf (batch liveness, room reports) while the policy
       // gate runs, and a turn taking it up or a crash mid-send never loses track of it.
       const at = Date.now()
-      saveDeliveryNote(sessionId, noted, at)
+      if (legacyReply !== undefined) await verifyLegacyReply(legacyReply, sessionId, noted)
+      saveDeliveryNote(sessionId, noted, at, { legacyReply })
       const reply = noted.role === 'reply'
       const guard = () => {
         checkReplyAuthority(sessionId, noted)
@@ -630,7 +679,7 @@ export function install(rt) {
     // repeat therefore shares authorization, delivery and failure instead of starting
     // a second admission for the same exchange.
     if (repeat || freshResult) {
-      const sendingEntry = { run, args: noted }
+      const sendingEntry = { run, args: noted, legacyReply }
       sending.set(key, sendingEntry)
       const done = () => { if (sending.get(key) === sendingEntry) sending.delete(key) }
       run.then(done, done)
@@ -1736,8 +1785,10 @@ export function install(rt) {
       }
       return evidenceCache.get(sid)
     }
-    for (const { at, args } of fresh) {
-      const replayArgs = at !== undefined && args.queuedAt === undefined ? { ...args, queuedAt: at } : args
+    for (const item of fresh) {
+      const { at } = item
+      let args = item.args
+      let replayArgs = at !== undefined && args.queuedAt === undefined ? { ...args, queuedAt: at } : args
       const target = resolveReplayTarget(sessionId, args)
       if (target?.unknown) {
         noteUnknownTarget(sessionId)
@@ -1907,6 +1958,24 @@ export function install(rt) {
           sessionId: dest,
         })
         continue
+      }
+      // An unadmitted legacy work reply must bind the same saved owner before
+      // entering the new admission lifecycle, including after a legacy import.
+      if (args.role === 'reply' && args.transferId === undefined && args.replyTo && args.exchangeId === `reply:${args.replyTo}`
+        && !args.deferred && !args.resumed && !args.retried && args.routing === undefined && !args.passive) {
+        try {
+          const found = lookupRow(args.exchangeId)
+          const bound = { ...args, address: target.originalAddress ?? target.address, transferId: randomUUID() }
+          if (!found.ok || !found.row) throw legacyUnverified(dest)
+          await verifyLegacyReply(found.row, dest, bound)
+          saveDeliveryNote(dest, bound, at, { legacyReply: found.row })
+          args = bound
+          replayArgs = at !== undefined && args.queuedAt === undefined ? { ...args, queuedAt: at } : args
+        } catch (error) {
+          rt.warn('ds-bot: retaining a legacy peer reply for recovery: %s', error)
+          active.add(dest)
+          continue
+        }
       }
       // A request that waited through a restart reaches its target late: the work
       // it is for is marked, so the answer that comes back says so.

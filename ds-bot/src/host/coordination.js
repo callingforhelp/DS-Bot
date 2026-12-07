@@ -733,9 +733,19 @@ export function install(rt) {
     }, { turns: {}, queued: {}, silent: {}, obligations: [], terminalMarkers: [] })
   }
 
-  function upsertDelivery(sessionId, args, at = Date.now()) {
+  function upsertDelivery(sessionId, args, at = Date.now(), legacyReply) {
     if (!canWrite() || !args?.exchangeId) return 0
     return withTx((s) => {
+      if (legacyReply !== undefined) {
+        // Bind only the exact still-unbound row; a separate receipt/return owner
+        // may have appeared while the recipient history was being checked.
+        const current = s.getDeliveryRow.get(args.exchangeId)
+        if (!current || current.status !== 'queued' || JSON.stringify(deliveryRowOf(current)) !== JSON.stringify(legacyReply)
+          || legacyReply.sessionId !== sessionId || legacyReply.args?.role !== 'reply' || legacyReply.args.transferId !== undefined
+          || args.role !== 'reply' || !args.transferId || s.getObligation.get(externalId(args.exchangeId))
+          || s.listPendingObligations.all().some(row => row.kind === 'peer_result'
+            && (row.delivery_id === args.exchangeId || row.owner_id === args.replyTo))) return 0
+      }
       writeDeliveryRow(s, sessionId, args, at)
       return bumpGen(s)
     }) ?? 0

@@ -2187,3 +2187,140 @@ test('IR04 admission: deferred native handback waits for an in-flight original s
     assert.notEqual(messages[1].source.routing.key, message.source.routing.key)
   } finally { gate.resolve(); h.ctx.sessions.flush = flush }
 })
+
+function restoreLegacyReply(h, key = 'legacy-unbound') {
+  const work = h.rt.openWork(key, { from: 'driver', to: 'planner', goal: 'Return the original result' })
+  const args = { fromId: 'planner', toId: 'driver', sessionId: 'driver', role: 'reply', replyTo: key,
+    exchangeId: `reply:${key}`, workRef: work.ref, text: 'original legacy result' }
+  h.rt.closeWork(key, 'Planner', args.text)
+  h.rt.restoreDelivery('driver', args)
+  return args
+}
+
+const legacyCharges = h => Object.values(h.rt.state.botRouting?.tasks ?? {}).reduce((a, b) => a + b, 0)
+
+test('legacy unbound reply: exact restored owner receives one bound result and one admission', async t => {
+  const h = await startHost(t, { captureResume: true, sessionEvents: () => [] })
+  const args = restoreLegacyReply(h)
+  const db = h.rt.coordination
+  assert.equal(db.lookupDelivery(args.exchangeId).row.args.transferId, undefined)
+  await Promise.all([h.rt.deliver(args), h.rt.deliver(args)])
+  const row = db.lookupDelivery(args.exchangeId).row
+  assert.ok(row.args.transferId)
+  assert.deepEqual(row.args.address, { foreground: true })
+  const [message] = byExchange(h, 'driver', args.exchangeId)
+  assert.equal(message.source.transferId, row.args.transferId)
+  assert.equal(byExchange(h, 'driver', args.exchangeId).length, 1)
+  assert.equal(legacyCharges(h), 1)
+  h.emit('driver', 'user/message', { source: message.source, content: message.content })
+  await h.waitUntil(() => db.deliveryStatus(args.exchangeId) === 'consumed')
+  assert.equal(db.deliveryStatus(args.exchangeId), 'consumed')
+})
+
+for (const mismatch of ['peer', 'text', 'reference', 'recipient', 'explicit-transfer', 'foreign-owner', 'external-outage', 'row-outage', 'history-outage', 'already-in-inbox', 'foreign-obligation']) {
+  test(`legacy unbound reply: ${mismatch} preserves the original unread row without admission`, async t => {
+    const h = await startHost(t, { captureResume: true, sessionEvents: () => [] })
+    const args = restoreLegacyReply(h), db = h.rt.coordination, id = args.exchangeId
+    let attempt = { ...args }, restore = () => {}
+    if (mismatch === 'peer') attempt.fromId = 'reviewer'
+    if (mismatch === 'text') attempt.text = 'different result'
+    if (mismatch === 'reference') attempt.workRef = 'W999'
+    if (mismatch === 'recipient') attempt.sessionId = 'g-driver'
+    if (mismatch === 'explicit-transfer') attempt.transferId = 'new-unrelated-transfer'
+    if (mismatch === 'foreign-owner') h.rt.state.closedWorks[args.replyTo].to = 'reviewer'
+    if (mismatch === 'external-outage') restore = unavailableExternal(db, id)
+    if (mismatch === 'row-outage') {
+      const lookup = db.lookupDelivery
+      db.lookupDelivery = key => key === id ? { ok: false } : lookup(key)
+      restore = () => { db.lookupDelivery = lookup }
+    }
+    if (mismatch === 'history-outage') h.rt.readSessionEvidence = async () => ({ status: 'error' })
+    if (mismatch === 'already-in-inbox') h.agentOf('driver').inbox.nextTurn.push({ id: 'legacy-copy', source: { kind: SOURCE_KIND, role: 'reply', exchangeId: id, replyTo: args.replyTo, senderSessionId: 'planner' } })
+    if (mismatch === 'foreign-obligation') assert.ok(db.commitObligation({ id: 'peer-result:other', kind: 'peer_result', ownerId: args.replyTo, botId: 'driver', address: { foreground: true }, deliveryId: id, payload: { ...args, transferId: 'other-bound-transfer' } }))
+    try { await assert.rejects(h.rt.deliver(attempt), /lookup unavailable/) } finally { restore() }
+    assert.deepEqual(db.lookupDelivery(id).row.args, args)
+    assert.equal(db.deliveryStatus(id), 'queued')
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    assert.equal(legacyCharges(h), 0)
+  })
+}
+
+test('legacy unbound reply: interrupted bound admission recovers the same transfer on restart', async t => {
+  const h = await startHost(t, { captureResume: true, sessionEvents: () => [] })
+  const args = restoreLegacyReply(h), id = args.exchangeId, db = h.rt.coordination
+  const authorize = h.rt.authorizeDelivery
+  h.rt.authorizeDelivery = async () => { throw new Error('synthetic pre-admission stop') }
+  try { await assert.rejects(h.rt.deliver(args), /lookup unavailable/) } finally { h.rt.authorizeDelivery = authorize }
+  const transferId = db.lookupDelivery(id).row.args.transferId
+  assert.ok(transferId, 'legacy owner was durably bound before admission')
+  assert.equal(legacyCharges(h), 0)
+  await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  const r = await boot(t, h.home)
+  assert.equal(byExchange(r, 'driver', id).length, 1)
+  assert.equal(byExchange(r, 'driver', id)[0].source.transferId, transferId)
+  assert.equal(legacyCharges(r), 1)
+})
+
+for (const foreign of [false, true]) {
+  test(`legacy unbound reply: ${foreign ? 'foreign' : 'healthy'} owner across original mirror import and restart`, async t => {
+    const home = mkdtempSync(join(tmpdir(), 'legacy-reply-import-'))
+    t.after(() => rmSync(home, { recursive: true, force: true }))
+    const args = { fromId: 'planner', toId: 'driver', sessionId: 'driver', role: 'reply', replyTo: 'legacy-import',
+      exchangeId: 'reply:legacy-import', workRef: 'W1', text: 'pre-transfer mirror result' }
+    const state = seedState()
+    state.closedWorks = { [args.replyTo]: { id: args.replyTo, ref: args.workRef, from: 'driver', to: foreign ? 'reviewer' : 'planner', status: 'closed', at: Date.now() } }
+    writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+    writeFileSync(join(home, 'inflight.json'), JSON.stringify({ turns: {}, queued: { driver: [{ at: Date.now(), args }] } }))
+    const r = await boot(t, home)
+    const db = r.rt.coordination, row = db.lookupDelivery(args.exchangeId).row
+    assert.ok(row, 'the imported original result retains its durable owner')
+    assert.equal(row.args.text, args.text)
+    if (foreign) {
+      assert.equal(row.args.transferId, undefined)
+      assert.equal(byExchange(r, 'driver', args.exchangeId).length, 0)
+      assert.equal(legacyCharges(r), 0)
+      assert.ok(r.rt.unreadOf('driver').some(item => item.exchangeId === args.exchangeId))
+    } else {
+      assert.ok(row.args.transferId, JSON.stringify({ row, owner: r.rt.closedWorkOf(args.replyTo), unread: r.rt.unreadOf('driver'), reader: r.rt.selfOf('driver') }))
+      assert.equal(byExchange(r, 'driver', args.exchangeId).length, 1)
+      assert.equal(byExchange(r, 'driver', args.exchangeId)[0].source.transferId, row.args.transferId)
+      assert.equal(legacyCharges(r), 1)
+    }
+  })
+}
+
+for (const foreign of [false, true]) {
+  test(`legacy unbound reply: direct unread flush ${foreign ? 'holds foreign ownership' : 'adopts the original row'}`, async t => {
+    const h = await startHost(t, { captureResume: true, sessionEvents: () => [] })
+    const args = restoreLegacyReply(h), db = h.rt.coordination
+    if (foreign) h.rt.state.closedWorks[args.replyTo].to = 'reviewer'
+    const flush = () => h.rt.flushContinuousUnread('driver', args.workRef, { exchangeId: args.replyTo, toBotId: 'planner' })
+    if (foreign) {
+      await assert.rejects(flush(), /lookup unavailable/)
+      assert.deepEqual(db.lookupDelivery(args.exchangeId).row.args, args)
+      assert.equal(legacyCharges(h), 0)
+      assert.equal(byExchange(h, 'driver', args.exchangeId).length, 0)
+    } else {
+      assert.equal((await flush()).flushed, true)
+      const row = db.lookupDelivery(args.exchangeId).row
+      assert.ok(row.args.transferId)
+      assert.equal(byExchange(h, 'driver', args.exchangeId).length, 1)
+      assert.equal(byExchange(h, 'driver', args.exchangeId)[0].source.transferId, row.args.transferId)
+      assert.equal(legacyCharges(h), 1)
+    }
+  })
+}
+
+test('legacy unbound reply: conflicting concurrent caller cannot borrow the healthy adoption', async t => {
+  const h = await startHost(t, { captureResume: true, sessionEvents: () => [] })
+  const args = restoreLegacyReply(h), read = h.rt.readSessionEvidence, gate = Promise.withResolvers()
+  h.rt.readSessionEvidence = async (...input) => { await gate.promise; return read(...input) }
+  try {
+    const first = h.rt.deliver(args)
+    await assert.rejects(h.rt.deliver({ ...args, workRef: 'W999' }), /lookup unavailable/)
+    gate.resolve()
+    await first
+    assert.equal(byExchange(h, 'driver', args.exchangeId).length, 1)
+    assert.equal(legacyCharges(h), 1)
+  } finally { gate.resolve(); h.rt.readSessionEvidence = read }
+})

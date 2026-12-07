@@ -1195,6 +1195,15 @@ export function install(rt) {
       const match = findStrictQueuedReply(queued, workRef, exchangeId)
       if (match !== undefined) {
         if (blocked(match.exchangeId)) return { flushed: false, reason: 'external-peer-receipt', exchangeId: match.exchangeId }
+        // A restored ordinary work reply with a retained owner must acquire its
+        // transfer on the original row, not by deleting the ownership evidence.
+        if (match.transferId === undefined && match.replyTo && match.exchangeId === `reply:${match.replyTo}`
+          && match.routing === undefined && !match.passive && !match.deferred && !match.resumed && !match.retried
+          && rt.closedWorkOf?.(match.replyTo) !== undefined) {
+          if (match.toId !== botId || (toBotId !== undefined && match.fromId !== toBotId)) return { flushed: false, reason: 'ambiguous-or-missing' }
+          await rt.deliver(match)
+          return { flushed: true, source: 'unread-queue', exchangeId: match.exchangeId }
+        }
         rt.forgetDelivery?.(match.exchangeId, match.routing?.key)
         try {
           await rt.deliver({
