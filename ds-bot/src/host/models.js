@@ -1039,7 +1039,9 @@ export function install(rt) {
   // `force` re-selects even when the record says it is applied: the composer's own
   // model picker can move the Session without telling this plugin. `forceSessions` does
   // the same for the named Sessions only, which is how a retry touches nothing else
-  // (#2002 review).
+  // (#2002 review). A changed Bot model or level forces every one of its Sessions:
+  // their witnesses can already name the sanitized route while the Sessions still
+  // carry an explicit level it does not serve (#3391).
   async function applyModel(bot, { force = false, forceSessions, syncGroups = true, modelScope = { cwd: bot.workDir }, movingFolder = false } = {}) {
     if (llm() === undefined || readOnly()) return undefined
     const ref = await desiredModel(bot)
@@ -1052,12 +1054,13 @@ export function install(rt) {
     const foreground = await botSessionRoute(bot, ref, currentChat, modelScope, destination)
     const effort = foreground?.route.reasoningEffort
     if (llm() === undefined || readOnly()) return
-    const ownChanged = force || bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
+    const profileChanged = bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
+    const ownChanged = force || profileChanged
     const own = ownChatSessions(bot)
     const groups = rt.groupSessionsOf(bot.id)
     // A Session of a group this Bot left, or a part moved on to a fresh one, owes nothing.
     pruneSessionRetries(bot.id, new Set([...own, ...groups]))
-    const forced = sessionId => force === true || forceSessions?.has(sessionId) === true || sessionRetry.get(sessionId)?.force === true
+    const forced = sessionId => force === true || profileChanged || forceSessions?.has(sessionId) === true || sessionRetry.get(sessionId)?.force === true
     // A Session owes its write when the Bot record changed, a retry/force names it, or
     // its last applied selection in this process differs from the desired route (e.g. a
     // background part succeeded on a fallback while another part failed before

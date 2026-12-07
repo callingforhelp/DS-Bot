@@ -548,6 +548,30 @@ test('a stored Session recording another thinking level is resumed and reselecte
   assert.deepEqual(selected, ['g1:deepseek/v4-flash:high', 'g2:deepseek/v4-flash:high'])
 })
 
+test('applying a changed model force-resanitizes a Session whose witness already matches', async () => {
+  const services = storedSessions({
+    b1: { selection: { provider: 'deepseek', model: 'v4-flash', reasoningEffort: 'high' } },
+  })
+  const { rt, selected } = bench({ services })
+  rt.state.sessionModelSelections = { b1: { provider: 'deepseek', model: 'v4-flash' } }
+  const bot = { id: 'b1', model: 'deepseek/v4-flash', effort: 'high', appliedModel: 'deepseek/old' }
+  await rt.applyModel(bot)
+  assert.deepEqual(selected, ['b1:deepseek/v4-flash'])
+})
+
+test('reapplying a model clears a thinking level the model does not serve', async () => {
+  const services = storedSessions({
+    b1: { selection: { provider: 'deepseek', model: 'v4-flash', reasoningEffort: 'high' } },
+  })
+  const { rt, selected } = bench({ services })
+  // The durable witness can already name the sanitized route while the Session itself
+  // still carries the explicit level written before the model changed.
+  rt.state.sessionModelSelections = { b1: { provider: 'deepseek', model: 'v4-flash' } }
+  const bot = { id: 'b1', model: 'deepseek/v4-flash', effort: 'high', appliedModel: 'deepseek/v4-flash' }
+  await rt.reapplyModel(bot, 'b1')
+  assert.deepEqual(selected, ['b1:deepseek/v4-flash'])
+})
+
 test('without a listing or a projection cache every Session is selected, as before', async () => {
   const { rt, selected } = bench({ services: { sessionQuery: { listSessions: async () => [{ header: { id: 'g1' }, live: false }] } } })
   rt.groupSessionsOf = () => ['g1']

@@ -294,6 +294,7 @@ export function install(rt) {
 
   /** @type {Map<string, {turn?:number, pending?:any, pendingText?:string, info?:any, texts:string[], opened?:boolean}>} */
   const live = new Map()
+  const effortRecoveryAttempts = new Set()
   // Highest numbered turn/start seen per Session in this process, so mobile clients
   // can tell a stopped retry superseded an earlier turn failure just like desktop's outline.
   /** @type {Map<string, number>} */
@@ -1702,6 +1703,22 @@ export function install(rt) {
       text,
     })
   }
+  // An unsupported explicit level is deterministic, so the failed request cannot have
+  // produced anything. Rewrite the Session without it and answer the original message
+  // once; if that retry fails the same way, the repair card takes over.
+  async function recoverUnsupportedEffort(bot, id) {
+    if (typeof rt.reapplyModel !== 'function') return
+    await rt.reapplyModel(bot, id)
+    if (effortRecoveryAttempts.has(id) || live.get(id)?.turn !== undefined) return
+    effortRecoveryAttempts.add(id)
+    await rt.deliver({
+      toId: bot.id,
+      sessionId: id,
+      role: 'continue',
+      text: 'The thinking level saved on this conversation is not available for its current model, so it was reset. Answer the last unanswered message.',
+    })
+  }
+
   ctx.on?.('subagent/start', function (info) {
     const childId = info?.id
     if (typeof childId !== 'string' || childId === '' || stoppedSubagents.has(childId)) return
@@ -2454,12 +2471,14 @@ export function install(rt) {
           if (ref !== undefined) void rt.routeRefused(ref, rt.botOf(rt.selfOf(id))).catch(error => rt.warn('ds-bot: %s still failing: %s', ref, error))
         }
         // A turn refused before its request left because the Session's selection names
-        // a provider with no adapter, or a model DSH no longer serves, applies the Bot's
-        // model again and rewrites that selection, so the next turn can run (#1937).
-        if ((failure?.code === 'NO_ADAPTER' || failure?.code === 'UNKNOWN_MODEL') && rt.readOnly?.() === undefined) {
+        // a provider with no adapter, a model DSH no longer serves, or a thinking level
+        // the model does not serve, applies the Bot's model again and rewrites that
+        // selection, so the next turn can run (#1937, #3391).
+        if ((failure?.code === 'NO_ADAPTER' || failure?.code === 'UNKNOWN_MODEL' || failure?.code === 'UNSUPPORTED_REASONING_EFFORT') && rt.readOnly?.() === undefined) {
           const bot = rt.botOf(rt.selfOf(id))
           if (bot !== undefined) {
-            void Promise.resolve(rt.reapplyModel?.(bot, id))
+            const recovery = failure.code === 'UNSUPPORTED_REASONING_EFFORT' ? recoverUnsupportedEffort(bot, id) : rt.reapplyModel?.(bot, id)
+            void Promise.resolve(recovery)
               .catch(error => rt.warn('ds-bot: model for %s still not applied: %s', bot.name, error))
           } else {
             const room = rt.roomOf?.(id)
@@ -2491,6 +2510,7 @@ export function install(rt) {
           if (blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
+          effortRecoveryAttempts.delete(id)
           clearRunawayGuard(id)
           rt.clearAutoSwitchChain?.(id)
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })

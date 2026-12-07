@@ -916,6 +916,32 @@ test('a turn refused for a Session with no adapter applies the Bot model again',
   assert.deepEqual(roomCalls, [['r1', 'r1', true]])
 })
 
+test('a turn refused for an unsupported thinking level is repaired and retried once', async () => {
+  const { rt, emit, delivered } = turnsHost()
+  const calls = []
+  rt.reapplyModel = async (bot, sessionId) => { calls.push([bot?.id, sessionId]) }
+  rt.chatOf = id => id
+  const error = { code: 'UNSUPPORTED_REASONING_EFFORT', message: 'provider "local-grok-cli" model "devin" does not support reasoning effort "high"' }
+  const session = { id: 'b', requestHeader: () => ({ config: { provider: 'local-grok-cli', model: 'devin', reasoningEffort: 'high' } }) }
+  const flush = async () => new Promise(resolve => setImmediate(resolve))
+
+  emit('b', 'turn/start', { turn: 1 }, session)
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'error', error } }, session)
+  await flush()
+  assert.deepEqual(calls, [['b', 'b']])
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].toId, 'b')
+  assert.equal(delivered[0].sessionId, 'b')
+  assert.equal(delivered[0].role, 'continue')
+  assert.match(delivered[0].text, /thinking level.*reset/i)
+
+  emit('b', 'turn/start', { turn: 2 }, session)
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'error', error } }, session)
+  await flush()
+  assert.deepEqual(calls, [['b', 'b'], ['b', 'b']])
+  assert.equal(delivered.length, 1)
+})
+
 test('a turn start retries a model that failed to apply before it', () => {
   const { rt, emit } = turnsHost()
   const calls = []
