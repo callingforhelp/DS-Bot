@@ -249,6 +249,11 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   async askModels(route, epoch = this.modelEpochOf(route)) {
+    const spec = this.specOf(route)
+    if (spec?.skipModelProbe === true) {
+      this.recordDiscoveredModels(route, [], { epoch })
+      return
+    }
     const engine = this.engine(route)
     const token = { route, engine, epoch }
     const cwd = this.deps.probeCwd()
@@ -453,6 +458,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       // it condensed in this Session; the parts module decides with them.
       context: record?.context,
       compactions: record?.compactions ?? 0,
+      cloudPickup: record?.cloudPickup,
+      cloudSessionUrl: record?.cloudSessionUrl,
+      cloudSessionTitle: record?.cloudSessionTitle,
+      cloudCostMode: record?.cloudCostMode,
+      cloudFreeValidatedAt: record?.cloudFreeValidatedAt,
       // Output of a request DS Bot made for itself may trail its end (Devin's
       // "Context compacted"); until the next prompt, text, thoughts and activity drop.
       mute: false,
@@ -496,6 +506,16 @@ export class LocalAgentAdapter extends LlmAdapter {
     return live
   }
 
+  async listAgentSessions(route) {
+    const engine = this.engine(route)
+    if (typeof engine.listSessions !== 'function') throw new LlmError('this agent does not list sessions', 'LOCAL_AGENT_ERROR')
+    try {
+      return await engine.listSessions()
+    } finally {
+      if (!this.engineInUse(engine)) await engine.close?.().catch(() => {})
+    }
+  }
+
   // A Session's record: its CLI session, what was handed to it, and what the CLI said
   // about its context.
   recordOf(live, extra = {}) {
@@ -514,6 +534,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       ...(live.context === undefined ? {} : { context: live.context }),
       ...(live.compactions > 0 ? { compactions: live.compactions } : {}),
       ...(Array.isArray(live.pendingContext) && live.pendingContext.length > 0 ? { pendingContext: live.pendingContext.map(entry => ({ ...entry })) } : {}),
+      ...(live.cloudPickup === undefined ? {} : { cloudPickup: live.cloudPickup }),
+      ...(live.cloudSessionUrl === undefined ? {} : { cloudSessionUrl: live.cloudSessionUrl }),
+      ...(live.cloudSessionTitle === undefined ? {} : { cloudSessionTitle: live.cloudSessionTitle }),
+      ...(live.cloudCostMode === undefined ? {} : { cloudCostMode: live.cloudCostMode }),
+      ...(live.cloudFreeValidatedAt === undefined ? {} : { cloudFreeValidatedAt: live.cloudFreeValidatedAt }),
       ...extra,
     }
   }
@@ -1081,7 +1106,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
     const rawSystem = messages.filter(message => message.role === 'system').map(message => textOf(message.content)).join('\n').trim()
     const hasMemoryDelta = messages.some(message => message.source?.kind === OWN_MEMORY_SOURCE || message.source?.kind === MEMORY_UPDATE_SOURCE || message.source?.kind === GROUP_MEMORY_SOURCE)
-    const mcp = await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId))
+    const mcp = live.spec.teamMcp === false ? undefined : await this.ensureMcp(live, () => this.deps.toolsFor(options, sessionId))
     const cwd = live.cwd ?? await this.deps.cwdFor(sessionId)
     live.cwd = cwd
 
@@ -1323,6 +1348,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (needsReplay && externalBlocks.length > 0) {
       promptBlocks = mergeTextBlocks([...promptBlocks, ...externalBlocks])
     }
+    let pickupInjected = null
+    if (startedFreshCli && live.cloudPickup?.pending === true && typeof live.cloudPickup.prompt === 'string' && live.cloudPickup.prompt !== '') {
+      pickupInjected = live.cloudPickup
+      promptBlocks = mergeTextBlocks([{ type: 'text', text: live.cloudPickup.prompt }, ...promptBlocks])
+    }
     if (forkFallback !== undefined) {
       promptBlocks = mergeTextBlocks([{ type: 'text', text: forkFallback }, ...promptBlocks])
       live.applyForkFallback = false
@@ -1410,6 +1440,10 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.scheduleIdle()
       }
       yield* this.drain(live, options)
+      if (pickupInjected !== null) {
+        live.cloudPickup = { ...pickupInjected, pending: false, injectedAt: new Date().toISOString() }
+        this.deps.saveRecord(sessionId, this.recordOf(live, { model: options.model }))
+      }
       if (partial !== undefined && live.turnConfirmed) {
         const handedAt = rawMessages.findIndex(message => message.id === live.handed)
         for (const message of rawMessages.slice(0, handedAt + 1)) partial.delete(message.id)
@@ -2049,6 +2083,63 @@ export class LocalAgentAdapter extends LlmAdapter {
   meter(live, result, kind = 'compaction') {
     if (result.usage !== undefined) this.deps.recordUsage?.({ sessionId: live.sessionId, kind, provider: live.route, model: live.model, usage: result.usage })
     return result
+  }
+
+  // A guarded prompt inside an already bound cloud session. It is used for cloud
+  // handoff preparation, not as a general control channel: permissions fail closed,
+  // a busy conversation is refused, and the caller receives only the turn's text.
+  async promptBoundSession(sessionId, prompt, { timeoutMs = 300_000 } = {}) {
+    const record = this.deps.record(sessionId)
+    const route = record?.route
+    const spec = route === undefined ? undefined : this.specOf(route)
+    if (spec?.requiresBoundSession !== true || typeof record.cliSessionId !== 'string') {
+      throw new LlmError('this conversation has no bound cloud session', 'LOCAL_AGENT_CLOUD_UNBOUND')
+    }
+    const live = this.live.get(sessionId)
+    if (live !== undefined && live.state !== 'idle') throw new LlmError('the cloud session is busy', 'LOCAL_AGENT_BUSY')
+    if (live !== undefined) await this.closeLive(live)
+    const engine = this.engine(route)
+    const sideId = `dsbot-cloud-side-${randomUUID()}`
+    const session = await engine.open(sideId, {
+      cwd: record.cwd ?? this.deps.probeCwd(),
+      mcp: undefined,
+      resumeId: record.cliSessionId,
+      mode: cliMode(spec.kind, 'workspace-write'),
+      preset: 'workspace-write',
+      model: record.model ?? 'default',
+    }).catch(error => { throw toLlmError(error, { spec }) })
+    const next = () => session.next()
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(new Error('cloud handoff preparation timed out')), timeoutMs)
+    timer.unref?.()
+    const finished = Promise.resolve(engine.prompt(session, [{ type: 'text', text: prompt }], { signal: controller.signal }))
+      .then(() => ({ type: 'handoff-done' }), error => ({ type: 'handoff-error', error }))
+    const timeout = new Promise(resolve => {
+      controller.signal.addEventListener('abort', () => resolve({ type: 'handoff-timeout', error: controller.signal.reason }), { once: true })
+    })
+    let text = ''
+    let permissionDenied = false
+    try {
+      for (;;) {
+        const event = await Promise.race([next(), finished, timeout])
+        if (event.type === 'handoff-done') break
+        if (event.type === 'handoff-error') throw event.error
+        if (event.type === 'handoff-timeout') throw event.error ?? new Error('cloud handoff preparation timed out')
+        if (event.type === 'text') text += event.text ?? ''
+        else if (event.type === 'permission') {
+          permissionDenied = true
+          event.reply(null)
+        } else if (event.type === 'error') throw event.error
+      }
+      if (permissionDenied) throw new Error('the cloud session asked for permission; automatic handoff preparation refuses approvals')
+      return { text }
+    } finally {
+      clearTimeout(timer)
+      if (controller.signal.aborted) await engine.cancel?.(session)
+      await engine.closeSession?.(session).catch(() => {})
+      engine.forget?.(sideId)
+      if (!this.engineInUse(engine)) await engine.close?.().catch(() => {})
+    }
   }
 
   // A one-off request on the CLI a Session runs on, in a session of its own with no

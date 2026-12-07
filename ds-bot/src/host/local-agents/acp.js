@@ -591,17 +591,26 @@ export class AcpEngine {
         const text = String(error?.message ?? error)
         if (AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text)) throw error
         if (i === modes.length - 1) {
-          if (resumeOnly) throw Object.assign(new Error('the saved local agent session could not be resumed'), { code: 'LOCAL_AGENT_SESSION_LOST' })
+          if (resumeOnly || this.engine.requiresBoundSession === true) throw Object.assign(new Error('the saved local agent session could not be resumed'), { code: 'LOCAL_AGENT_SESSION_LOST' })
           return { reply: await this.newSession(peer, { cwd, mcp, onMode }), loaded: false }
         }
       }
     }
   }
 
+  async listSessions() {
+    const peer = await this.ensure()
+    const reply = await peer.request('session/list', {}, { timeout: 30_000 })
+    return reply?.sessions ?? []
+  }
+
   // A new or resumed ACP session for one DS Bot Session.
   async open(dshSessionId, openArgs) {
     if (this.engine.cwdPerProcess) return this.openInWorker(dshSessionId, openArgs)
     const { cwd, mcp, resumeId, resumeOnly = false, preset, model } = openArgs
+    if (this.engine.requiresBoundSession === true && resumeId === undefined) {
+      throw Object.assign(new Error('Devin Cloud requires a bound cloud session. Bind an existing Free-mode cloud session first; implicit cloud session creation may be billed.'), { code: 'LOCAL_AGENT_CLOUD_UNBOUND' })
+    }
     if (resumeId !== undefined && this.uncertainMcpSessions.has(resumeId)) throw recoveryError()
     const peer = await this.ensure()
     const session = this.sessionFor(dshSessionId)

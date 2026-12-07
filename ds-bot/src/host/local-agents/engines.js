@@ -46,6 +46,23 @@ const CLIS = {
       },
     },
   },
+  'devin-cloud': {
+    name: 'Devin Cloud', kind: 'acp', command: 'devin', args: ['acp', '--cloud'], version: ['--version'], signIn: 'devin auth login',
+    signedIn: {
+      args: ['auth', 'status'],
+      fallback: {
+        platformFile: {
+          win32: { env: 'APPDATA', base: ['AppData', 'Roaming'], path: ['devin', 'credentials.toml'] },
+          default: { env: 'XDG_DATA_HOME', base: ['.local', 'share'], path: ['devin', 'credentials.toml'] },
+          tomlStrings: ['windsurf_api_key'],
+        },
+      },
+    },
+    cloud: true,
+    requiresBoundSession: true,
+    teamMcp: false,
+    skipModelProbe: true,
+  },
   'claude-code': { name: 'Claude Code', kind: 'claude', command: 'claude', args: [], version: ['--version'], signIn: 'claude', profileEnv: 'CLAUDE_CONFIG_DIR', defaultConfigDir: ['.claude'], signedIn: { args: ['auth', 'status'], fallback: { file: ['.claude', '.credentials.json'], envDir: 'CLAUDE_CONFIG_DIR' } } },
   'codex-cli': { name: 'Codex CLI', kind: 'codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', profileEnv: 'CODEX_HOME', defaultConfigDir: ['.codex'], signedIn: { args: ['login', 'status'] } },
   'cursor-cli': {
