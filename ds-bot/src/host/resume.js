@@ -401,13 +401,62 @@ export function install(rt) {
   // A repeat delivery that failed after its admission keeps the routing it was admitted
   // with, so retrying it does not count the same work against the policy twice.
   const failed = new Map()
+  const unavailable = () => Object.assign(new Error('External result receipt lookup unavailable; held without another wake'), { code: 'bot/unresolved-return', delivered: false, receiptUnavailable: true })
+  const sameReplyRow = (row, sessionId, args) => row?.sessionId === sessionId
+    && receiptKeyOf(row.args) === receiptKeyOf(args) && row.args?.transferId === args.transferId && samePeer(row.args, peerIdentityOf(args))
+    && row.args.work === args.work && row.args.text === args.text
+    && (args.address === undefined || JSON.stringify(row.args.address) === JSON.stringify(args.address))
+  // A queue write must precede any admission. For replies, never certify a write
+  // that failed or update a different transfer's row after an await.
+  const saveDeliveryNote = (sessionId, args, at, { update = false } = {}) => {
+    const { beforeEnqueue: _beforeEnqueue, ...saved } = args
+    if (args.role === 'reply') {
+      if (stopped || rt.readOnly() !== undefined) throw unavailable()
+      const found = lookupRow(args.exchangeId)
+      if (!found.ok || (update && !sameReplyRow(found.row, sessionId, args))
+        || (!update && found.row && !args.deferred && !args.resumed && !args.retried && !sameReplyRow(found.row, sessionId, args))) throw unavailable()
+      if (coord) {
+        try { if (!coord.upsertDelivery(sessionId, saved, at)) throw unavailable() }
+        catch (cause) { throw Object.assign(unavailable(), { cause }) }
+      }
+    } else coord?.upsertDelivery?.(sessionId, saved, at)
+    const waiting = queued[sessionId] ?? []
+    const idx = waiting.findIndex(item => item.args?.exchangeId === args.exchangeId)
+    const note = { at, args: saved }
+    queued = { ...queued, [sessionId]: idx === -1 ? [...waiting, note] : waiting.with(idx, note) }
+    persist()
+  }
+  const checkReplyAuthority = (sessionId, args, { replay = false } = {}) => {
+    const lookup = lookupExternalForArgs(args)
+    if (!lookup.ok || externalSuppressesReplay(lookup.row)
+      || (lookup.row && !externalMatchesArgs(lookup.row, args))) throw unavailable()
+    if (args.role === 'reply') {
+      const found = lookupRow(args.exchangeId)
+      if (stopped || rt.readOnly() !== undefined || !found.ok || !sameReplyRow(found.row, sessionId, args)
+        || found.row.status === 'held' || (!replay && found.row.status === 'consumed' && !args.deferred && !args.resumed && !args.retried)) throw unavailable()
+    }
+  }
+  const releaseUnstartedReply = async (reservation, sessionId, args, at) => {
+    if (!reservation || stopped || rt.readOnly() !== undefined) return
+    try {
+      // Do not leave a saved queue pointing to a reservation we have released.
+      // If the write is unavailable, retain the exact bound admission instead.
+      const found = lookupRow(args.exchangeId)
+      if (!found.ok) throw unavailable()
+      if (sameReplyRow(found.row, sessionId, args) && found.row.args.routing?.key === reservation.routing.key) {
+        const { routing: _routing, ...original } = found.row.args
+        saveDeliveryNote(sessionId, original, at, { update: true })
+      }
+      return await rt.botResponse.release(reservation.routing, { queueBinding: reservation.binding, required: true })
+    } catch (error) {
+      rt.warn('ds-bot: retaining a peer reply admission for recovery: %s', error)
+    }
+  }
   rt.deliver = async (args) => {
     const address = inferAddress(args)
     const noted = { ...args, exchangeId: args.exchangeId ?? randomUUID(), transferId: args.transferId ?? randomUUID(), ...(address !== undefined ? { address } : {}) }
     const externalLookup = lookupExternalForArgs(noted)
-    const unavailable = () => Object.assign(new Error('External result receipt lookup unavailable; held without another wake'), { code: 'bot/unresolved-return', delivered: false, receiptUnavailable: true })
-    if (!externalLookup.ok) throw unavailable()
-    if (externalSuppressesReplay(externalLookup.row)) {
+    if (externalLookup.ok && externalSuppressesReplay(externalLookup.row)) {
       const receipt = externalLookup.row
       const found = lookupRow(noted.exchangeId)
       if (!found.ok || (found.row && !externalMatchesArgs(receipt, found.row.args))
@@ -422,7 +471,10 @@ export function install(rt) {
     }
     // Non-waking silent notices (note_bot, cancel_work, stop_bot) do not open turns, so
     // they must never enter inflight `queued` (would inflate unread counts and resend as work).
-    if (noted.wake === false) return deliver(noted)
+    if (noted.wake === false) {
+      if (!externalLookup.ok) throw unavailable()
+      return deliver(noted)
+    }
     let sessionId = address !== undefined
       ? addressedSession(rt, noted.toId, address)
       : (noted.sessionId ?? rt.chatOf(noted.toId))
@@ -445,21 +497,60 @@ export function install(rt) {
       throw Object.assign(new Error('The delivery has no active recipient'), { code: 'bot/unresolved-return', delivered: false })
     }
     if (address !== undefined) noted.sessionId = sessionId
+    if (noted.role === 'reply' && rt.botOf(noted.toId) && noted.address === undefined && !noted.deferred && !noted.resumed && !noted.retried) {
+      const scope = replayPartAddress(rt.botOf(noted.toId), sessionId, sessionRoomId(rt.state, noted.toId, sessionId))
+      if (scope !== undefined) noted.address = scope
+    }
     const repeat = noted.deferred === true && noted.resent !== true
-    const key = `${sessionId}\u0000${noted.exchangeId}`
+    if (repeat && noted.role === 'reply' && args.transferId === undefined) {
+      const previous = queued[sessionId]?.find(item => item.args.exchangeId === noted.exchangeId && item.args.role === noted.role
+        && samePeer(item.args, peerIdentityOf(noted)) && item.args.work === noted.work && item.args.text === noted.text)
+      if (previous?.args.transferId) noted.transferId = previous.args.transferId
+    }
+    const sendKey = `${sessionId}\u0000${noted.exchangeId}`
+    const key = repeat && noted.role === 'reply' ? `${sendKey}\u0000deferred-reply` : sendKey
+    if (repeat && noted.role === 'reply') {
+      const original = sending.get(sendKey)
+      if (original !== undefined) {
+        if (original.args.role !== 'reply' || !samePeer(original.args, peerIdentityOf(noted)) || original.args.work !== noted.work) throw unavailable()
+        // A recipient may defer a result before the originating send's flush returns.
+        // Wait for that send to finish, but admit the handback as its own continuation.
+        await original.run.catch(() => {})
+        return rt.deliver(args)
+      }
+    }
     const freshResult = (noted.role === 'reply' || noted.role === 'report' || noted.resultFrom !== undefined || noted.routing?.result === true)
       && !noted.deferred && !noted.resumed && !noted.retried
     if (repeat || freshResult) {
       const running = sending.get(key)
-      if (running !== undefined) return running
+      if (running !== undefined) {
+        if (noted.role === 'reply' && (running.args.role !== 'reply' || !samePeer(running.args, peerIdentityOf(noted))
+          || running.args.work !== noted.work || running.args.text !== noted.text
+          || (args.transferId !== undefined && running.args.transferId !== args.transferId))) throw unavailable()
+        return running.run
+      }
     }
-    if (freshResult) {
-      const alreadyQueued = queued[sessionId]?.some(item => item.args?.exchangeId === noted.exchangeId
-        && item.args.fromId === noted.fromId && item.args.role === noted.role
+    if (freshResult && externalLookup.ok) {
+      const alreadyQueued = queued[sessionId]?.find(item => item.args?.exchangeId === noted.exchangeId
+        && item.args.fromId === noted.fromId && item.args.toId === noted.toId && item.args.role === noted.role
+        && item.args.replyTo === noted.replyTo && item.args.work === noted.work
+        && (noted.address === undefined || JSON.stringify(item.args.address) === JSON.stringify(noted.address))
+        && (args.transferId === undefined || (item.args.transferId === args.transferId && item.args.text === noted.text))
         && (item.args.routing !== undefined || item.args.passive === true))
-      if (alreadyQueued) return noted.exchangeId
-      if (noted.role === 'reply' && noted.replyTo !== undefined
-        && rt.deliveredReplyOf?.(noted.fromId, noted.toId, noted.replyTo)?.id === noted.exchangeId) return noted.exchangeId
+      if (alreadyQueued) {
+        if (noted.role === 'reply') {
+          const found = lookupRow(noted.exchangeId)
+          if (!found.ok || !sameReplyRow(found.row, sessionId, alreadyQueued.args)) throw unavailable()
+        }
+        return noted.exchangeId
+      }
+      if (noted.role === 'reply' && noted.replyTo !== undefined) {
+        const delivered = rt.deliveredReplyOf?.(noted.fromId, noted.toId, noted.replyTo)
+        if (delivered?.id === noted.exchangeId) {
+          if (args.transferId !== undefined && delivered.transferId !== args.transferId) throw unavailable()
+          return noted.exchangeId
+        }
+      }
     }
     const run = (async () => {
       // The response-policy gate every automatic delivery passes through. A refusal is
@@ -470,59 +561,61 @@ export function install(rt) {
       // obligation is visible to unreadOf (batch liveness, room reports) while the policy
       // gate runs, and a turn taking it up or a crash mid-send never loses track of it.
       const at = Date.now()
-      const { beforeEnqueue: _beforeEnqueue, ...persistedArgs } = noted
-      const waiting = queued[sessionId] ?? []
-      const idx = waiting.findIndex(item => item.args?.exchangeId === noted.exchangeId)
-      const note = { at, args: persistedArgs }
-      queued = { ...queued, [sessionId]: idx === -1 ? [...waiting, note] : waiting.with(idx, note) }
-      coord?.upsertDelivery?.(sessionId, persistedArgs, at)
-      persist()
+      saveDeliveryNote(sessionId, noted, at)
+      const reply = noted.role === 'reply'
+      const guard = () => {
+        checkReplyAuthority(sessionId, noted)
+        noted.beforeEnqueue?.()
+      }
+      if (!externalLookup.ok || (reply && externalLookup.row && !externalMatchesArgs(externalLookup.row, noted))) throw unavailable()
+      if (reply) checkReplyAuthority(sessionId, noted)
       const retryRouting = repeat ? failed.get(key) : undefined
-      let authorized
+      let authorized, reservation
       try {
         authorized = await rt.authorizeDelivery(
           retryRouting !== undefined ? { ...noted, routing: retryRouting } : noted,
-          retryRouting !== undefined ? { reuseRouting: true } : undefined,
+          { reuseRouting: retryRouting !== undefined, onNewReservation: (routing, binding) => { reservation = { routing, binding } } },
         )
       } catch (error) {
+        if (reply) {
+          await releaseUnstartedReply(reservation, sessionId, noted, at)
+          throw Object.assign(unavailable(), { cause: error })
+        }
         forgetQueued(noted.exchangeId, (retryRouting ?? noted.routing)?.key)
         if (retryRouting !== undefined && error instanceof BotResponseRefusal) failed.delete(key)
         throw error
       }
       if (authorized === undefined) throw new BotResponseRefusal('duplicate-event', rt.botOf(noted.toId), rt.botOf(noted.fromId ?? noted.askedBy), rt.roomOf(noted.roomId ?? noted.fromRoomId))
-      const lookup = lookupExternalForArgs(noted)
-      if (!lookup.ok || externalSuppressesReplay(lookup.row)) throw unavailable()
-      if (authorized.passive === true) {
-        // Keep the refusal recoverable until its receipt and work wait are saved.
-        rt.restoreDelivery(sessionId, authorized)
-        try {
-          const result = await deliver(authorized)
-          forgetQueued(noted.exchangeId, noted.routing?.key)
-          if (repeat) failed.delete(key)
-          return result
-        } catch (cause) {
-          // Recovery owns this result now; a failure notice must not wake a new turn.
-          throw Object.assign(new Error('Could not save the stopped result', { cause }), { delivered: true })
-        }
-      }
-      if (authorized.routing !== undefined) {
-        noted.routing = authorized.routing
-        persistedArgs.routing = authorized.routing
-        const noteWithRouting = { at, args: persistedArgs }
-        const current = queued[sessionId] ?? []
-        const atIdx = current.findIndex(item => item.args?.exchangeId === noted.exchangeId)
-        if (atIdx !== -1) {
-          queued = { ...queued, [sessionId]: current.with(atIdx, noteWithRouting) }
-          coord?.upsertDelivery?.(sessionId, persistedArgs, at)
-        }
-      }
       try {
-        return await deliver(noted.role === 'reply' ? { ...noted, beforeEnqueue: () => {
-          const lookup = lookupExternalForArgs(noted)
-          if (!lookup.ok || externalSuppressesReplay(lookup.row)) throw unavailable()
-          noted.beforeEnqueue?.()
-        } } : noted)
+        if (reply) checkReplyAuthority(sessionId, noted)
+        if (authorized.routing !== undefined || authorized.passive === true) {
+          if (reply) saveDeliveryNote(sessionId, authorized, at, { update: true })
+          else if (authorized.passive === true) rt.restoreDelivery(sessionId, authorized)
+          else if ((queued[sessionId] ?? []).some(item => item.args?.exchangeId === noted.exchangeId)) saveDeliveryNote(sessionId, { ...noted, routing: authorized.routing }, at)
+          if (authorized.routing !== undefined) noted.routing = authorized.routing
+        }
+        const outgoing = authorized.passive === true ? authorized : noted
+        const result = await deliver(reply ? { ...outgoing, beforeEnqueue: guard } : outgoing)
+        if (authorized.passive === true) {
+          if (reply) {
+            checkReplyAuthority(sessionId, noted)
+            if (!forgetQueued(noted.exchangeId, noted.routing?.key, { expected: { sessionId, receiptKey: receiptKeyOf(noted), transferId: noted.transferId, peer: peerIdentityOf(noted) } })) throw unavailable()
+          } else forgetQueued(noted.exchangeId, noted.routing?.key)
+          if (repeat) failed.delete(key)
+        }
+        return result
       } catch (error) {
+        if (reply && (error?.receiptUnavailable === true || error?.unstarted === true) && error.delivered !== true) {
+          if (await releaseUnstartedReply(reservation, sessionId, noted, at)) {
+            if (repeat) failed.delete(key)
+            if (noted.routing?.key === reservation.routing.key) delete noted.routing
+          }
+          if (error?.receiptUnavailable === true) throw error
+        }
+        if (authorized.passive === true) {
+          // Recovery owns this result now; a failure notice must not wake a new turn.
+          throw Object.assign(new Error('Could not save the stopped result', { cause: error }), { delivered: true })
+        }
         // Drop deliveries whose Bot is gone or whose target task/group closed permanently.
         if (rt.botOf(noted.toId) === undefined || (error?.code === 'bot/unresolved-return' && error.receiptUnavailable !== true)) {
           if (repeat) failed.delete(key)
@@ -537,8 +630,9 @@ export function install(rt) {
     // repeat therefore shares authorization, delivery and failure instead of starting
     // a second admission for the same exchange.
     if (repeat || freshResult) {
-      sending.set(key, run)
-      const done = () => { if (sending.get(key) === run) sending.delete(key) }
+      const sendingEntry = { run, args: noted }
+      sending.set(key, sendingEntry)
+      const done = () => { if (sending.get(key) === sendingEntry) sending.delete(key) }
       run.then(done, done)
     }
     return run
@@ -1830,13 +1924,16 @@ export function install(rt) {
       // recorded passively instead of waking anyone.
       const replayAllowed = () => {
         const lookup = lookupExternalForArgs(args)
-        return lookup.ok && !externalSuppressesReplay(lookup.row)
+        return lookup.ok && !externalSuppressesReplay(lookup.row) && (!lookup.row || externalMatchesArgs(lookup.row, args))
       }
       if (!replayAllowed()) { active.add(dest); continue }
-      let authorizedResend
+      const ownedReply = args.role === 'reply' ? { ...args, address: target.originalAddress ?? target.address } : args
+      let authorizedResend, reservation
       try {
-        authorizedResend = await rt.authorizeDelivery(effectiveArgs, { queuedReplay: replayArgs })
+        authorizedResend = await rt.authorizeDelivery(effectiveArgs, { queuedReplay: replayArgs,
+          onNewReservation: (routing, binding) => { reservation = { routing, binding } } })
       } catch (error) {
+        await releaseUnstartedReply(reservation, dest, args, at)
         if (error instanceof BotResponseRefusal) {
           if (error.continuousCheck?.hold === true) {
             await holdUnverifiedContinuous(error.continuousCheck)
@@ -1851,8 +1948,13 @@ export function install(rt) {
         }
         continue
       }
-      if (!replayAllowed()) { active.add(dest); continue }
+      if (!replayAllowed()) {
+        await releaseUnstartedReply(reservation, dest, ownedReply, at)
+        active.add(dest)
+        continue
+      }
       if (consumedNow()) {
+        await releaseUnstartedReply(reservation, dest, args, at)
         await settleConsumed()
         continue
       }
@@ -1862,16 +1964,29 @@ export function install(rt) {
       }
       if (authorizedResend.passive === true) {
         if ((await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)).unrecorded) continue
-        rt.restoreDelivery(dest, authorizedResend)
       }
+      if (args.role === 'reply') {
+        try {
+          checkReplyAuthority(dest, ownedReply, { replay: true })
+          const saved = { ...lookupRow(args.exchangeId).row.args, ...(authorizedResend.routing ? { routing: authorizedResend.routing } : {}),
+            ...(authorizedResend.passive ? { passive: true, passiveReason: authorizedResend.passiveReason } : {}) }
+          saveDeliveryNote(dest, saved, at, { update: true })
+        } catch {
+          await releaseUnstartedReply(reservation, dest, ownedReply, at)
+          active.add(dest)
+          continue
+        }
+      } else if (authorizedResend.passive === true) rt.restoreDelivery(dest, authorizedResend)
       const preDeliverCheck = rt.continuousVerifyReplay?.(replayArgs)
       if (preDeliverCheck?.ok === false) {
+        await releaseUnstartedReply(reservation, dest, ownedReply, at)
         await dropStaleContinuous(preDeliverCheck)
         continue
       }
       let matchedContinuous = preDeliverCheck
       const verifyReplay = () => {
-        if (!replayAllowed()) throw Object.assign(new Error('External result receipt cannot be replayed'), { delivered: false })
+        if (args.role === 'reply') checkReplyAuthority(dest, ownedReply, { replay: true })
+        else if (!replayAllowed()) throw unavailable()
         if (isClosedRequest(args)) throw Object.assign(new Error('The work closed before replay'), { delivered: false, closedRequest: true })
         if (consumedNow()) throw Object.assign(new Error('The message was read before replay'), { delivered: false, alreadyConsumed: true })
         const check = rt.continuousVerifyReplay?.(replayArgs)
@@ -1894,10 +2009,19 @@ export function install(rt) {
             await dropStaleContinuous(error.continuousCheck)
             return false
           }
+          if (error?.receiptUnavailable === true || error?.unstarted === true) {
+            await releaseUnstartedReply(reservation, dest, { ...ownedReply, routing: authorizedResend.routing }, at)
+            active.add(dest)
+          }
           rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error)
           return false
         })
-      if (ok && authorizedResend.passive === true) forgetQueued(args.exchangeId, args.routing?.key)
+      if (ok && authorizedResend.passive === true) {
+        if (args.role === 'reply') {
+          try { checkReplyAuthority(dest, ownedReply, { replay: true }) } catch { active.add(dest); continue }
+          if (!forgetQueued(args.exchangeId, undefined, { expected: { sessionId: dest, receiptKey: receiptKeyOf(args), transferId: args.transferId ?? null, peer: peerIdentityOf(args) } })) { active.add(dest); continue }
+        } else forgetQueued(args.exchangeId, args.routing?.key)
+      }
       if (ok) {
         if (authorizedResend.passive !== true) active.add(dest)
         const noteRunId = args.continuousRunId ?? matchedContinuous?.runId
@@ -2099,14 +2223,28 @@ export function install(rt) {
         coord.markObligation(obl.id, 'cancelled')
         continue
       }
-      const externalLookup = obl.kind === 'peer_result' ? lookupExternal(payload.exchangeId ?? obl.deliveryId ?? obl.id) : { ok: true }
+      let externalLookup = obl.kind === 'peer_result' ? lookupExternal(payload.exchangeId ?? obl.deliveryId ?? obl.id) : { ok: true }
       if (!externalLookup.ok) {
         const dest = resolveReplayTarget(payload.sessionId, { ...payload, address: obl.address })?.sessionId
         if (dest !== undefined) keepTaskSessions.add(dest)
         continue
       }
+      if (obl.kind === 'peer_result' && payload.completion) {
+        if (externalLookup.row && !externalMatchesArgs(externalLookup.row, payload)) continue
+        const work = rt.state.works?.[payload.replyTo]
+        if (work) {
+          if (work.from !== payload.toId || work.to !== payload.fromId || work.ref !== payload.completion.ref) continue
+          const row = lookupRow(payload.exchangeId)
+          if (!row.ok || (row.row && (row.row.args.transferId !== payload.transferId || !samePeer(row.row.args, peerIdentityOf(payload))))) continue
+          rt.closeWork?.(payload.replyTo, payload.fromName, payload.completion.text, { worked: payload.completion.worked })
+          try { await rt.save({ required: true }) } catch { continue }
+          externalLookup = lookupExternal(payload.exchangeId)
+          if (!externalLookup.ok || (externalLookup.row && !externalMatchesArgs(externalLookup.row, payload))) continue
+        }
+      }
       if (externalSuppressesReplay(externalLookup.row)) {
         const external = externalLookup.row
+        if (payload.transferId !== undefined && !externalMatchesArgs(external, payload)) continue
         const found = lookupRow(external.deliveryId)
         if (found.ok && (!found.row || externalMatchesArgs(external, found.row.args))
           && external.botId === payload.toId && external.ownerId === payload.replyTo && external.payload.hostSessionId !== undefined
@@ -2142,14 +2280,24 @@ export function install(rt) {
         ...(target.fellBackFromRoom ? { imOrigin: undefined } : {}),
       }
       // If already queued in-memory/DB for resend or already in pair ledger, avoid duplicating.
-      const alreadyQueued = Object.values(queued).some(items => Array.isArray(items) && items.some(item => item.args?.exchangeId === exchangeId))
+      const alreadyQueued = Object.values(queued).some(items => Array.isArray(items) && items.some(item => item.args?.exchangeId === exchangeId
+        && (payload.transferId === undefined || (item.args.transferId === payload.transferId && samePeer(item.args, peerIdentityOf(payload))))))
       if (alreadyQueued) {
+        if (payload.transferId !== undefined) {
+          const found = lookupRow(exchangeId)
+          if (!found.ok || found.row?.args?.transferId !== payload.transferId || !samePeer(found.row.args, peerIdentityOf(payload))
+            || found.row.args.work !== payload.work || found.row.args.text !== payload.text
+            || (found.row.sessionId !== dest && !sameConversation(rt.state, payload.toId, found.row.sessionId, dest))) continue
+        }
         coord.markObligation(obl.id, 'settled')
         continue
       }
-      if (obl.kind === 'peer_result' && payload.replyTo && rt.wasReplyDelivered?.(payload.fromId, payload.toId, payload.replyTo) === true) {
-        coord.markObligation(obl.id, 'settled')
-        continue
+      if (obl.kind === 'peer_result' && payload.replyTo) {
+        const delivered = rt.deliveredReplyOf?.(payload.fromId, payload.toId, payload.replyTo)
+        if (delivered && (payload.transferId === undefined || (delivered.id === exchangeId && delivered.transferId === payload.transferId))) {
+          coord.markObligation(obl.id, 'settled')
+          continue
+        }
       }
       const receiptSessions = receiptParts(payload, payload.sessionId, dest)
       const agent = await rt.resolveAgent(dest).catch(() => undefined)
@@ -2159,7 +2307,8 @@ export function install(rt) {
       const lookup = lookupExternalForArgs(deliverArgs)
       const reads = histories.flatMap((history, index) => history.status === 'ok'
         ? history.events.filter(ev => eventMatchesReceipt(ev, deliverArgs)).flatMap(ev => receiptSourcesOf(ev.data?.source)
-          .filter(info => lookup.ok ? receiptMatches(info, deliverArgs, lookup) : receiptCandidateMatches(info, deliverArgs))
+          .filter(info => (payload.transferId === undefined || (info.transferId === payload.transferId && info.replyTo === payload.replyTo && info.senderSessionId === payload.fromId))
+            && (lookup.ok ? receiptMatches(info, deliverArgs, lookup) : receiptCandidateMatches(info, deliverArgs)))
           .map(info => ({ reader: receiptSessions[index], info }))) : [])
       if (!lookup.ok) {
         for (const { reader, info } of reads) rememberUnverifiedReceipt(reader, info)
@@ -2182,6 +2331,7 @@ export function install(rt) {
         const live = sid === dest ? agent : registry?.get?.(sid)
         return [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])].some(m =>
           m?.source?.exchangeId === exchangeId
+          && (payload.transferId === undefined || (m.source.transferId === payload.transferId && m.source.replyTo === payload.replyTo && m.source.senderSessionId === payload.fromId))
           && (m.source.role === undefined || receiptKeyOf(m.source) === receiptKeyOf(deliverArgs)),
         )
       })
@@ -2496,6 +2646,12 @@ export function install(rt) {
   // Recovers steered requests, group calls, replies for other works, ask_backs, answers,
   // and group/task reports from the durable turn log — preserving attachments and enforcing
   // work-state guards — unless already handed back, taken up, or answered.
+  const deferredReceiptHolds = new Map()
+  const holdDeferredReceipt = (sessionId, record, source) => {
+    deferredReceiptHolds.set(sessionId, record)
+    if (source.work !== undefined) activeKeptWorks?.add(source.work)
+    rt.noteFailure?.({ level: 'warn', source: 'delivery', code: 'CONSUMPTION_UNVERIFIED', text: 'Deferred reply receipt lookup unavailable; not repeated.', sessionId })
+  }
   const DEFERRED_ROLES = new Set(['request', 'stopped', 'room', 'reply', 'ask_back', 'answer', 'report', 'task-report'])
   async function recoverTurnDeferred(sessionId, record, turn, events, name, { includeRequests = true } = {}) {
     const bot = rt.botOf(record.botId)
@@ -2508,7 +2664,14 @@ export function install(rt) {
       if (source.audience === 'user') continue
       const exchangeId = source.exchangeId
       if (typeof exchangeId !== 'string' || exchangeId === '' || seen.has(exchangeId)) continue
-      if (source.role === 'reply' && (source.externalPeerReceipt || externalSuppressesReplay(exchangeId))) continue
+      if (source.role === 'reply') {
+        const lookup = lookupExternal(exchangeId)
+        if (source.externalPeerReceipt || externalSuppressesReplay(lookup.row)) continue
+        if (!lookup.ok) {
+          holdDeferredReceipt(sessionId, record, source)
+          continue
+        }
+      }
       if (source.role === 'request' && primaryWork !== undefined && exchangeId === primaryWork) continue
       seen.add(exchangeId)
 
@@ -2597,6 +2760,11 @@ export function install(rt) {
               ? (ownsWorkOrTask(record.botId, source.work) && rt.closedWorkOf?.(source.work)?.status !== 'cancelled')
               : true
       if (alreadyHandedBack || !workStillValid) continue
+      if (source.role === 'reply') {
+        const lookup = lookupExternal(exchangeId)
+        if (!lookup.ok) { holdDeferredReceipt(sessionId, record, source); continue }
+        if (externalSuppressesReplay(lookup.row)) continue
+      }
       try {
         await rt.deliver({
           ...(validBotSender !== undefined ? { fromId: validBotSender } : {}),
@@ -2625,6 +2793,7 @@ export function install(rt) {
           ...(files.length > 0 ? { files } : {}),
         })
       } catch (error) {
+        if (source.role === 'reply' && error?.receiptUnavailable === true) holdDeferredReceipt(sessionId, record, source)
         rt.warn('ds-bot: handing a deferred %s back to %s failed: %s', source.role, name, error)
       }
     }
@@ -2762,6 +2931,9 @@ export function install(rt) {
         if (trigger?.work) inflightWorks.add(trigger.work)
         if (trigger?.askWork) inflightWorks.add(trigger.askWork)
       }
+      for (const obligation of coord?.listPendingObligations?.() ?? []) {
+        if (obligation.kind === 'peer_result' && obligation.payload?.completion) inflightWorks.add(obligation.payload.replyTo)
+      }
       for (const list of Object.values(queued)) {
         if (!Array.isArray(list)) continue
         for (const item of list) {
@@ -2824,6 +2996,18 @@ export function install(rt) {
         const initial = collectProtectedSets()
         if (initial.activeTaskWorks.has(workId) || (work.toTaskId !== undefined && initial.activeTaskIds.has(work.toTaskId))) continue
         if (initial.roomTrackedWorks.has(workId) || initial.inflightWorks.has(workId)) continue
+        if (work.heldCompletedReply === true) {
+          // This is the exact completed answer, not another turn of the child work.
+          const asker = rt.workAsker(workId)
+          const sid = resolveTargetSession(targetBot, work)
+          if (asker && sid && rt.selfOf(sid) === work.to) {
+            const text = work.held
+            const long = text.length > MESSAGE_INLINE_MAX
+              ? await rt.attachLong?.(text, `Answer from ${targetBot.name}.txt`).catch(() => undefined) : undefined
+            if (rt.state.works?.[workId] === work && work.heldCompletedReply === true) answerSender(rt, sid, asker, text, long, { worked: work.worked })
+          }
+          continue
+        }
 
         const syncCheck = checkSyncActivity(targetBot, work, workId)
         if (syncCheck.active) continue
@@ -2863,7 +3047,7 @@ export function install(rt) {
         // Re-verify synchronously after awaits in case a live turn, delivery, or closure arrived.
         if (stopped || rt.readOnly?.() !== undefined) return totalSettled
         const current = Object.hasOwn(works, workId) ? works[workId] : undefined
-        if (current === undefined || (current.state ?? 'open') !== 'open' || (current.open?.length ?? 0) !== 0) continue
+        if (current === undefined || current.heldCompletedReply === true || (current.state ?? 'open') !== 'open' || (current.open?.length ?? 0) !== 0) continue
         if (keptWorks.has(workId) || wokenWorks.has(workId)) continue
         if (rt.isDispatchingWork?.(workId) === true) continue
         const recheck = collectProtectedSets()
@@ -3221,6 +3405,14 @@ export function install(rt) {
           holdTurn(sessionId, record)
           continue
         }
+        // A cut turn containing an unverified deferred result must not be woken
+        // before the result's receipt authority can be checked.
+        const unverifiedDeferred = turn?.took?.find(source => source.role === 'reply' && !source.externalPeerReceipt && !lookupExternal(source.exchangeId).ok)
+        if (unverifiedDeferred) {
+          holdDeferredReceipt(sessionId, record, unverifiedDeferred)
+          holdTurn(sessionId, record)
+          continue
+        }
         const resumed = await resumeTurn(sessionId, record).catch((error) => {
           rt.warn('ds-bot: picking up the turn of %s failed: %s', sessionId, error)
           return false
@@ -3239,6 +3431,8 @@ export function install(rt) {
       }
       // Reconcile orphaned background tasks before settling room batches so a zombie
       // group task does not keep `hasRoomTasks` true and mask a stuck batch.
+      for (const [sessionId, record] of deferredReceiptHolds) holdTurn(sessionId, record)
+      deferredReceiptHolds.clear()
       recoveringTurns = unverified
       coord?.replaceAllTurns?.({ ...recoveringTurns, ...turns })
       persist()

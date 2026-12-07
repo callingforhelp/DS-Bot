@@ -805,10 +805,18 @@ export function install(rt) {
     const args = parseJson(row.args_json)
     return { exchangeId: row.exchange_id, sessionId: row.session_id || args?.sessionId || args?.toId, status: row.status, args }
   }
+  // Only a pristine store with no database or sidecar is definitively empty.
+  const pristineAbsence = () => {
+    if (observedDatabase || initialReadFailed || recoveryBlocked) return false
+    if (suffixes.every(suffix => lstatSync(dbPath + suffix, { throwIfNoEntry: false }) === undefined)) return true
+    observedDatabase = true
+    return false
+  }
   // The durable row, told apart from an unreadable store: `{ ok: false }` is never absence.
   function lookupDelivery(exchangeId) {
-    if (typeof exchangeId !== 'string' || exchangeId === '') return { ok: false }
+    if (disposed || typeof exchangeId !== 'string' || exchangeId === '') return { ok: false }
     try {
+      if (pristineAbsence()) return { ok: true, row: undefined }
       return withRead((s) => {
         const row = s.getDeliveryRow.get(exchangeId)
         return { ok: true, row: row === undefined || row === null ? undefined : deliveryRowOf(row) }
@@ -1178,10 +1186,7 @@ export function install(rt) {
       // The first reply on a new team can precede any SQLite write. Only a
       // pristine store with no database or sidecar is definitively empty;
       // loss of a previously observed database is not absence.
-      if (!observedDatabase && !initialReadFailed && !recoveryBlocked) {
-        if (suffixes.every(suffix => lstatSync(dbPath + suffix, { throwIfNoEntry: false }) === undefined)) return { ok: true, row: undefined }
-        observedDatabase = true
-      }
+      if (pristineAbsence()) return { ok: true, row: undefined }
       return withRead(s => ({ ok: true, row: externalRow(s.getObligation.get(externalId(deliveryId))) }), { ok: false })
     } catch {
       return { ok: false }

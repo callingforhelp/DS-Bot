@@ -750,10 +750,16 @@ export function install(rt) {
 
   const owns = (botId, workId) => workId !== undefined && own(works(), workId)?.to === botId
   const waits = workId => (own(works(), workId)?.open.length ?? 0) > 0
-  function hold(workId, text) {
+  function hold(workId, text, { completedReply = false, worked = false } = {}) {
     const work = own(works(), workId)
-    if (work === undefined || text === '') return
-    work.held = headOf(text, TEXT_KEPT)
+    if (work === undefined || (text === '' && !completedReply)) return
+    if (completedReply) {
+      // Keep the exact final answer with its existing work owner until the reply
+      // obligation can be written; normal partial work notes can still be clipped.
+      work.held = text
+      work.heldCompletedReply = true
+      if (worked) work.worked = true
+    } else if (!work.heldCompletedReply) work.held = headOf(text, TEXT_KEPT)
     save()
   }
   // Who asked for the work, as the turn that answers a request sees its trigger.
@@ -1070,7 +1076,7 @@ export function install(rt) {
     ownsWork: owns, waitsWork: waits, holdWork: hold, workAsker: askedBy,
     workImOrigin, mergeWorkImOrigin, rememberImReplyOrigin, imReplyOrigin,
     answerText, upstreamOf, sameWork, forgetBotWork: forgetBot, statusOf, waitingView,
-    settleSubWork, subWorkRun, nameSubWork, abandonWork, abandonedWork: takeAbandoned,
+    settleSubWork, subWorkRun, nameSubWork, abandonWork, abandonedWork: takeAbandoned, peekAbandonedWork: id => own(state.abandonedWorks, id),
     resolveWork, closedWorkOf, workRefOf, workStateOf, markWorkWorked,
     askBackWork, answerWork, cancelWork, notifyParentCancelled, needInputWorksFor, openWorksBetween,
     noteWorkCompleted, checkPairLoop, resetPairLoop, resetBotLoops, pausedWorksView,

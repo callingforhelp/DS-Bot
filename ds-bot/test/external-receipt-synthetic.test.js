@@ -1742,3 +1742,448 @@ test('INTEGRATION-IR-04: lookup loss after host receipt write holds final copy s
   assert.equal(byExchange(h, 'driver', id).length, 1)
   assert.deepEqual(h.rt.state.botRouting.tasks, budget)
 })
+
+// Review-only API fault injection; no product changes or real CLI/provider.
+test('REVIEW-IR04: loss of receipt authority after real reply authorization does not spend an unstarted turn', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const db = h.rt.coordination
+  const id = 'reply:review-after-authorize'
+  const before = structuredClone(h.rt.state.botRouting?.tasks ?? {})
+  const authorize = h.rt.authorizeDelivery
+  let restore, routing
+  h.rt.authorizeDelivery = async (...args) => {
+    const admitted = await authorize(...args)
+    if (args[0].exchangeId === id) {
+      routing = admitted?.routing
+      restore ??= unavailableExternal(db, id)
+    }
+    return admitted
+  }
+  try {
+    await assert.rejects(h.rt.deliver({ fromId: 'planner', toId: 'driver', role: 'reply', exchangeId: id, replyTo: 'review-after-authorize', text: 'synthetic result' }), /lookup unavailable/)
+    assert.ok(routing, 'real admission returned routing')
+    const row = db.lookupDelivery(id).row
+    const after = structuredClone(h.rt.state.botRouting?.tasks ?? {})
+    console.log('REVIEW-AUTH', JSON.stringify({before, after, routePersisted: row?.args.routing !== undefined, host: row?.status, wake: byExchange(h, 'driver', id).length, external: db.getExternalReceipt(id)?.status}))
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    assert.notEqual(row?.status, 'consumed')
+    assert.deepEqual(after, before, 'known pre-enqueue hold must not spend a new automatic turn')
+  } finally { restore?.(); h.rt.authorizeDelivery = authorize }
+})
+
+test('REVIEW-IR04: receipt read failure during passive reply ledger await retains unverified delivery', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const db = h.rt.coordination
+  const id = 'reply:review-passive-lookup'
+  const written = h.rt.ledger.written
+  let restore
+  h.rt.ledger.written = async (...args) => {
+    await written(...args)
+    if (db.lookupDelivery(id).row) restore ??= unavailableExternal(db, id)
+  }
+  try {
+    let outcome
+    try {
+      await h.rt.deliver({ fromId: 'planner', toId: 'driver', role: 'reply', exchangeId: id, replyTo: 'review-passive-lookup', text: 'synthetic passive result', passive: true, passiveReason: 'task-turn-limit' })
+      outcome = 'returned-success'
+    } catch (error) { outcome = error.code ?? error.message }
+    assert.ok(restore, 'ledger await fault injected')
+    const row = db.lookupDelivery(id).row
+    const passive = h.rt.stoppedResult('driver', id)
+    console.log('REVIEW-PASSIVE', JSON.stringify({outcome, host: row?.status, unread: h.rt.unreadOf('driver').some(entry => entry.exchangeId === id), passive: !!passive, wake: byExchange(h, 'driver', id).length}))
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    assert.notEqual(outcome, 'returned-success', 'late unavailable receipt authority cannot certify reply delivery')
+    assert.equal(passive, undefined)
+    assert.ok(h.rt.unreadOf('driver').some(entry => entry.exchangeId === id))
+  } finally { restore?.(); h.rt.ledger.written = written }
+})
+
+// Review-only: real policy reservation + actual cold startup, lookup fault only.
+test('REVIEW-IR04: cold restart after blocked fresh reply admission preserves admitted route and delivers once', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const reservation = await h.rt.botResponse.reserve({ sender: 'driver', recipient: h.rt.botOf('planner'), event: 'review-parent', category: 'coordination' })
+  assert.ok(reservation.allow)
+  assert.ok(await h.rt.botResponse.claim(reservation.routing))
+  const task = reservation.routing.task
+  const before = h.rt.state.botRouting.tasks[task]
+  const id = 'reply:review-after-authorize-restart'
+  const db = h.rt.coordination
+  const authorize = h.rt.authorizeDelivery
+  let restore, admittedRouting
+  h.rt.authorizeDelivery = async (...args) => {
+    const admitted = await authorize(...args)
+    if (args[0].exchangeId === id) {
+      admittedRouting = admitted?.routing
+      restore ??= unavailableExternal(db, id)
+    }
+    return admitted
+  }
+  try {
+    await assert.rejects(h.rt.deliver({ fromId: 'planner', toId: 'driver', role: 'reply', exchangeId: id, replyTo: 'review-after-authorize-restart', text: 'synthetic result', parent: reservation.routing }), /lookup unavailable/)
+    assert.equal(admittedRouting?.task, task)
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    const row = db.lookupDelivery(id).row
+    console.log('REVIEW-AUTH-BEFORE-RESTART', JSON.stringify({ before, after: h.rt.state.botRouting.tasks[task], routePersisted: !!row?.args.routing, host: row?.status, event: h.rt.state.botRouting.events[admittedRouting.key] }))
+    await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+    const r = await boot(t, h.home, () => [])
+    const state = { count: r.rt.state.botRouting.tasks[task], wake: byExchange(r, 'driver', id).length, host: r.rt.coordination.deliveryStatus(id) ?? null, unread: r.rt.unreadOf('driver').some(entry => entry.exchangeId === id), passive: !!r.rt.stoppedResult('driver', id), external: r.rt.coordination.getExternalReceipt(id)?.status ?? null }
+    console.log('REVIEW-AUTH-AFTER-RESTART', JSON.stringify(state))
+    assert.equal(state.wake, 1, 'healthy absence and no prior wake must permit the saved admitted reply to reach the recipient once')
+    assert.equal(state.count, before + 1)
+  } finally { restore?.(); h.rt.authorizeDelivery = authorize }
+})
+
+test('REVIEW-IR04: policy-refused peer reply rechecks receipt authority after pair ledger write', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  h.rt.botOf('driver').botResponse = { mode: 'off' }
+  const db = h.rt.coordination
+  const id = 'reply:review-real-passive-late-outage'
+  const written = h.rt.ledger.written, authorize = h.rt.authorizeDelivery
+  let restore, policyResult
+  h.rt.authorizeDelivery = async (...args) => {
+    const decision = await authorize(...args)
+    if (args[0].exchangeId === id) policyResult = decision
+    return decision
+  }
+  h.rt.ledger.written = async (...args) => {
+    await written(...args)
+    if (db.lookupDelivery(id).row) restore ??= unavailableExternal(db, id)
+  }
+  try {
+    let outcome
+    try {
+      await h.rt.deliver({ fromId: 'planner', toId: 'driver', role: 'reply', exchangeId: id, replyTo: 'review-real-passive-late-outage', text: 'synthetic refused result' })
+      outcome = 'returned-success'
+    } catch (error) { outcome = error.code ?? error.message }
+    assert.equal(policyResult?.passive, true, 'real Bot Response policy returned passive')
+    assert.ok(restore)
+    const state = { outcome, policyReason: policyResult.passiveReason, host: db.deliveryStatus(id) ?? null, unread: h.rt.unreadOf('driver').some(entry => entry.exchangeId === id), passive: !!h.rt.stoppedResult('driver', id), wake: byExchange(h, 'driver', id).length }
+    console.log('REVIEW-REAL-PASSIVE', JSON.stringify(state))
+    assert.equal(state.wake, 0)
+    assert.notEqual(outcome, 'returned-success', 'do not retire a reply whose receipt authority became unknown during the awaited write')
+    assert.ok(state.unread)
+    assert.equal(state.passive, false)
+  } finally { restore?.(); h.rt.ledger.written = written; h.rt.authorizeDelivery = authorize }
+})
+
+// Review-only: normal answerSender without a separately provisioned obligation.
+test('REVIEW-IR04: first fresh completed peer return during lookup outage stays recoverable', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const key = 'review-first-reply-outage', id = `reply:${key}`
+  const work = h.rt.openWork(key, { from: 'driver', to: 'planner', goal: 'Synthetic completed work' })
+  const db = h.rt.coordination
+  const before = structuredClone(h.rt.state.botRouting?.tasks ?? {})
+  const restore = unavailableExternal(db, id)
+  const deliver = h.rt.deliver
+  let outcome
+  h.rt.deliver = async (...args) => {
+    try { const result = await deliver(...args); outcome = 'returned-success'; return result }
+    catch (error) { outcome = error.code ?? error.message; throw error }
+  }
+  try {
+    assert.equal(answerSender(h.rt, 'planner', { senderSessionId: 'driver', exchangeId: key, workRef: work.ref }, 'synthetic completed result'), true)
+    await h.waitUntil(() => outcome !== undefined)
+    assert.equal(outcome, 'bot/unresolved-return')
+    const state = { closed: !h.rt.state.works?.[key], host: db.deliveryStatus(id) ?? null, unread: h.rt.unreadOf('driver').some(entry => entry.exchangeId === id), pendingObligation: db.listPendingObligations().some(entry => entry.deliveryId === id), delivered: !!h.rt.deliveredReplyOf('planner', 'driver', key), wake: byExchange(h, 'driver', id).length }
+    console.log('REVIEW-FIRST-OUTAGE', JSON.stringify(state))
+    assert.equal(state.wake, 0)
+    assert.deepEqual(h.rt.state.botRouting?.tasks ?? {}, before)
+    await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+    const r = await boot(t, h.home, () => [])
+    const recovered = { host: r.rt.coordination.deliveryStatus(id) ?? null, unread: r.rt.unreadOf('driver').some(entry => entry.exchangeId === id), pendingObligation: r.rt.coordination.listPendingObligations().some(entry => entry.deliveryId === id), delivered: !!r.rt.deliveredReplyOf('planner', 'driver', key), passive: !!r.rt.stoppedResult('driver', id), wake: byExchange(r, 'driver', id).length }
+    console.log('REVIEW-FIRST-RECOVERED', JSON.stringify(recovered))
+    assert.ok(recovered.unread || recovered.pendingObligation || recovered.delivered || recovered.passive || recovered.wake > 0, 'closed ordinary work must not lose its result when receipt authority returns')
+  } finally { restore(); h.rt.deliver = deliver }
+})
+
+// Same real host, coordination store and policy owner; individual faults are
+// injected only at the durability/authorization boundary under examination.
+test('IR04 admission: failed initial obligation write retains exact completed work across restart', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const key = 'admission-origin-write', id = `reply:${key}`
+  const work = h.rt.openWork(key, { from: 'driver', to: 'planner', goal: 'Finish work' })
+  const answer = 'Original exact completed result\n' + 'x'.repeat(12000)
+  const db = h.rt.coordination
+  const commit = db.commitObligation
+  db.commitObligation = () => false
+  try {
+    assert.equal(answerSender(h.rt, 'planner', { senderSessionId: 'driver', exchangeId: key, workRef: work.ref }, answer), false)
+    assert.equal(h.rt.state.works[key].held, answer)
+    assert.equal(h.rt.state.works[key].heldCompletedReply, true)
+    assert.equal(db.lookupDelivery(id).row, undefined)
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    assert.deepEqual(h.rt.state.botRouting?.tasks ?? {}, {})
+    await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  } finally { db.commitObligation = commit }
+  const r = await boot(t, h.home)
+  await r.waitUntil(() => byExchange(r, 'driver', id).length === 1)
+  assert.equal(byExchange(r, 'driver', id).length, 1)
+  assert.equal(r.rt.state.works[key], undefined)
+  const row = r.rt.coordination.lookupDelivery(id).row
+  assert.equal(row.args.text, answer)
+  assert.equal(Object.values(r.rt.state.botRouting.tasks).reduce((a, b) => a + b, 0), 1)
+})
+
+test('IR04 admission: failed host queue write retains original ordinary peer obligation', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const key = 'admission-queue-write', id = `reply:${key}`, text = 'Original result before host queue failure'
+  const work = h.rt.openWork(key, { from: 'driver', to: 'planner', goal: 'Finish work' })
+  const db = h.rt.coordination, upsert = db.upsertDelivery
+  db.upsertDelivery = (...args) => args[1].exchangeId === id ? 0 : upsert(...args)
+  try {
+    assert.equal(answerSender(h.rt, 'planner', { senderSessionId: 'driver', exchangeId: key, workRef: work.ref }, text), true)
+    await h.waitUntil(() => db.hasPendingObligation(`peer-result:${key}`))
+    const owed = db.listPendingObligations().find(x => x.deliveryId === id)
+    assert.equal(owed.payload.text, text)
+    assert.equal(h.rt.state.works[key], undefined)
+    assert.equal(db.lookupDelivery(id).row, undefined)
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    assert.deepEqual(h.rt.state.botRouting?.tasks ?? {}, {})
+    await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  } finally { db.upsertDelivery = upsert }
+  const r = await boot(t, h.home)
+  assert.equal(byExchange(r, 'driver', id).length, 1)
+  assert.equal(r.rt.coordination.lookupDelivery(id).row.args.text, text)
+  assert.equal(r.rt.coordination.listPendingObligations().some(x => x.deliveryId === id), false)
+})
+
+for (const boundary of ['reserve-return', 'claim-return', 'routing-write', 'final-capability']) {
+  test(`IR04 admission: ${boundary} fault refunds an unstarted reply and recovers one wake`, async t => {
+    const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+    const id = `reply:admission-${boundary}`, db = h.rt.coordination, policy = h.rt.botResponse
+    const reserve = policy.reserve, claim = policy.claim, upsert = db.upsertDelivery, ensure = h.rt.ensureCapabilities
+    let restore
+    if (boundary === 'reserve-return') policy.reserve = async (...args) => { await reserve(...args); throw new Error('reservation return lost') }
+    if (boundary === 'claim-return') policy.claim = async (...args) => { await claim(...args); throw new Error('claim return lost') }
+    if (boundary === 'routing-write') db.upsertDelivery = (...args) => args[1].exchangeId === id && args[1].routing ? 0 : upsert(...args)
+    if (boundary === 'final-capability') h.rt.ensureCapabilities = async (...args) => { await ensure(...args); restore ??= unavailableExternal(db, id) }
+    try {
+      await assert.rejects(h.rt.deliver({ fromId: 'planner', toId: 'driver', role: 'reply', exchangeId: id, replyTo: `admission-${boundary}`, text: 'one exact answer' }), /lookup unavailable/)
+      const row = db.lookupDelivery(id).row
+      assert.equal(row.status, 'queued')
+      assert.equal(row.args.routing, undefined)
+      assert.equal(row.args.text, 'one exact answer')
+      assert.equal(byExchange(h, 'driver', id).length, 0)
+      assert.deepEqual(h.rt.state.botRouting?.tasks ?? {}, {})
+      await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+    } finally { policy.reserve = reserve; policy.claim = claim; db.upsertDelivery = upsert; h.rt.ensureCapabilities = ensure; restore?.() }
+    const r = await boot(t, h.home)
+    assert.equal(byExchange(r, 'driver', id).length, 1)
+    assert.equal(Object.values(r.rt.state.botRouting.tasks).reduce((a, b) => a + b, 0), 1)
+  })
+}
+
+test('IR04 admission: old late guard cannot replace a foreign transfer or spend its turn', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const id = 'reply:admission-replacement', db = h.rt.coordination, written = h.rt.ledger.written
+  let replaced = false
+  h.rt.ledger.written = async (...args) => {
+    await written(...args)
+    const row = db.lookupDelivery(id).row
+    if (!replaced && row?.args.routing) {
+      replaced = true
+      const { routing: ignored, ...original } = row.args
+      h.rt.restoreDelivery(row.sessionId, { ...original, transferId: 'replacement-admission-transfer', text: 'replacement answer' })
+    }
+  }
+  try {
+    await assert.rejects(h.rt.deliver({ fromId: 'planner', toId: 'driver', role: 'reply', exchangeId: id, replyTo: 'admission-replacement', text: 'old answer' }), /lookup unavailable/)
+    assert.equal(replaced, true)
+    assert.equal(db.lookupDelivery(id).row.args.transferId, 'replacement-admission-transfer')
+    assert.equal(db.lookupDelivery(id).row.args.text, 'replacement answer')
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    assert.deepEqual(h.rt.state.botRouting?.tasks ?? {}, {})
+    await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  } finally { h.rt.ledger.written = written }
+  const r = await boot(t, h.home)
+  const messages = byExchange(r, 'driver', id)
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].source.transferId, 'replacement-admission-transfer')
+  assert.match(messages[0].content[0].text, /replacement answer/)
+})
+
+test('IR04 admission: read-only entry cannot save, reserve, publish or wake', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const id = 'reply:admission-read-only', db = h.rt.coordination, readOnly = h.rt.readOnly
+  h.rt.readOnly = () => 'synthetic read-only owner'
+  try {
+    await assert.rejects(h.rt.deliver({ fromId: 'planner', toId: 'driver', role: 'reply', exchangeId: id, replyTo: 'admission-read-only', text: 'unstarted' }), /lookup unavailable/)
+  } finally { h.rt.readOnly = readOnly }
+  assert.equal(db.lookupDelivery(id).row, undefined)
+  assert.equal(h.rt.stoppedResult('driver', id), undefined)
+  assert.equal(byExchange(h, 'driver', id).length, 0)
+  assert.deepEqual(h.rt.state.botRouting?.tasks ?? {}, {})
+})
+
+test('IR04 admission: passive publication interrupted after its own ledger write retains the queue until definitive settlement', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  h.rt.botOf('driver').botResponse = { mode: 'off' }
+  const id = 'reply:admission-passive-publication', db = h.rt.coordination, written = h.rt.ledger.written
+  let restore
+  h.rt.ledger.written = async book => {
+    await written(book)
+    if (book === 'stopped-results-driver') restore ??= unavailableExternal(db, id)
+  }
+  try {
+    await assert.rejects(h.rt.deliver({ fromId: 'planner', toId: 'driver', role: 'reply', exchangeId: id, replyTo: 'admission-passive-publication', text: 'passively kept' }), /lookup unavailable/)
+    assert.ok(restore)
+    assert.equal(db.lookupDelivery(id).row.status, 'queued')
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    assert.equal(h.rt.deliveredReplyOf('planner', 'driver', 'admission-passive-publication'), undefined)
+    assert.deepEqual(h.rt.state.botRouting?.tasks ?? {}, {})
+    await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  } finally { h.rt.ledger.written = written; restore?.() }
+  const r = await boot(t, h.home)
+  assert.equal(byExchange(r, 'driver', id).length, 0)
+  assert.equal(r.rt.coordination.lookupDelivery(id).row, undefined)
+  assert.equal(r.rt.ledger.records('stopped-results-driver').filter(record => record.id === id).length, 1)
+  assert.ok(r.rt.deliveredReplyOf('planner', 'driver', 'admission-passive-publication'))
+  assert.deepEqual(r.rt.state.botRouting?.tasks ?? {}, {})
+})
+
+test('IR04 admission: native deferred reply stays on turn journal through unavailable lookup then recovers once', async t => {
+  const h = await startHost(t, { captureResume: true })
+  const id = 'admission-deferred-native', parent = 'admission-deferred-parent'
+  h.rt.openWork(parent, { from: 'reviewer', to: 'driver', goal: 'Use deferred child result' })
+  h.rt.coordination.upsertTurn('driver', { botId: 'driver', turn: 1, since: 10 })
+  const source = { kind: SOURCE_KIND, role: 'reply', exchangeId: id, senderSessionId: 'planner', work: parent, replyTo: 'admission-deferred-child' }
+  const events = [
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'ordinary user turn' }] } },
+    { type: 'user/message', seq: 3, data: { source, content: [{ type: 'text', text: '[Reply from Planner]\nDeferred native result' }] } },
+    { type: 'assistant/message', seq: 4, data: { message: { content: [{ type: 'text', text: 'Done' }] } } },
+    { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  const eventReader = sid => sid === 'driver' ? events : []
+  const r = await boot(t, h.home, eventReader, host => { unavailableExternal(host.rt.coordination, id) })
+  assert.equal(byExchange(r, 'driver', id).length, 0)
+  assert.ok(r.rt.coordination.loadInitialState().turns.driver?.unverified)
+  assert.ok(r.rt.state.works[parent])
+  await r.ctx.dispose()
+  const healthy = await boot(t, h.home, eventReader)
+  assert.equal(byExchange(healthy, 'driver', id).length, 1)
+  assert.equal(byExchange(healthy, 'driver', id)[0].source.deferred, true)
+})
+
+for (const dispatched of [false, true]) {
+  test(`IR04 admission: interruption ${dispatched ? 'after' : 'before'} claim returns preserves exact ordinary reservation`, async t => {
+    const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+    const id = `reply:admission-claim-crash-${dispatched}`, db = h.rt.coordination, policy = h.rt.botResponse
+    const claim = policy.claim
+    let pending
+    policy.claim = async routing => {
+      if (dispatched) assert.equal(await claim(routing), true)
+      pending = routing
+      return new Promise(() => {})
+    }
+    void h.rt.deliver({ fromId: 'planner', toId: 'driver', role: 'reply', exchangeId: id, replyTo: `admission-claim-crash-${dispatched}`, text: 'durably admitted reply' }).catch(() => {})
+    await h.waitUntil(() => pending !== undefined)
+    assert.ok(pending)
+    const row = db.lookupDelivery(id).row
+    assert.equal(row.args.routing, undefined)
+    const admission = h.rt.state.botRouting.events[pending.key]
+    assert.equal(admission.status, dispatched ? 'dispatched' : true)
+    assert.equal(h.rt.state.botRouting.tasks[pending.task], 1)
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+    const r = await boot(t, h.home)
+    const messages = byExchange(r, 'driver', id)
+    assert.equal(messages.length, 1)
+    assert.equal(messages[0].source.routing.key, pending.key)
+    assert.equal(messages[0].source.transferId, row.args.transferId)
+    assert.equal(r.rt.state.botRouting.tasks[pending.task], 1)
+    const foreign = { ...row.args, transferId: 'foreign-claim-transfer', routing: pending, resent: true }
+    assert.equal((await r.rt.authorizeDelivery(foreign, { queuedReplay: foreign })).passiveReason, 'duplicate-event')
+  })
+}
+
+test('IR04 admission: uncertain routing save result does not leave queue pointing to a released reservation', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const id = 'reply:admission-routing-write-outcome', db = h.rt.coordination, upsert = db.upsertDelivery
+  let committed = false
+  db.upsertDelivery = (...args) => {
+    const gen = upsert(...args)
+    if (!committed && args[1].exchangeId === id && args[1].routing) {
+      committed = true
+      throw new Error('write completed, return lost')
+    }
+    return gen
+  }
+  try {
+    await assert.rejects(h.rt.deliver({ fromId: 'planner', toId: 'driver', role: 'reply', exchangeId: id, replyTo: 'admission-routing-write-outcome', text: 'retained exact reply' }), /lookup unavailable/)
+    assert.ok(committed)
+    assert.equal(db.lookupDelivery(id).row.args.routing, undefined)
+    assert.deepEqual(h.rt.state.botRouting?.tasks ?? {}, {})
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  } finally { db.upsertDelivery = upsert }
+  const r = await boot(t, h.home)
+  assert.equal(byExchange(r, 'driver', id).length, 1)
+  assert.equal(Object.values(r.rt.state.botRouting.tasks).reduce((a, b) => a + b, 0), 1)
+})
+
+for (const status of ['held', 'consumed']) {
+  test(`IR04 admission: terminal native ${status} row cannot grant a fresh wake`, async t => {
+    const h = await startHost(t, { captureResume: true })
+    const id = `reply:admission-terminal-${status}`, db = h.rt.coordination
+    const args = { fromId: 'planner', toId: 'driver', sessionId: 'driver', address: { foreground: true }, role: 'reply', exchangeId: id,
+      transferId: `terminal-${status}-transfer`, replyTo: `admission-terminal-${status}`, text: 'already terminal' }
+    h.rt.restoreDelivery('driver', args)
+    if (status === 'held') db.markDeliveryHeld(id, 'unverified')
+    else db.markDeliveryConsumed(id)
+    await assert.rejects(h.rt.deliver(args), /lookup unavailable/)
+    assert.equal(db.lookupDelivery(id).row.status, status)
+    assert.equal(byExchange(h, 'driver', id).length, 0)
+    assert.deepEqual(h.rt.state.botRouting?.tasks ?? {}, {})
+  })
+}
+
+test('IR04 admission: stale host proof cannot retire a separately bound ordinary peer obligation', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const { id, result } = await enqueuePeer(h, 'admission-foreign-obligation-proof')
+  const db = h.rt.coordination
+  const old = db.lookupDelivery(id).row.args
+  h.emit('driver', 'user/message', { source: result.source, content: result.content })
+  await h.waitUntil(() => db.deliveryStatus(id) === 'consumed')
+  assert.equal(db.getExternalReceipt(id).status, 'pending')
+  assert.ok(db.getExternalReceipt(id).payload.hostSessionId)
+  db.removeDelivery(id)
+  assert.equal(db.lookupDelivery(id).row, undefined)
+  const obligation = `peer-result:foreign-${id}`
+  const payload = { ...old, transferId: 'separately-bound-transfer', text: 'separately bound result' }
+  assert.ok(db.commitObligation({ id: obligation, kind: 'peer_result', ownerId: old.replyTo, botId: 'driver', address: old.address,
+    deliveryId: id, payload }))
+  await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  const r = await boot(t, h.home)
+  assert.equal(byExchange(r, 'driver', id).length, 0)
+  assert.equal(r.rt.coordination.hasPendingObligation(obligation), true)
+  assert.equal(r.rt.coordination.listPendingObligations().find(x => x.id === obligation).payload.transferId, 'separately-bound-transfer')
+})
+
+test('IR04 admission: deferred native handback waits for an in-flight original send but still gets its own wake', async t => {
+  const h = await startHost(t, { captureResume: true })
+  const id = 'reply:admission-deferred-overlap'
+  const original = { fromId: 'planner', toId: 'driver', sessionId: 'driver', role: 'reply', exchangeId: id,
+    replyTo: 'admission-deferred-overlap', text: 'child answer' }
+  const flush = h.ctx.sessions.flush, gate = Promise.withResolvers()
+  let flushing = false
+  h.ctx.sessions.flush = async session => {
+    if (session.id === 'driver' && !flushing) { flushing = true; await gate.promise }
+    return flush(session)
+  }
+  try {
+    const first = h.rt.deliver(original)
+    await h.waitUntil(() => flushing && byExchange(h, 'driver', id).length === 1)
+    assert.ok(flushing, 'the first reply is already enqueued but still awaiting its durable flush')
+    const [message] = byExchange(h, 'driver', id)
+    h.emit('driver', 'user/message', { source: message.source, content: message.content })
+    const deferred = h.rt.deliver({ ...original, deferred: true, routing: message.source.routing })
+    gate.resolve()
+    await Promise.all([first, deferred])
+    const messages = byExchange(h, 'driver', id)
+    assert.equal(messages.length, 2, 'the legitimate handback is not the first send or its duplicate')
+    assert.equal(messages[1].source.deferred, true)
+    assert.notEqual(messages[1].source.routing.key, message.source.routing.key)
+  } finally { gate.resolve(); h.ctx.sessions.flush = flush }
+})

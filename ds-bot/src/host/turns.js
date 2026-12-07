@@ -121,7 +121,7 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   // The admission trail this answer belongs to: the task the original request was
   // admitted under, so the reply is a result inside the same task rather than new work.
   const parent = source.routing ?? rt.state?.works?.[source.exchangeId]?.routing ?? source.taskContext
-  const obligationId = typeof options?.obligationId === 'string' && options.obligationId !== '' ? options.obligationId : undefined
+  let obligationId = typeof options?.obligationId === 'string' && options.obligationId !== '' ? options.obligationId : undefined
   const guards = guardsOf(rt)
   const exchangeKey = typeof source.exchangeId === 'string' && source.exchangeId !== ''
     ? `${fromId ?? ''}\0${toId ?? ''}\0${source.exchangeId}`
@@ -129,7 +129,8 @@ export function answerSender(rt, id, source, text, long, options = {}) {
   const deliveredReply = rt.deliveredReplyOf?.(fromId, toId, source.exchangeId)
   const alreadySent = deliveredReply !== undefined
     || (rt.deliveredReplyOf === undefined && rt.wasReplyDelivered?.(fromId, toId, source.exchangeId) === true)
-  if ((exchangeKey !== undefined && guards.exchanges.has(exchangeKey)) || alreadySent) {
+  if (exchangeKey !== undefined && guards.exchanges.has(exchangeKey) && !alreadySent) return false
+  if (alreadySent) {
     if (typeof source.exchangeId === 'string' && source.exchangeId !== '') {
       rt.closeWork?.(source.exchangeId, name, deliveredReply?.text || text)
     }
@@ -163,29 +164,20 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     return false
   }
   const workBeforeClose = typeof source.exchangeId === 'string' && Object.hasOwn(rt.state?.works ?? {}, source.exchangeId) ? rt.state.works[source.exchangeId] : undefined
+  if (workBeforeClose?.heldCompletedReply === true && text !== workBeforeClose.held) {
+    text = workBeforeClose.held
+    long = undefined
+  }
   const workRef = source.workRef ?? workBeforeClose?.ref ?? rt.workRefOf?.(source.exchangeId)
   const workWorked = workBeforeClose?.worked === true || options.worked === true
   const replyImOrigin = rt.workImOrigin?.(source.exchangeId)
   if (replyImOrigin !== undefined && !(source.senderRoomId !== undefined && resolvedTarget === undefined)) {
     rt.rememberImReplyOrigin?.(source.exchangeId, replyImOrigin)
   }
-  const work = rt.closeWork?.(source.exchangeId, name, text, workWorked ? { worked: true } : undefined)
-  if (workBeforeClose !== undefined && options.failure === undefined && options.aborted !== true) {
-    rt.noteWorkCompleted?.(workBeforeClose.from, workBeforeClose.to, { worked: workWorked, id: source.exchangeId, goalKey: workBeforeClose.goalKey, text })
-  }
-  if (exchangeKey !== undefined) {
-    guards.exchanges.add(exchangeKey)
-    if (guards.exchanges.size > MAX_REPLY_GUARDS) guards.exchanges.delete(guards.exchanges.values().next().value)
-  }
-  const failureEntry = failureRequestId === undefined ? undefined
-    : { fromId, toId, targetSessionId, requestId: failureRequestId, work, exchangeId: source.exchangeId }
-  if (failureEntry !== undefined) pushLimited(guards.failureRequests, failureEntry)
-  const turnEntry = dedupKey === undefined ? undefined
-    : { fromId, toId, targetSessionId, dedupKey, work, exchangeId: source.exchangeId }
-  if (turnEntry !== undefined) pushLimited(guards.turnFailures, turnEntry)
+  const work = ownParent
   // A reply that arrives after the user gave up the wait is a late answer: it closes
   // nothing, opens nothing, and says on it that the wait was already over.
-  const late = work === undefined ? rt.abandonedWork?.(source.exchangeId) : undefined
+  const late = workBeforeClose === undefined ? rt.peekAbandonedWork?.(source.exchangeId) : undefined
   const marker = late === undefined ? '' : LATE_ANSWER
   const body = marker === '' ? (long?.text ?? text) : `${marker}${long?.text ?? text}`
   const length = long === undefined ? undefined : late === undefined ? long.length : (long.length ?? text.length) + marker.length
@@ -207,6 +199,44 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     ...(workRef ? { workRef } : {}),
     ...(failureRequestId === undefined ? {} : { failureRequestId }),
   }
+  // Transfer the completed result to the existing durable peer-result owner before
+  // closing ordinary work. A failed write must leave the open work and its answer intact.
+  if (rt.coordination?.commitObligation !== undefined && fromId && toId && source.exchangeId) {
+    const id = obligationId ?? `peer-result:${source.exchangeId}`
+    const existing = obligationId !== undefined && rt.coordination.hasPendingObligation?.(id)
+    if (!existing) {
+      deliverPayload.transferId = randomUUID()
+      const completion = workBeforeClose === undefined ? undefined : { text, worked: workWorked, ...(workRef ? { ref: workRef } : {}) }
+      let committed = false
+      try {
+        committed = rt.coordination.commitObligation({ id, kind: 'peer_result', ownerId: source.exchangeId,
+          botId: toId, address, deliveryId: exchangeId, payload: { ...deliverPayload, ...(completion ? { completion } : {}) } })
+      } catch (error) { rt.warn('ds-bot: recording completed reply failed: %s', error) }
+      if (!committed) {
+        rt.holdWork?.(source.exchangeId, text, { completedReply: true, worked: workWorked })
+        rt.warn('ds-bot: completed work %s is held: could not durably record its reply', source.exchangeId)
+        rt.noteFailure?.({ level: 'warn', source: 'delivery', code: 'PEER_RESULT_WRITE_UNAVAILABLE',
+          text: 'The completed reply could not be stored for delivery. Its work and result remain held.', sessionId: targetSessionId })
+        return false
+      }
+    }
+    obligationId = id
+  }
+  if (late !== undefined) rt.abandonedWork?.(source.exchangeId)
+  rt.closeWork?.(source.exchangeId, name, text, workWorked ? { worked: true } : undefined)
+  if (workBeforeClose !== undefined && options.failure === undefined && options.aborted !== true) {
+    rt.noteWorkCompleted?.(workBeforeClose.from, workBeforeClose.to, { worked: workWorked, id: source.exchangeId, goalKey: workBeforeClose.goalKey, text })
+  }
+  if (exchangeKey !== undefined) {
+    guards.exchanges.add(exchangeKey)
+    if (guards.exchanges.size > MAX_REPLY_GUARDS) guards.exchanges.delete(guards.exchanges.values().next().value)
+  }
+  const failureEntry = failureRequestId === undefined ? undefined
+    : { fromId, toId, targetSessionId, requestId: failureRequestId, work, exchangeId: source.exchangeId }
+  if (failureEntry !== undefined) pushLimited(guards.failureRequests, failureEntry)
+  const turnEntry = dedupKey === undefined ? undefined
+    : { fromId, toId, targetSessionId, dedupKey, work, exchangeId: source.exchangeId }
+  if (turnEntry !== undefined) pushLimited(guards.turnFailures, turnEntry)
   void rt.deliver(deliverPayload).then(() => {
     if (workBeforeClose !== undefined && toId !== undefined) {
       const stillUnread = (rt.unreadOf?.(targetSessionId) ?? []).some(item => item?.exchangeId === exchangeId)
@@ -242,12 +272,15 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     // what it answered — the result kept with the work is marked, and the failure
     // reaches the asker the way the reply would have, so the work goes on and its
     // answer names it.
-    rt.forgetDelivery?.(exchangeId)
-    rt.answerMissed?.(source.exchangeId)
+    if (deliverPayload.transferId !== undefined && rt.coordination?.lookupDelivery) {
+      const found = rt.coordination.lookupDelivery(exchangeId)
+      if (!found.ok || (found.row && (found.row.args.transferId !== deliverPayload.transferId
+        || found.row.args.fromId !== fromId || found.row.args.toId !== toId || found.row.args.replyTo !== source.exchangeId))) return
+    }
     const said = customerRecipient
       ? 'Customer support could not send this reply. Please try again later. The reply was:\n'
       : `${name} could not send its reply to you (${failureLine(turnFailure(error))}); what it had answered:\n`
-    void rt.deliver({
+    const notice = {
       fromId,
       fromName: name,
       toId,
@@ -261,6 +294,24 @@ export function answerSender(rt, id, source, text, long, options = {}) {
       ...(parent !== undefined ? { parent } : {}),
       ...(work ? { work } : {}),
       ...(failureRequestId === undefined ? {} : { failureRequestId }),
+    }
+    if (obligationId !== undefined && rt.coordination?.commitObligation !== undefined) {
+      notice.exchangeId = randomUUID()
+      notice.transferId = randomUUID()
+      let committed = false
+      try {
+        committed = rt.coordination.commitObligation({ id: obligationId, kind: 'peer_result', ownerId: source.exchangeId,
+          botId: toId, address, deliveryId: notice.exchangeId, payload: notice })
+      } catch (error) { rt.warn('ds-bot: recording reply failure notice failed: %s', error) }
+      if (!committed) {
+        rt.warn('ds-bot: could not transfer the original reply obligation to its failure notice')
+        return
+      }
+    }
+    rt.forgetDelivery?.(exchangeId)
+    rt.answerMissed?.(source.exchangeId)
+    void rt.deliver(notice).then(() => {
+      if (obligationId !== undefined) rt.coordination?.markObligation?.(obligationId, 'settled')
     }).catch((again) => {
       rt.warn('ds-bot: reply failure notice not delivered: %s', again)
       if (exchangeKey !== undefined) guards.exchanges.delete(exchangeKey)

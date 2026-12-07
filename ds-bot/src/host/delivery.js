@@ -642,17 +642,19 @@ export function install(rt) {
 
   // This receipt is chat data, not inbox context. Make it durable before removing
   // the parent wait or the queued delivery that would recover it after a restart.
-  async function publishStoppedResult({ fromId, toId, sessionId, exchangeId, fromName, text, workRef, reason, work, replyTo, files, length, failureRequestId, request, roomId = sessionRoomId(state, toId, sessionId) }) {
+  async function publishStoppedResult({ fromId, toId, sessionId, exchangeId, fromName, text, workRef, reason, work, replyTo, files, length, failureRequestId, request, transferId, beforeEnqueue, roomId = sessionRoomId(state, toId, sessionId) }) {
     const book = stoppedBook(toId)
     if (stoppedResult(toId, exchangeId) === undefined) {
       rt.ledger.append(book, { id: exchangeId, sessionId, fromName, text, reason, time: Date.now(),
-        ...(workRef ? { workRef } : {}), ...(roomId ? { roomId } : {}), ...(request ? { request: true } : {}),
+        ...(workRef ? { workRef } : {}), ...(roomId ? { roomId } : {}), ...(request ? { request: true } : {}), ...(transferId ? { transferId } : {}),
         ...(length !== undefined ? { files, length } : {}) })
     }
     await rt.ledger.written(book)
+    beforeEnqueue?.()
     if (work !== undefined && replyTo !== undefined) {
       rt.takenWork?.(work, replyTo)
       await rt.save?.({ required: true })
+      beforeEnqueue?.()
     }
     if (fromId !== undefined) {
       const { written, marks } = pairRecords(fromId, toId)
@@ -686,7 +688,7 @@ export function install(rt) {
   // already admitted (resumed, retried, deferred) admits inside the same task; a resend
   // reuses the routing it was first admitted with. Results are never refused outright:
   // one the policy rejects is delivered passively — recorded, the work closed, no turn.
-  async function authorizeDelivery(args, { reuseRouting = false, queuedReplay } = {}) {
+  async function authorizeDelivery(args, { reuseRouting = false, queuedReplay, onNewReservation } = {}) {
     const { fromId, toId, role, text, roomId, fromRoomId, askedBy, exchangeId, routing, parent, event: suppliedEvent, resumed, retried, deferred } = args
     const sender = routing?.sender ?? fromId ?? args.resultFrom ?? askedBy
     const resultSenders = routing?.resultSenders ?? args.resultSenders
@@ -716,21 +718,29 @@ export function install(rt) {
     if (result) {
       const previous = stoppedResult(toId, exchangeId)
         ?? pairRecords(sender, toId).marks.find(record => record.id === exchangeId && record.passive)
-      if (previous !== undefined) return { ...args, passive: true, passiveReason: previous.reason ?? previous.passiveReason ?? 'not-admitted' }
+      if (previous !== undefined) return { ...args, passive: true, passiveReason: previous.transferId !== undefined && previous.transferId !== args.transferId
+        ? 'duplicate-event' : previous.reason ?? previous.passiveReason ?? 'not-admitted' }
     }
     const continuation = resumed === true || retried === true || deferred === true
     const reuse = args.resent === true || reuseRouting === true
+    const original = queuedReplay ?? args
+    const address = original.address ?? returnAddress(recipient, original.sessionId ?? rt.chatOf(toId), sessionRoomId(state, toId, original.sessionId ?? rt.chatOf(toId)))
+    const queueBinding = role === 'reply' && args.transferId
+      ? (args.failureNotice === true
+          ? JSON.stringify([args.transferId, exchangeId, args.replyTo, args.work, original.address])
+          : JSON.stringify([args.transferId, exchangeId, args.replyTo, args.work, address, fromId, toId, original.sessionId]))
+      : undefined
     let decision = routing !== undefined ? rt.botResponse.permitted(routing, recipient) : undefined
+    if (decision?.allow && (!continuation || reuse) && queueBinding !== undefined && !rt.botResponse.matchesQueueBinding(routing, queueBinding)) {
+      decision = { allow: false, reason: 'duplicate-event' }
+    }
     if (decision?.allow !== false && (routing === undefined || (continuation && !reuse))) {
       const event = suppliedEvent ?? (continuation ? `${resumed === true ? 'resume' : retried === true ? 'retry' : 'deferred'}:${exchangeId}` : `delivery:${exchangeId}`)
       // The transfer id identifies this queue entry, not other sends of the same exchange.
       // Use the saved logical scope even if the destination Session rotated on restart.
-      const address = (queuedReplay ?? args).address
-      const queueBinding = role === 'reply' && args.failureNotice === true && args.transferId
-        ? JSON.stringify([args.transferId, exchangeId, args.replyTo, args.work, address]) : undefined
       decision = await rt.botResponse.reserve({
         sender, recipient, room, result, continuation, text, event, resultSenders,
-        queueBinding, recoverQueued: queuedReplay !== undefined,
+        queueBinding, recoverQueued: queuedReplay !== undefined, onNewReservation,
         parent: routing ?? parent ?? args.taskContext,
         category: routing?.category ?? args.category,
         roomMember: routing?.roomMember ?? role === 'room',
@@ -817,6 +827,7 @@ export function install(rt) {
       : (pairFrom !== undefined && rt.botOf(pairFrom) !== undefined ? pairFrom : undefined)
     const book = bookPeer !== undefined && recordExchange && EXCHANGE_ROLES.has(role) && !deferred && !resumed && !retried ? pairBook(bookPeer, toId) : undefined
     let enqueued = false
+    let wakeAttempted = false
     let externalRegistered = false
     let wroteFreshRecord = false
     let deliveredNow = true
@@ -832,6 +843,9 @@ export function install(rt) {
     // A duplicate reservation is not a new policy refusal. The original delivery may
     // already have been consumed or still be waiting to dispatch.
     if (passive && passiveReason === 'duplicate-event') {
+      beforeEnqueue?.()
+      // A duplicate reservation alone is not a receipt for an unread peer result.
+      if (role === 'reply') throw Object.assign(new Error('Peer result admission is unverified'), { code: 'bot/unresolved-return', delivered: false, receiptUnavailable: true })
       if (role === 'room') rt.roomWaiters.get(exchangeId)?.resolve({ suppressed: true })
       return exchangeId
     }
@@ -840,7 +854,7 @@ export function install(rt) {
       if (book !== undefined) {
         const alreadyWritten = pairRecords(bookPeer, toId).written.has(exchangeId)
         if (merged || !alreadyWritten) {
-          rt.ledger.append(book, { id: exchangeId, from: fromId ?? 'user', to: toId, role, text, time: Date.now(), ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}), ...(follows ? { follows } : {}), ...(length !== undefined ? { length, files } : {}), ...(replyTo ? { replyTo } : {}), ...(audience === 'user' ? { audience } : {}), ...(roomId ? { roomId } : {}) })
+          rt.ledger.append(book, { id: exchangeId, from: fromId ?? 'user', to: toId, role, text, time: Date.now(), ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}), ...(follows ? { follows } : {}), ...(length !== undefined ? { length, files } : {}), ...(replyTo ? { replyTo } : {}), ...(role === 'reply' && transferId ? { transferId } : {}), ...(audience === 'user' ? { audience } : {}), ...(roomId ? { roomId } : {}) })
           if (!merged && !alreadyWritten) wroteFreshRecord = true
           await rt.ledger.written(book)
         }
@@ -851,7 +865,8 @@ export function install(rt) {
         const receiptName = role === 'room' ? rt.botOf(routing?.sender ?? resultFrom ?? askedBy)?.name : fromName
         await publishStoppedResult({ fromId: bookPeer, toId, sessionId: targetSessionId, exchangeId, fromName: receiptName,
           text: role === 'room' ? '' : text, workRef: resolvedWorkRef, reason: passiveReason ?? 'not-admitted', work, replyTo,
-          ...(role === 'room' ? {} : { files, length }), failureRequestId })
+          ...(role === 'room' ? {} : { files, length }), failureRequestId, ...(role === 'reply' ? { transferId } : {}), beforeEnqueue })
+        beforeEnqueue?.()
         if (role === 'room') rt.roomWaiters.get(exchangeId)?.resolve({ suppressed: true })
         rt.markDeliveryEnqueued?.(exchangeId, { fromId: bookPeer ?? fromId, runId: continuousRunId, reservationId: continuousReservationId })
         return exchangeId
@@ -905,7 +920,7 @@ export function install(rt) {
               address: logicalAddress, sessionId: targetSessionId, route: externalRoute,
               message: { ...message, content: redactDeep(message.content, text => rt.redactSecrets?.(text) ?? text) }, replay: resent })) {
             // Do not send a failure-reply fallback or settle an unrecorded wake.
-            throw Object.assign(new Error('Could not durably register the external peer result'), { code: 'bot/unresolved-return', delivered: false })
+            throw Object.assign(new Error('Could not durably register the external peer result'), { code: 'bot/unresolved-return', delivered: false, receiptUnavailable: true })
           }
           externalRegistered = true
         }
@@ -917,6 +932,7 @@ export function install(rt) {
           const pendingIds = pendingMessageIds(agent)
           for (const entry of takenSilent) injectIfNotPending(agent, entry.message, pendingIds)
           // A new assignment never cuts into another assignment's actively running turn.
+          wakeAttempted = true
           if (steer && !(role === 'request' && isBusyAgent(agent, targetSessionId))) agent.steer(message)
           else agent.followup(message)
           woke = true
@@ -946,8 +962,9 @@ export function install(rt) {
         rt.ledger.append(book, { event: 'cancelled', id: exchangeId, sessionId: targetSessionId, time: Date.now() })
         await rt.ledger.written(book).catch(() => {})
       }
-      if (error !== null && typeof error === 'object' && error.delivered === undefined) {
-        error.delivered = enqueued
+      if (error !== null && typeof error === 'object') {
+        if (error.delivered === undefined) error.delivered = enqueued
+        if (!enqueued && !wakeAttempted) error.unstarted = true
       }
       throw error
     }

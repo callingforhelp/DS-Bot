@@ -379,7 +379,7 @@ export function install(rt) {
         ...(continuation ? { continuation: true } : {}),
       }
       const attempt = findingKey(finding)
-      // A queued failure notice can lose its routing before either the reserve or claim
+      // A queued reply can lose its routing before either the reserve or claim
       // returns to delivery. Keep the exact queue binding and route in this same write.
       if (options.relayText !== undefined) {
         events[key] = { relayBinding: relayBinding(options.relayText, finding), routing, status: true }
@@ -401,6 +401,7 @@ export function install(rt) {
         findings[attempt] = { count: (prior?.count ?? 0) + 1, digest: nextDigest, history }
       }
       compactRouting(state)
+      if (options.queueBinding !== undefined) options.onNewReservation?.(routing, options.queueBinding)
       await rt.save?.({ required: true })
       return { ...decision, routing }
     })
@@ -494,6 +495,7 @@ export function install(rt) {
       const { events, findings, tasks } = safety()
       const entry = events[routing.key]
       const status = entry?.status ?? entry
+      if (options.queueBinding !== undefined && entry?.binding !== options.queueBinding) return false
       if (status !== true && status !== 'dispatched') return false
       delete events[routing.key]
       if (routing.task !== undefined && tasks[routing.task] !== undefined) {
@@ -521,7 +523,8 @@ export function install(rt) {
           }
         }
       }
-      await rt.save?.().catch(() => {})
+      if (options.required === true) await rt.save?.({ required: true })
+      else await rt.save?.().catch(() => {})
       return true
     })
     writing = run.catch(() => {})
@@ -533,6 +536,10 @@ export function install(rt) {
     legacyGroupRefusals, stageLegacyGroupRefusal,
     finishLegacyGroupRefusal: key => advance({ key }, LEGACY_REFUSAL, 'taken'),
     claim: routing => advance(routing, true, 'dispatched'),
+    matchesQueueBinding: (routing, binding) => {
+      const entry = safety().events[routing.key]
+      return entry?.binding === undefined || entry.binding === binding
+    },
     waiting: routing => {
       const entry = safety().events[routing.key]
       return (entry?.status ?? entry) === 'dispatched'
