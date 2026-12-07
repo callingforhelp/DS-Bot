@@ -3518,9 +3518,20 @@ test('44. W72-01: 101+ unread deliver_to:user requests keep every replay identit
   await h1.ctx.dispose()
 
   const h2 = await startHost(t, { home, captureResume: true, sessionEvents: () => [] })
+  // The startup timer detaches resumeAll; its return is not a completion signal.
+  // Await reconciliation, then check exact identities rather than a call count.
+  let replayDone = false
+  const reconcile = h2.rt.reconcileTasksAfterRestart
+  h2.rt.reconcileTasksAfterRestart = async (...args) => {
+    try { return await reconcile?.(...args) } finally { replayDone = true }
+  }
   await h2.resumeFn()
-  await h2.waitUntil(() => h2.agentOf('planner').calls.length >= 101)
-  assert.equal(h2.agentOf('planner').calls.length, 101, 'all 101 unread requests (including the 1st) must replay')
+  await h2.waitUntil(() => replayDone, 20000)
+  assert.ok(replayDone, 'startup reconciliation finished before the bounded deadline')
+  const replayIds = h2.agentOf('planner').calls.map(message => message.source?.exchangeId)
+  assert.equal(replayIds.length, 101, 'all 101 unread requests (including the 1st) must replay')
+  assert.equal(new Set(replayIds).size, 101, 'no duplicate replay identity')
+  assert.deepEqual(new Set(replayIds), new Set(run1.userDispatches.map(dispatch => dispatch.exchangeId)))
   assert.equal(h2.rt.botOf('driver').continuous.totalTurns, 101)
   assert.equal(h2.rt.botOf('driver').continuous.userDispatches?.length, 101)
   await h2.ctx.dispose()

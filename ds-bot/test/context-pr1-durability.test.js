@@ -12,7 +12,7 @@ import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createRuntime } from '../index.js'
-import { SOURCE_KIND } from '../src/host/constants.js'
+import { SOURCE_KIND, STEER_CUT } from '../src/host/constants.js'
 import { output } from '../src/host/tools.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -39,6 +39,7 @@ async function bootRealDshBot(t, {
   onCheckpoint,
   onNote,
   toolExecute,
+  extraBots = {},
   config = {},
 } = {}) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-pr1-ctx-')))
@@ -179,7 +180,7 @@ async function bootRealDshBot(t, {
     workspaceId: 'ws-1',
     mainBotIds: ['m1'],
     revision: 1,
-    bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', instructions: '', createdAt: 1, model: 'mock/m' } },
+    bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', instructions: '', createdAt: 1, model: 'mock/m' }, ...extraBots },
     rooms: {},
     exchanges: [],
     exchangeTurns: {},
@@ -689,7 +690,9 @@ test('B20: failed post-move forward retries automatically via backoff without du
   assert.equal(sentToTarget.length, 1, 'already-claimed prompt must NOT be forwarded a second time on retry')
 })
 
-test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not expose earlier tool results of the same turn', async (t) => {
+for (const withPeer of [false, true]) test(withPeer
+  ? 'B2-steer/receipt: pruning protects current tools, an independent pending delegation and an admitted peer result'
+  : 'B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not expose earlier tool results of the same turn', async (t) => {
   const oldHugeOutput = 'TURN1_OLD_LOG '.repeat(5_000) // ~70k chars (~17.5k tokens)
   const turn2FirstOutput = `T2_FIRST_HEAD ${'T2_FIRST_KEEP '.repeat(700)} T2_FIRST_TAIL` // ~10k chars (>8192)
   const turn2SecondOutput = `T2_SECOND_HEAD ${'T2_SECOND_KEEP '.repeat(700)} T2_SECOND_TAIL` // ~10k chars (>8192)
@@ -698,14 +701,28 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
     defaultMaxTokens: 4_000,
     checkRatio: 0.7, // usable=46k, check=32.2k, hard=43.7k
     withPruner: true,
-    toolExecute: async ({ path }) => (path === 'old.log' ? oldHugeOutput : path === 't2-first.log' ? turn2FirstOutput : turn2SecondOutput),
+    extraBots: withPeer ? { peer: { id: 'peer', sessionId: 'peer', name: 'Peer', role: 'Peer', createdAt: 2, model: 'mock/m' } } : {},
+    toolExecute: async ({ path }) => {
+      // Stream-time user steering deliberately cuts a model turn. Steer at the
+      // tool boundary instead, where DSH admits it into the same physical turn.
+      if (path === 't2-first.log') {
+        agent.steer(createUserMessage({ content: [{ type: 'text', text: 'also check t2-second.log' }], source: { kind: 'user' } }))
+        if (withPeer) {
+          const finished = rt.openWork('b2-finished', { from: 'm1', to: 'peer', goal: 'Return the independent review' })
+          rt.openWork('b2-pending', { from: 'm1', to: 'peer', goal: 'Keep investigating the other file' })
+          rt.closeWork('b2-finished', 'Peer', 'B2_PEER_REVIEW_RECEIPT')
+          const reply = { fromId: 'peer', toId: 'm1', sessionId: 'm1', role: 'reply', replyTo: 'b2-finished', exchangeId: 'reply:b2-finished', workRef: finished.ref, text: 'B2_PEER_REVIEW_RECEIPT', steer: true }
+          rt.restoreDelivery('m1', reply)
+          await rt.deliver(reply)
+        }
+      }
+      return path === 'old.log' ? oldHugeOutput : path === 't2-first.log' ? turn2FirstOutput : turn2SecondOutput
+    },
     onTurn: (step) => {
       if (step === 1) return { toolCall: { id: 'tc-t1', name: 'inspect_file', args: { path: 'old.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
       if (step === 2) return { text: 'Done turn 1', usage: { inputTokens: 20_000, outputTokens: 100 } }
       if (step === 3) return { toolCall: { id: 'tc-t2-a', name: 'inspect_file', args: { path: 't2-first.log' } }, usage: { inputTokens: 24_000, outputTokens: 100 } }
       if (step === 4) {
-        // User steers mid-turn right before step 4 calls another tool!
-        agent.steer(createUserMessage({ content: [{ type: 'text', text: 'also check t2-second.log' }], source: { kind: 'user' } }))
         return { toolCall: { id: 'tc-t2-b', name: 'inspect_file', args: { path: 't2-second.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
       }
       return { text: 'BOTH_TURN2_LOGS_INTACT', usage: { inputTokens: 20_000, outputTokens: 100 } }
@@ -726,6 +743,53 @@ test('B2-steer: mid-turn pruning uses turn/start so a mid-turn steer does not ex
   assert.doesNotMatch(firstTxt, /\[\.\.\. tool result middle pruned \.\.\.\]/, 'current turn first tool output before mid-turn steer must stay protected')
   assert.match(firstTxt, /T2_FIRST_KEEP/)
   assert.doesNotMatch(secondTxt, /\[\.\.\. tool result middle pruned \.\.\.\]/, 'current turn second tool output must stay protected')
+  assert.equal(firstTxt, turn2FirstOutput, 'first current-turn tool must survive verbatim')
+  assert.equal(secondTxt, turn2SecondOutput, 'second current-turn tool must actually execute and survive verbatim')
+  const events = agent.session.snapshotEvents()
+  const starts = events.filter(event => event.type === 'turn/start')
+  assert.equal(starts.length, 2, 'tool-boundary steer must remain in the second turn')
+  const oldResult = events.find(event => event.type === 'tool/result' && event.data.message?.toolCallId === 'tc-t1')
+  assert.ok(oldResult && oldResult.seq < starts[1].seq, 'the prunable result is physically from the previous turn')
+  assert.deepEqual(events.filter(event => event.type === 'compaction/prune').flatMap(event => event.data.shadowedSeqs), [oldResult.seq], 'only that older tool result is replaced')
+  assert.ok(lastTurnMsgs.some(message => message.role === 'user' && message.content.some(block => block.text === 'also check t2-second.log')))
+  if (withPeer) {
+    const peerResults = lastTurnMsgs.filter(message => message.role === 'user' && message.content.some(block => block.text?.includes('B2_PEER_REVIEW_RECEIPT')))
+    assert.equal(peerResults.length, 1, 'the peer result remains in context exactly once')
+    assert.equal(events.filter(event => event.type === 'user/message' && event.data.source?.exchangeId === 'reply:b2-finished').length, 1, 'the receipt identity was logged exactly once')
+    await rt.flushInflight()
+    assert.equal(rt.coordination.deliveryStatus('reply:b2-finished'), 'consumed', 'the exact peer result owns its durable receipt')
+    assert.equal(rt.state.works['b2-pending']?.state, 'open', 'pruning does not close the unrelated pending delegation')
+    assert.equal(rt.state.works['b2-finished'], undefined, 'the finished work was not reopened')
+  }
+})
+
+test('B2-stream: steering a model stream after a completed tool cuts that request, not the previous tool result', async (t) => {
+  const seen = []
+  const first = `COMPLETED_TOOL_HEAD ${'COMPLETED_TOOL_KEEP '.repeat(700)} COMPLETED_TOOL_TAIL`
+  const { agent, calls, runTurn } = await bootRealDshBot(t, {
+    contextWindow: 50_000,
+    defaultMaxTokens: 4_000,
+    checkRatio: 0.7,
+    toolExecute: async ({ path }) => { seen.push(path); return first },
+    onTurn: (step) => {
+      if (step === 1) return { toolCall: { id: 'b2-stream-first', name: 'inspect_file', args: { path: 'finished.log' } }, usage: { inputTokens: 2_000, outputTokens: 100 } }
+      if (step === 2) {
+        agent.steer(createUserMessage({ content: [{ type: 'text', text: 'change the active request' }], source: { kind: 'user' } }))
+        return { toolCall: { id: 'b2-stream-cancelled', name: 'inspect_file', args: { path: 'cancelled.log' } }, usage: { inputTokens: 44_500, outputTokens: 100 } }
+      }
+      return { text: 'STEER_CONTINUED', usage: { inputTokens: 20_000, outputTokens: 100 } }
+    },
+  })
+  await runTurn('Inspect finished.log')
+  assert.equal(await waitFor(() => agent.status === 'idle' && agent.session.snapshotEvents().filter(event => event.type === 'turn/end').length === 2), true)
+  const endings = agent.session.snapshotEvents().filter(event => event.type === 'turn/end')
+  assert.deepEqual(endings[0].data.reason, { kind: 'aborted', reason: { kind: 'hook', reason: STEER_CUT } })
+  assert.equal(endings[1].data.reason.kind, 'completed')
+  assert.deepEqual(seen, ['finished.log'], 'the cancelled request must not execute its proposed tool')
+  const continuation = calls.filter(call => call.kind === 'turn').at(-1).messages
+  assert.ok(continuation.some(message => message.role === 'user' && message.content.some(block => block.text === 'change the active request')))
+  assert.ok(continuation.some(message => message.role === 'tool' && message.content.some(block => block.text === first)), 'the already completed tool result is intact in the next request')
+  assert.equal(agent.session.snapshotEvents().some(event => event.type === 'compaction/prune'), false, 'the cancelled usage report did not create measured hard-line pressure')
 })
 
 test('B6-nonbinding: an explicit checkTokens above the ratio-based check line does not lower the mid-turn threshold', async (t) => {
