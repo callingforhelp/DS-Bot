@@ -393,6 +393,12 @@ export class AcpEngine {
     else this.sessionEfforts.set(acpSessionId, effort)
   }
 
+  async listSessions() {
+    const peer = await this.ensure()
+    const reply = await peer.request('session/list', {}, { timeout: 30_000 })
+    return Array.isArray(reply?.sessions) ? reply.sessions : []
+  }
+
   // Starts an ACP session using Streamable HTTP MCP when supported, falling back
   // to the stdio MCP bridge and finally to a plain session (#1073, #1463).
   async newSession(peer, { cwd, mcp }) {
@@ -426,7 +432,10 @@ export class AcpEngine {
       } catch (error) {
         const text = String(error?.message ?? error)
         if (AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text)) throw error
-        if (i === modes.length - 1) return { reply: await this.newSession(peer, { cwd, mcp }), loaded: false }
+        if (i === modes.length - 1) {
+          if (this.engine.requiresBoundSession === true) throw error
+          return { reply: await this.newSession(peer, { cwd, mcp }), loaded: false }
+        }
       }
     }
   }
@@ -435,6 +444,9 @@ export class AcpEngine {
   async open(dshSessionId, openArgs) {
     if (this.engine.cwdPerProcess) return this.openInWorker(dshSessionId, openArgs)
     const { cwd, mcp, resumeId, preset, model } = openArgs
+    if (this.engine.requiresBoundSession === true && resumeId === undefined) {
+      throw Object.assign(new Error(`${this.engine.name} requires a bound cloud session. Bind an existing Free-mode session first; creating an implicit cloud session may be billed.`), { code: 'LOCAL_AGENT_CLOUD_UNBOUND' })
+    }
     const peer = await this.ensure()
     const prior = this.sessions.get(dshSessionId)
     const created = prior === undefined || prior.dead

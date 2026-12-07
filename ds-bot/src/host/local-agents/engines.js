@@ -17,6 +17,9 @@ export const ROUTE_PREFIX = 'local-'
 
 const CLIS = {
   'devin-cli': { name: 'Devin CLI', kind: 'acp', command: 'devin', args: ['acp'], version: ['--version'], signIn: 'devin auth login', signedIn: { args: ['auth', 'status'] } },
+  // Cloud is a relayed ACP backend, not a local agent process. It is bound to
+  // an existing cloud session before use: implicit session creation can be billed.
+  'devin-cloud': { name: 'Devin Cloud', kind: 'acp', command: 'devin', args: ['acp', '--cloud'], version: ['--version'], signIn: 'devin auth login', signedIn: { args: ['auth', 'status'] }, cloud: true, requiresBoundSession: true, teamMcp: false, skipModelProbe: true },
   'claude-code': { name: 'Claude Code', kind: 'claude', command: 'claude', args: [], version: ['--version'], signIn: 'claude', signedIn: { args: ['auth', 'status'], fallback: { file: ['.claude', '.credentials.json'] } } },
   'codex-cli': { name: 'Codex CLI', kind: 'codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', signedIn: { args: ['login', 'status'] } },
   'cursor-cli': { name: 'Cursor CLI', kind: 'acp', command: 'cursor-agent', args: ['acp'], version: ['--version'], signIn: 'cursor-agent login', signedIn: { args: ['status'] } },

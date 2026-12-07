@@ -15,6 +15,8 @@ import { CodexEngine } from './codex.js'
 import { ClaudeEngine } from './claude.js'
 import { ENGINES, customRoute, isLocalAgentRoute, signInFor, validateCustom } from './engines.js'
 import { cleanEnv, findEngineExecutable, findExecutable, probeSignIn, probeVersion, refreshSearchDirs } from './discover.js'
+import { DEVIN_CLOUD_ROUTE, assertBindableDevinCloudSession, devinCloudSessionView, parseDevinCloudSessionRef } from './devin-cloud.js'
+import { buildCloudHandoffPreparePrompt, buildDevinCloudPickupPrompt, cleanPickupBranch, inferPickupPr, parseCloudHandoffMarkers, parseGitHubPrRef, prepareLocalDevinPickup } from './devin-cloud-pickup.js'
 
 const SIGNED_IN_TTL_MS = 60_000
 
@@ -223,6 +225,44 @@ export function install(rt) {
   // One CLI's models: the first look starts that CLI, later ones read what it said.
   const localAgentModels = route => (registeredRoutes.has(route) ? adapter.probeModels(route) : Promise.resolve([]))
 
+  const cloudTargets = () => Object.values(state.bots ?? {})
+    .filter(bot => typeof bot?.sessionId === 'string' && bot.sessionId !== '')
+    .map(bot => ({
+      botId: bot.id,
+      name: bot.name ?? bot.id,
+      sessionId: bot.sessionId,
+      model: bot.model ?? bot.appliedModel ?? null,
+    }))
+
+  const cloudBindings = () => Object.entries(store().sessions ?? {})
+    .filter(([, record]) => record?.route === DEVIN_CLOUD_ROUTE && typeof record.cliSessionId === 'string')
+    .map(([sessionId, record]) => {
+      const bot = Object.values(state.bots ?? {}).find(item => item?.sessionId === sessionId)
+      return {
+        sessionId,
+        botId: bot?.id ?? null,
+        botName: bot?.name ?? null,
+        cloudSessionId: record.cliSessionId,
+        cloudSessionUrl: record.cloudSessionUrl ?? null,
+        cloudSessionTitle: record.cloudSessionTitle ?? null,
+        costMode: record.cloudCostMode ?? 'free',
+        freeValidatedAt: record.cloudFreeValidatedAt ?? null,
+      }
+    })
+
+  async function listDevinCloudSessions() {
+    const raw = await adapter.listAgentSessions(DEVIN_CLOUD_ROUTE)
+    return raw.map(devinCloudSessionView)
+      .filter(session => typeof session.sessionId === 'string')
+      .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
+  }
+
+  function targetSessionForCloudBind(body) {
+    if (typeof body.sessionId === 'string' && body.sessionId.trim() !== '') return body.sessionId.trim()
+    const bot = rt.botOf?.(String(body.botId ?? ''))
+    return typeof bot?.sessionId === 'string' && bot.sessionId !== '' ? bot.sessionId : null
+  }
+
   async function localAgentsEndpoint(endpoint, body) {
     switch (endpoint) {
       case 'local-agents': {
@@ -269,6 +309,126 @@ export function install(rt) {
         applyRoutes()
         await rt.save()
         return customView()
+      }
+      case 'local-agent-cloud-sessions': {
+        const sessions = await listDevinCloudSessions()
+        return { sessions, targets: cloudTargets(), bindings: cloudBindings() }
+      }
+      case 'local-agent-cloud-bind': {
+        await rt.load()
+        const targetSessionId = targetSessionForCloudBind(body)
+        if (targetSessionId === null) throw new Error('Choose a Bot or DS Bot session to bind')
+        const cloudSessionId = parseDevinCloudSessionRef(body.cloudSession ?? body.cloudSessionId ?? body.url)
+        if (cloudSessionId === null) throw new Error('Enter a Devin Cloud session URL or devin-<32 hex> session id')
+        const costMode = body.costMode === 'billed' ? 'billed' : 'free'
+        const sessions = await listDevinCloudSessions()
+        const found = sessions.find(session => session.sessionId === cloudSessionId)
+        const view = assertBindableDevinCloudSession(found, { costMode })
+        const existing = store().sessions[targetSessionId] ?? {}
+        store().sessions[targetSessionId] = {
+          ...existing,
+          route: DEVIN_CLOUD_ROUTE,
+          cliSessionId: cloudSessionId,
+          cwd: '',
+          cloudSessionUrl: view.url,
+          cloudSessionTitle: view.title,
+          cloudCostMode: costMode,
+          cloudFreeValidatedAt: costMode === 'free' ? new Date().toISOString() : null,
+        }
+        await rt.save()
+        return {
+          ok: true,
+          binding: cloudBindings().find(binding => binding.sessionId === targetSessionId) ?? null,
+          session: view,
+          sessions,
+          targets: cloudTargets(),
+          bindings: cloudBindings(),
+        }
+      }
+      case 'local-agent-cloud-unbind': {
+        await rt.load()
+        const targetSessionId = targetSessionForCloudBind(body)
+        if (targetSessionId === null) throw new Error('Choose a Bot or DS Bot session to unbind')
+        delete store().sessions[targetSessionId]
+        await rt.save()
+        return { ok: true, targets: cloudTargets(), bindings: cloudBindings() }
+      }
+      case 'local-agent-cloud-pickup-local': {
+        await rt.load()
+        const targetSessionId = targetSessionForCloudBind(body)
+        if (targetSessionId === null) throw new Error('Choose a Bot or DS Bot session to pick up')
+        const record = store().sessions[targetSessionId]
+        if (record?.route !== DEVIN_CLOUD_ROUTE || typeof record.cliSessionId !== 'string') {
+          throw new Error('That Bot is not bound to a Devin Cloud session')
+        }
+        const bot = Object.values(state.bots ?? {}).find(item => item?.sessionId === targetSessionId)
+        const refInput = String(body.ref ?? body.branch ?? body.prUrl ?? body.pr ?? '').trim()
+        let preparation = null
+        let pr = null
+        let branch = null
+        if (refInput === '') {
+          const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 12)
+          const suggestedBranch = `wip/handoff-${stamp}`
+          const prepared = await adapter.promptBoundSession(targetSessionId, buildCloudHandoffPreparePrompt({ suggestedBranch }))
+          const markers = parseCloudHandoffMarkers(prepared.text)
+          if (markers.status !== 'ready' || typeof markers.branch !== 'string' || markers.branch === '') {
+            throw new Error(`The cloud session did not produce a safe handoff branch${markers.status === 'blocked' ? ': it reported blocked' : ''}`)
+          }
+          branch = cleanPickupBranch(markers.branch)
+          if (typeof markers.pr === 'string' && parseGitHubPrRef(markers.pr) !== null) pr = { url: parseGitHubPrRef(markers.pr).url, title: '' }
+          preparation = { ...markers, suggestedBranch, response: prepared.text.slice(-4000) }
+        } else if (parseGitHubPrRef(refInput) !== null) {
+          pr = await inferPickupPr(refInput, { cwd: body.repoPath ?? bot?.workDir })
+          branch = pr.branch
+        } else {
+          branch = cleanPickupBranch(refInput)
+          if (typeof body.prUrl === 'string' && parseGitHubPrRef(body.prUrl) !== null) pr = { url: parseGitHubPrRef(body.prUrl).url, title: '' }
+        }
+        const workDir = typeof body.repoPath === 'string' && body.repoPath.trim() !== '' ? body.repoPath.trim() : bot?.workDir ?? record.cwd
+        if (workDir === undefined) throw new Error('Choose the local repository folder for the pickup')
+        const localModel = await rt.resolveModel('local-devin-cli/default')
+        const pickup = await prepareLocalDevinPickup({ workDir, branch })
+        const prompt = buildDevinCloudPickupPrompt({
+          cloudSessionId: record.cliSessionId,
+          cloudSessionUrl: record.cloudSessionUrl,
+          cloudSessionTitle: record.cloudSessionTitle,
+          branch: pickup.branch,
+          commit: preparation?.commit ?? pickup.commit,
+          prUrl: pr?.url,
+          note: typeof body.note === 'string' ? body.note.trim().slice(0, 1000) : '',
+        })
+        store().sessions[targetSessionId] = {
+          route: 'local-devin-cli',
+          cwd: pickup.workDir,
+          cloudPickup: {
+            pending: true,
+            prompt,
+            cloudSessionId: record.cliSessionId,
+            cloudSessionUrl: record.cloudSessionUrl ?? null,
+            cloudSessionTitle: record.cloudSessionTitle ?? null,
+            cloudCostMode: record.cloudCostMode ?? 'free',
+            preparation,
+            branch: pickup.branch,
+            branchSource: pickup.branchSource,
+            commit: pickup.commit,
+            prUrl: pr?.url ?? null,
+            prTitle: pr?.title ?? null,
+            preparedAt: new Date().toISOString(),
+          },
+        }
+        await rt.save()
+        if (bot !== undefined && body.switchModel !== false) {
+          await rt.updateBot(bot.id, { model: localModel, changeEngine: true })
+        }
+        return {
+          ok: true,
+          targetSessionId,
+          botId: bot?.id ?? null,
+          model: bot === undefined || body.switchModel === false ? null : localModel,
+          pickup,
+          preparation,
+          cloudPickup: store().sessions[targetSessionId].cloudPickup,
+        }
       }
       default:
         throw new Error(`Unknown endpoint ${endpoint}`)

@@ -2197,7 +2197,26 @@ var JA = {
   "Channels": "チャンネル",
   "No posts yet.": "まだ投稿はありません。",
   "Post to the swarm. Use @name to wake someone.": "スウォームに投稿。@name でメンバーを呼び出せます。",
-  "Post to the swarm": "スウォームに投稿"
+  "Post to the swarm": "スウォームに投稿",
+  "Binding failed": "バインドに失敗しました",
+  "Free mode": "無料モード",
+  "Billed": "課金",
+  "Unbind": "解除",
+  "Devin Cloud Free mode": "Devin Cloud 無料モード",
+  "Bind a Bot to an existing Devin Cloud session marked Free (powered by SWE-2). DS Bot refuses unbound or non-Free sessions so an implicit cloud session cannot accidentally use credits. Picking up locally leaves the Free cloud lane; local Devin then uses the local CLI's own model access and cost rules.": "Free（powered by SWE-2）と表示された既存の Devin Cloud セッションに Bot をバインドします。DS Bot は未バインドまたは無料でないセッションを拒否し、暗黙のクラウドセッションが誤ってクレジットを使わないようにします。ローカルへ引き継ぐと無料クラウドレーンを離れ、ローカル Devin はローカル CLI 自身のモデルアクセスと料金ルールを使います。",
+  "Loading cloud sessions…": "クラウドセッションを読み込み中…",
+  "Free cloud session": "無料クラウドセッション",
+  "No Free-mode sessions found": "無料モードのセッションが見つかりません",
+  "Binding…": "バインド中…",
+  "Bind Free session": "無料セッションをバインド",
+  "Pick up locally": "ローカルで引き継ぐ",
+  "Pickup ready on branch {branch}. The next message to the Bot starts local Devin in {workDir}.": "ブランチ {branch} で引き継ぎ準備ができました。Bot への次のメッセージで {workDir} のローカル Devin が起動します。",
+  "PR URL or branch": "PR URL またはブランチ",
+  "Local repository folder": "ローカルリポジトリフォルダ",
+  "Uses the Bot working folder when empty": "空欄時は Bot の作業フォルダを使用",
+  "Pickup note": "引き継ぎメモ",
+  "Picking up…": "引き継ぎ中…",
+  "Leave empty to ask the cloud session to commit and push its work first.": "空欄にすると、まずクラウドセッションに作業のコミットとプッシュを求めます。"
 };
 var HOST_ERRORS_JA = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "メールサーバー $1 に接続できませんでした。サーバーアドレスを確認してください。"],
@@ -5034,7 +5053,26 @@ var KO = {
   "Channels": "채널",
   "No posts yet.": "아직 게시물이 없습니다.",
   "Post to the swarm. Use @name to wake someone.": "스웜에 게시합니다. @name으로 멤버를 깨우세요.",
-  "Post to the swarm": "스웜에 게시"
+  "Post to the swarm": "스웜에 게시",
+  "Binding failed": "바인딩 실패",
+  "Free mode": "무료 모드",
+  "Billed": "유료",
+  "Unbind": "해제",
+  "Devin Cloud Free mode": "Devin Cloud 무료 모드",
+  "Bind a Bot to an existing Devin Cloud session marked Free (powered by SWE-2). DS Bot refuses unbound or non-Free sessions so an implicit cloud session cannot accidentally use credits. Picking up locally leaves the Free cloud lane; local Devin then uses the local CLI's own model access and cost rules.": "Free(powered by SWE-2)로 표시된 기존 Devin Cloud 세션에 Bot을 바인딩합니다. DS Bot은 바인딩되지 않았거나 무료가 아닌 세션을 거부해 암시적 클라우드 세션이 실수로 크레딧을 사용하지 않게 합니다. 로컬로 인수하면 무료 클라우드 레인을 벗어나며, 로컬 Devin은 로컬 CLI의 모델 접근과 비용 규칙을 사용합니다.",
+  "Loading cloud sessions…": "클라우드 세션 불러오는 중…",
+  "Free cloud session": "무료 클라우드 세션",
+  "No Free-mode sessions found": "무료 모드 세션을 찾을 수 없음",
+  "Binding…": "바인딩 중…",
+  "Bind Free session": "무료 세션 바인딩",
+  "Pick up locally": "로컬로 가져오기",
+  "Pickup ready on branch {branch}. The next message to the Bot starts local Devin in {workDir}.": "브랜치 {branch}에서 인수 준비 완료. Bot에 보내는 다음 메시지가 {workDir}에서 로컬 Devin을 시작합니다.",
+  "PR URL or branch": "PR URL 또는 브랜치",
+  "Local repository folder": "로컬 저장소 폴더",
+  "Uses the Bot working folder when empty": "비워 두면 Bot 작업 폴더 사용",
+  "Pickup note": "인수 메모",
+  "Picking up…": "인수하는 중…",
+  "Leave empty to ask the cloud session to commit and push its work first.": "비워 두면 먼저 클라우드 세션에 작업을 커밋하고 푸시하도록 요청합니다."
 };
 var HOST_ERRORS_KO = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "메일 서버 $1에 연결할 수 없습니다. 서버 주소를 확인하세요."],
@@ -7872,7 +7910,26 @@ var ES = {
   "Channels": "Canales",
   "No posts yet.": "Aún no hay publicaciones.",
   "Post to the swarm. Use @name to wake someone.": "Publica en el enjambre. Usa @nombre para despertar a alguien.",
-  "Post to the swarm": "Publicar en el enjambre"
+  "Post to the swarm": "Publicar en el enjambre",
+  "Binding failed": "Error al vincular",
+  "Free mode": "Modo gratuito",
+  "Billed": "Facturado",
+  "Unbind": "Desvincular",
+  "Devin Cloud Free mode": "Modo gratuito de Devin Cloud",
+  "Bind a Bot to an existing Devin Cloud session marked Free (powered by SWE-2). DS Bot refuses unbound or non-Free sessions so an implicit cloud session cannot accidentally use credits. Picking up locally leaves the Free cloud lane; local Devin then uses the local CLI's own model access and cost rules.": "Vincula un Bot a una sesión existente de Devin Cloud marcada como Free (powered by SWE-2). DS Bot rechaza sesiones no vinculadas o no gratuitas para que una sesión cloud implícita no consuma créditos accidentalmente. Retomarla localmente sale del carril gratuito de cloud; Devin local usa entonces el acceso a modelos y las reglas de coste de la CLI local.",
+  "Loading cloud sessions…": "Cargando sesiones en la nube…",
+  "Free cloud session": "Sesión gratuita en la nube",
+  "No Free-mode sessions found": "No se encontraron sesiones en modo gratuito",
+  "Binding…": "Vinculando…",
+  "Bind Free session": "Vincular sesión gratuita",
+  "Pick up locally": "Retomar localmente",
+  "Pickup ready on branch {branch}. The next message to the Bot starts local Devin in {workDir}.": "Retomada lista en la rama {branch}. El próximo mensaje al Bot iniciará Devin local en {workDir}.",
+  "PR URL or branch": "URL de PR o rama",
+  "Local repository folder": "Carpeta local del repositorio",
+  "Uses the Bot working folder when empty": "Vacío usa la carpeta de trabajo del Bot",
+  "Pickup note": "Nota de retomada",
+  "Picking up…": "Retomando…",
+  "Leave empty to ask the cloud session to commit and push its work first.": "Déjalo vacío para pedir primero a la sesión cloud que confirme y envíe su trabajo."
 };
 var HOST_ERRORS_ES = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "No se pudo conectar con el servidor de correo en $1. Comprueba la dirección del servidor."],
@@ -10666,7 +10723,26 @@ var FR = {
   "Channels": "Canaux",
   "No posts yet.": "Aucun message pour le moment.",
   "Post to the swarm. Use @name to wake someone.": "Publiez sur l'essaim. Utilisez @nom pour réveiller un membre.",
-  "Post to the swarm": "Publier dans l'essaim"
+  "Post to the swarm": "Publier dans l'essaim",
+  "Binding failed": "Échec de la liaison",
+  "Free mode": "Mode gratuit",
+  "Billed": "Facturé",
+  "Unbind": "Dissocier",
+  "Devin Cloud Free mode": "Mode gratuit Devin Cloud",
+  "Bind a Bot to an existing Devin Cloud session marked Free (powered by SWE-2). DS Bot refuses unbound or non-Free sessions so an implicit cloud session cannot accidentally use credits. Picking up locally leaves the Free cloud lane; local Devin then uses the local CLI's own model access and cost rules.": "Liez un Bot à une session Devin Cloud existante marquée Free (powered by SWE-2). DS Bot refuse les sessions non liées ou non gratuites afin qu’une session cloud implicite ne consomme pas de crédits par accident. La reprise locale quitte la voie cloud gratuite ; Devin local utilise alors l’accès modèle et les règles de coût de la CLI locale.",
+  "Loading cloud sessions…": "Chargement des sessions cloud…",
+  "Free cloud session": "Session cloud gratuite",
+  "No Free-mode sessions found": "Aucune session en mode gratuit trouvée",
+  "Binding…": "Liaison…",
+  "Bind Free session": "Lier la session gratuite",
+  "Pick up locally": "Reprendre localement",
+  "Pickup ready on branch {branch}. The next message to the Bot starts local Devin in {workDir}.": "Reprise prête sur la branche {branch}. Le prochain message au Bot lance Devin local dans {workDir}.",
+  "PR URL or branch": "URL de PR ou branche",
+  "Local repository folder": "Dossier local du dépôt",
+  "Uses the Bot working folder when empty": "Vide utilise le dossier de travail du Bot",
+  "Pickup note": "Note de reprise",
+  "Picking up…": "Reprise…",
+  "Leave empty to ask the cloud session to commit and push its work first.": "Laissez vide pour demander d’abord à la session cloud de valider et pousser son travail."
 };
 var HOST_ERRORS_FR = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "Impossible de joindre le serveur de messagerie à l’adresse $1. Vérifiez l’adresse du serveur."],
@@ -13503,7 +13579,26 @@ var DE = {
   "Channels": "Kanäle",
   "No posts yet.": "Noch keine Beiträge.",
   "Post to the swarm. Use @name to wake someone.": "An den Schwarm senden. Mit @name jemanden wecken.",
-  "Post to the swarm": "An den Schwarm senden"
+  "Post to the swarm": "An den Schwarm senden",
+  "Binding failed": "Binden fehlgeschlagen",
+  "Free mode": "Kostenloser Modus",
+  "Billed": "Kostenpflichtig",
+  "Unbind": "Trennen",
+  "Devin Cloud Free mode": "Devin Cloud kostenloser Modus",
+  "Bind a Bot to an existing Devin Cloud session marked Free (powered by SWE-2). DS Bot refuses unbound or non-Free sessions so an implicit cloud session cannot accidentally use credits. Picking up locally leaves the Free cloud lane; local Devin then uses the local CLI's own model access and cost rules.": "Binden Sie einen Bot an eine bestehende Devin-Cloud-Sitzung mit der Markierung Free (powered by SWE-2). DS Bot lehnt ungebundene oder nicht kostenlose Sitzungen ab, damit eine implizite Cloud-Sitzung nicht versehentlich Credits verbraucht. Die lokale Übernahme verlässt die kostenlose Cloud-Spur; lokales Devin nutzt dann den eigenen Modellzugang und die Kostenregeln der lokalen CLI.",
+  "Loading cloud sessions…": "Cloud-Sitzungen werden geladen…",
+  "Free cloud session": "Kostenlose Cloud-Sitzung",
+  "No Free-mode sessions found": "Keine Sitzungen im kostenlosen Modus gefunden",
+  "Binding…": "Wird gebunden…",
+  "Bind Free session": "Kostenlose Sitzung binden",
+  "Pick up locally": "Lokal übernehmen",
+  "Pickup ready on branch {branch}. The next message to the Bot starts local Devin in {workDir}.": "Übernahme auf Branch {branch} bereit. Die nächste Nachricht an den Bot startet lokales Devin in {workDir}.",
+  "PR URL or branch": "PR-URL oder Branch",
+  "Local repository folder": "Lokaler Repository-Ordner",
+  "Uses the Bot working folder when empty": "Leer verwendet den Arbeitsordner des Bots",
+  "Pickup note": "Übernahmehinweis",
+  "Picking up…": "Wird übernommen…",
+  "Leave empty to ask the cloud session to commit and push its work first.": "Leer lassen, damit die Cloud-Sitzung ihre Arbeit zuerst committet und pusht."
 };
 var HOST_ERRORS_DE = [
   [/^Could not reach the mail server at (.+)\. Check the server address\.$/, "Mailserver unter $1 nicht erreichbar. Bitte prüfe die Serveradresse."],
@@ -16426,7 +16521,26 @@ var HOST_ZH = {
   "Help needed on the computer": "需要你在电脑上帮忙",
   "You control the computer": "你在操控电脑",
   "{name} · foreground": "{name} · 前台",
-  "{name} waits for the computer": "{name} 等你停手"
+  "{name} waits for the computer": "{name} 等你停手",
+  "Binding failed": "绑定失败",
+  "Free mode": "免费模式",
+  "Billed": "计费",
+  "Unbind": "解绑",
+  "Devin Cloud Free mode": "Devin Cloud 免费模式",
+  "Bind a Bot to an existing Devin Cloud session marked Free (powered by SWE-2). DS Bot refuses unbound or non-Free sessions so an implicit cloud session cannot accidentally use credits. Picking up locally leaves the Free cloud lane; local Devin then uses the local CLI's own model access and cost rules.": "将 Bot 绑定到标记为 Free（由 SWE-2 驱动）的现有 Devin Cloud 会话。DS Bot 会拒绝未绑定或非免费会话，避免隐式云会话意外消耗额度。将工作接管回本地后会离开免费云端通道；本地 Devin 会使用本地 CLI 自己的模型访问和计费规则。",
+  "Loading cloud sessions…": "正在加载云端会话…",
+  "Free cloud session": "免费云端会话",
+  "No Free-mode sessions found": "未找到免费模式会话",
+  "Binding…": "正在绑定…",
+  "Bind Free session": "绑定免费会话",
+  "Pick up locally": "本机接管",
+  "Pickup ready on branch {branch}. The next message to the Bot starts local Devin in {workDir}.": "已在分支 {branch} 上准备好接管。发给 Bot 的下一条消息会在 {workDir} 中启动本地 Devin。",
+  "PR URL or branch": "PR URL 或分支",
+  "Local repository folder": "本地仓库文件夹",
+  "Uses the Bot working folder when empty": "留空时使用 Bot 的工作文件夹",
+  "Pickup note": "接管备注",
+  "Picking up…": "正在接管…",
+  "Leave empty to ask the cloud session to commit and push its work first.": "留空会先要求云端会话提交并推送其工作。"
 };
 Object.assign(ZH, HOST_ZH);
 var ZH_TW = convertDict(ZH);
@@ -20893,6 +21007,7 @@ var CUSTOM_PREFIX = `${PREFIX}acp-`;
 var cliOf = (route) => typeof route === "string" && route.startsWith(PREFIX) ? route.slice(PREFIX.length) : void 0;
 var AGENT_BADGES = {
   "devin-cli": ["DV", "violet"],
+  "devin-cloud": ["DV", "violet"],
   "claude-code": ["CC", "tangerine"],
   "codex-cli": ["CX", "green"],
   "cursor-cli": ["CU", "magenta"],
@@ -42315,6 +42430,173 @@ function AgentSignInRow({ agent }) {
     ) : null
   );
 }
+function DevinCloudBindingPanel({ run: run2 }) {
+  const [view, setView] = (0, import_react53.useState)(null);
+  const [target, setTarget] = (0, import_react53.useState)("");
+  const [cloudSession, setCloudSession] = (0, import_react53.useState)("");
+  const [error, setError] = (0, import_react53.useState)("");
+  const [busy, setBusy] = (0, import_react53.useState)(false);
+  const [pickupFor, setPickupFor] = (0, import_react53.useState)(null);
+  const [pickupRef, setPickupRef] = (0, import_react53.useState)("");
+  const [pickupRepo, setPickupRepo] = (0, import_react53.useState)("");
+  const [pickupNote, setPickupNote] = (0, import_react53.useState)("");
+  const [pickupBusy, setPickupBusy] = (0, import_react53.useState)(false);
+  const [pickupDone, setPickupDone] = (0, import_react53.useState)(null);
+  const accept = (data) => {
+    setView(data);
+    setTarget((current2) => current2 || data.targets?.[0]?.botId || "");
+    setCloudSession((current2) => current2 || data.sessions?.find((session) => session.freeMode && !session.archived)?.sessionId || "");
+  };
+  const load = () => run2(call("local-agent-cloud-sessions").then(accept));
+  (0, import_react53.useEffect)(() => {
+    void load();
+  }, []);
+  const freeSessions = (view?.sessions ?? []).filter((session) => session.freeMode && !session.archived);
+  const bindings = view?.bindings ?? [];
+  const bind = () => {
+    setError("");
+    setBusy(true);
+    void run2(call("local-agent-cloud-bind", { botId: target, cloudSession, costMode: "free" }).then(accept)).then((ok) => {
+      setBusy(false);
+      if (!ok) setError(t("Binding failed"));
+    });
+  };
+  const unbind = (binding) => () => {
+    setError("");
+    void run2(call("local-agent-cloud-unbind", { sessionId: binding.sessionId }).then(accept));
+  };
+  const pickup = () => {
+    if (pickupFor === null) return;
+    setError("");
+    setPickupDone(null);
+    setPickupBusy(true);
+    let result = null;
+    void run2(call("local-agent-cloud-pickup-local", {
+      sessionId: pickupFor.sessionId,
+      ref: pickupRef,
+      repoPath: pickupRepo,
+      note: pickupNote
+    }).then((data) => {
+      result = data;
+    })).then((ok) => {
+      setPickupBusy(false);
+      if (!ok) return;
+      setPickupDone({ branch: result?.pickup?.branch, workDir: result?.pickup?.workDir });
+      setPickupFor(null);
+      setPickupRef("");
+      setPickupRepo("");
+      setPickupNote("");
+      void load();
+    });
+  };
+  const bindingRows = bindings.map((binding) => (0, import_react53.createElement)(
+    "div",
+    { key: binding.sessionId, className: "bt-set-row bt-la-row" },
+    (0, import_react53.createElement)(
+      "div",
+      { className: "bt-set-copy bt-la-copy" },
+      (0, import_react53.createElement)(
+        "span",
+        { className: "bt-la-head" },
+        (0, import_react53.createElement)("span", { className: "bt-la-name" }, binding.botName ?? binding.sessionId),
+        (0, import_react53.createElement)("span", { className: "bt-la-ver" }, binding.costMode === "free" ? t("Free mode") : t("Billed"))
+      ),
+      (0, import_react53.createElement)("span", { className: "bt-la-path" }, binding.cloudSessionTitle ?? binding.cloudSessionId)
+    ),
+    (0, import_react53.createElement)(
+      "div",
+      { className: "bt-set-control bt-la-actions" },
+      (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setPickupFor(pickupFor?.sessionId === binding.sessionId ? null : binding) }, t("Pick up locally")),
+      (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: unbind(binding) }, t("Unbind"))
+    )
+  ));
+  return (0, import_react53.createElement)(
+    "section",
+    { className: "bt-set-section" },
+    (0, import_react53.createElement)(
+      "div",
+      { className: "bt-la-sec-head" },
+      (0, import_react53.createElement)("h3", null, t("Devin Cloud Free mode")),
+      (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: load }, t("Refresh"))
+    ),
+    (0, import_react53.createElement)(
+      "div",
+      { className: "bt-set-card" },
+      (0, import_react53.createElement)("div", { className: "bt-set-row" }, (0, import_react53.createElement)(
+        "span",
+        { className: "bt-set-hint" },
+        t("Bind a Bot to an existing Devin Cloud session marked Free (powered by SWE-2). DS Bot refuses unbound or non-Free sessions so an implicit cloud session cannot accidentally use credits. Picking up locally leaves the Free cloud lane; local Devin then uses the local CLI's own model access and cost rules.")
+      )),
+      view === null ? (0, import_react53.createElement)("div", { className: "bt-set-row" }, (0, import_react53.createElement)("span", { className: "bt-set-hint" }, t("Loading cloud sessions…"))) : null,
+      view !== null ? (0, import_react53.createElement)(
+        "div",
+        { className: "bt-set-form-row", style: { padding: "0 14px 12px" } },
+        (0, import_react53.createElement)(
+          "label",
+          { className: "bt-set-field" },
+          (0, import_react53.createElement)("span", null, t("Bot")),
+          (0, import_react53.createElement)(
+            "select",
+            { className: "bt-input", value: target, onChange: (event) => setTarget(event.target.value) },
+            (view.targets ?? []).map((item) => (0, import_react53.createElement)("option", { key: item.botId, value: item.botId }, item.name))
+          )
+        ),
+        (0, import_react53.createElement)(
+          "label",
+          { className: "bt-set-field" },
+          (0, import_react53.createElement)("span", null, t("Free cloud session")),
+          (0, import_react53.createElement)(
+            "select",
+            { className: "bt-input", value: cloudSession, onChange: (event) => setCloudSession(event.target.value) },
+            freeSessions.length === 0 ? (0, import_react53.createElement)("option", { value: "" }, t("No Free-mode sessions found")) : null,
+            freeSessions.map((session) => (0, import_react53.createElement)("option", { key: session.sessionId, value: session.sessionId }, `${session.title || session.sessionId} · Free`))
+          )
+        ),
+        (0, import_react53.createElement)(
+          "div",
+          { className: "bt-set-actions" },
+          (0, import_react53.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || target === "" || cloudSession === "", onClick: bind }, busy ? t("Binding…") : t("Bind Free session"))
+        )
+      ) : null,
+      error ? (0, import_react53.createElement)("div", { className: "bt-error", role: "alert" }, error) : null,
+      pickupDone !== null ? (0, import_react53.createElement)("div", { className: "bt-set-row" }, (0, import_react53.createElement)(
+        "span",
+        { className: "bt-set-hint" },
+        t("Pickup ready on branch {branch}. The next message to the Bot starts local Devin in {workDir}.", { branch: pickupDone.branch ?? "", workDir: pickupDone.workDir ?? "" })
+      )) : null,
+      pickupFor !== null ? (0, import_react53.createElement)(
+        "div",
+        { className: "bt-set-form-row", style: { padding: "0 14px 12px" } },
+        (0, import_react53.createElement)(
+          "label",
+          { className: "bt-set-field" },
+          (0, import_react53.createElement)("span", null, t("PR URL or branch")),
+          (0, import_react53.createElement)("input", { className: "bt-input bt-la-code-input", value: pickupRef, spellCheck: false, placeholder: "https://github.com/owner/repo/pull/123 or feature/branch", onChange: (event) => setPickupRef(event.target.value) })
+        ),
+        (0, import_react53.createElement)(
+          "label",
+          { className: "bt-set-field" },
+          (0, import_react53.createElement)("span", null, t("Local repository folder")),
+          (0, import_react53.createElement)("input", { className: "bt-input bt-la-code-input", value: pickupRepo, spellCheck: false, placeholder: t("Uses the Bot working folder when empty"), onChange: (event) => setPickupRepo(event.target.value) })
+        ),
+        (0, import_react53.createElement)(
+          "label",
+          { className: "bt-set-field" },
+          (0, import_react53.createElement)("span", null, t("Pickup note")),
+          (0, import_react53.createElement)("input", { className: "bt-input", value: pickupNote, onChange: (event) => setPickupNote(event.target.value) })
+        ),
+        (0, import_react53.createElement)("span", { className: "bt-set-hint" }, t("Leave empty to ask the cloud session to commit and push its work first.")),
+        (0, import_react53.createElement)(
+          "div",
+          { className: "bt-set-actions" },
+          (0, import_react53.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setPickupFor(null) }, t("Cancel")),
+          (0, import_react53.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: pickupBusy, onClick: pickup }, pickupBusy ? t("Picking up…") : t("Pick up locally"))
+        )
+      ) : null,
+      bindingRows
+    )
+  );
+}
 function LocalAgentsPage({ run: run2, Row: Row4 }) {
   const [view, setView] = (0, import_react53.useState)(null);
   const [editing, setEditing] = (0, import_react53.useState)(null);
@@ -42326,6 +42608,7 @@ function LocalAgentsPage({ run: run2, Row: Row4 }) {
   }, []);
   if (view === null) return null;
   if (view.available === false) return (0, import_react53.createElement)("p", { className: "bt-set-hint" }, t("This DSH cannot register local agent routes."));
+  const hasDevinCloud = view.detected.some((agent) => agent.route === "local-devin-cloud");
   return [
     (0, import_react53.createElement)(
       "section",
@@ -42343,6 +42626,7 @@ function LocalAgentsPage({ run: run2, Row: Row4 }) {
         view.detected.map((agent) => (0, import_react53.createElement)(AgentSignInRow, { key: agent.route, agent, Row: Row4 }))
       )
     ),
+    hasDevinCloud ? (0, import_react53.createElement)(DevinCloudBindingPanel, { key: "devin-cloud-bind", run: run2 }) : null,
     (0, import_react53.createElement)(
       "section",
       { key: "custom", className: "bt-set-section" },
