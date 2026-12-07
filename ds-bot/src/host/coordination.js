@@ -816,19 +816,22 @@ export function install(rt) {
     }
   }
 
-  // With `expected` ({ receiptKey, sessionId }) the write happens only while the row is still
-  // that receipt's: a settlement for an old request never consumes a reply or another
-  // recipient's request that reuses the exchange id (W127-01).
+  // A read or discard can settle only the row it observed, not another delivery
+  // that reused the exchange id (W127-01).
+  const matchesExpected = (row, expected) => expected === undefined || (
+    (expected.receiptKey === undefined || receiptKeyOf(row.args) === expected.receiptKey)
+    && (expected.sessionId === undefined || row.sessionId === expected.sessionId)
+    && (expected.transferId === undefined || (row.args?.transferId ?? null) === expected.transferId)
+    && (expected.peer === undefined || (row.args?.fromId === expected.peer.fromId && row.args?.toId === expected.peer.toId && row.args?.replyTo === expected.peer.replyTo))
+    && (expected.discardArgs === undefined || JSON.stringify(row.args) === JSON.stringify(expected.discardArgs))
+  )
   function markDeliveryConsumed(exchangeId, expected) {
     if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
     return withTx((s) => {
       const found = s.getDeliveryRow.get(exchangeId)
       if (found == null) return 0
       const row = deliveryRowOf(found)
-      if ((expected?.receiptKey !== undefined && receiptKeyOf(row.args) !== expected.receiptKey)
-        || (expected?.sessionId !== undefined && row.sessionId !== expected.sessionId)
-        || (expected?.transferId !== undefined && row.args?.transferId !== expected.transferId)
-        || (expected?.peer !== undefined && (row.args?.fromId !== expected.peer.fromId || row.args?.toId !== expected.peer.toId || row.args?.replyTo !== expected.peer.replyTo))) return 0
+      if (!matchesExpected(row, expected)) return 0
       const ts = Date.now()
       if (!s.markDeliveryConsumed.run(ts, exchangeId)?.changes) return 0
       const args = row.args
@@ -973,9 +976,13 @@ export function install(rt) {
     }, false)
   }
 
-  function removeDelivery(exchangeId) {
+  function removeDelivery(exchangeId, expected) {
     if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
     return withTx((s) => {
+      if (expected !== undefined) {
+        const found = s.getDeliveryRow.get(exchangeId)
+        if (!found || !matchesExpected(deliveryRowOf(found), expected) || !['queued', 'enqueued'].includes(found.status)) return 0
+      }
       s.deleteDelivery.run(exchangeId)
       return bumpGen(s)
     }) ?? 0
@@ -1163,6 +1170,13 @@ export function install(rt) {
     createdAt: row.created_at, updatedAt: row.updated_at,
   } : undefined
   const getExternalReceipt = deliveryId => withRead(s => externalRow(s.getObligation.get(externalId(deliveryId))), undefined)
+  function lookupExternalReceipt(deliveryId) {
+    try {
+      return withRead(s => ({ ok: true, row: externalRow(s.getObligation.get(externalId(deliveryId))) }), { ok: false })
+    } catch {
+      return { ok: false }
+    }
+  }
   const listExternalReceipts = (botId) => withRead(s => (botId === undefined
     ? s.listExternalReceipts.all() : s.listExternalReceiptsForBot.all(botId)).map(externalRow), [])
   const writeExternal = (s, receipt, status, payload = receipt.payload) => {
@@ -1202,15 +1216,23 @@ export function install(rt) {
     return withTx(s => {
       const entry = externalRow(s.getObligation.get(externalId(source.exchangeId)))
       if (!entry || !['awaiting_host', 'held'].includes(entry.status) || entry.payload.hostSessionId !== undefined
-        || (entry.payload.sessionId !== sessionId && (rt.externalReceiptConversation ?? rt.externalReceiptTarget)?.(entry) !== sessionId)
         || entry.ownerId !== source.replyTo || entry.payload.marker !== marker) return false
       const delivery = s.getDeliveryRow.get(entry.deliveryId)
-      const args = delivery && parseJson(delivery.args_json)
-      if (receiptKeyOf(entry.payload.message?.source) !== receiptKeyOf(source)
-        || entry.payload.message?.source?.senderSessionId !== source.senderSessionId
-        || (delivery && (!args || args.toId !== entry.botId || args.replyTo !== entry.ownerId
-          || args.transferId !== (entry.payload.transferId ?? entry.payload.message?.source?.transferId ?? marker)
+      const row = delivery && deliveryRowOf(delivery)
+      const args = row?.args
+      const registeredSource = entry.payload.message?.source
+      if (receiptKeyOf(registeredSource) !== receiptKeyOf(source)
+        || registeredSource?.senderSessionId !== source.senderSessionId
+        || (entry.payload.transferId ?? registeredSource?.transferId) !== source.transferId
+        || (row && (!args || args.toId !== entry.botId || args.replyTo !== entry.ownerId
+          || args.transferId !== (entry.payload.transferId ?? registeredSource?.transferId ?? marker)
           || source.transferId !== args.transferId || receiptKeyOf(args) !== receiptKeyOf(source) || args.fromId !== source.senderSessionId))) return false
+      // Resume owns physical receipt locations; the transaction checks them with
+      // the exact durable row, including an already-consumed historical part.
+      const ownsReader = rt.externalReceiptReader
+        ? rt.externalReceiptReader(entry, sessionId, row)
+        : typeof sessionId === 'string' && sessionId !== '' && (entry.payload.sessionId === sessionId || (rt.externalReceiptConversation ?? rt.externalReceiptTarget)?.(entry) === sessionId)
+      if (!ownsReader) return false
       const keepHeld = entry.status === 'held' || ['held', 'cancelled'].includes(delivery?.status)
       writeExternal(s, entry, keepHeld ? 'held' : 'pending', { ...entry.payload, hostSessionId: sessionId })
       bumpGen(s)
@@ -1471,7 +1493,7 @@ export function install(rt) {
     markObligation,
     hasPendingObligation,
     listPendingObligations,
-    registerExternalReceipt, takeExternalHostReceipt, getExternalReceipt, listExternalReceipts,
+    registerExternalReceipt, takeExternalHostReceipt, getExternalReceipt, lookupExternalReceipt, listExternalReceipts,
     beginExternalPrompt, finishExternalPrompt, holdExternalReceipt, closeExternalReceiptsForBot,
     listTerminalMarkers,
     clearTerminalMarker,

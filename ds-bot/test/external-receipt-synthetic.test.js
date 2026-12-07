@@ -1220,3 +1220,262 @@ test('combined missing withdrawal journal and flush cannot consume the external 
   assert.equal(db.deliveryStatus(id), 'consumed')
   assert.equal(byExchange(h, 'driver', id).length, 1)
 })
+
+// Independent exact-tree receipt review; synthetic owned inboxes only.
+test('INTEGRATION-IR-01: discarding an old transfer cannot retire a same-key replacement', async t => {
+  const h = await startHost(t, {captureResume:true, prepareSeed:configureAcp})
+  const {id,result}=await enqueuePeer(h,'review-discard-old-transfer')
+  const db=h.rt.coordination
+  const original=db.lookupDelivery(id).row.args
+  h.rt.restoreDelivery('driver',{...original,receiptSessions:['driver-cold'],transferId:'replacement-transfer'})
+  assert.equal(db.lookupDelivery(id).row.args.transferId,'replacement-transfer')
+  assert.equal(db.getExternalReceipt(id).status,'awaiting_host')
+  const old=h.agentOf('driver-cold')
+  const oldCopy={...result,id:'old-copy'}
+  old.inbox.nextTurn.push(oldCopy)
+  assert.equal(old.inbox.remove('old-copy'),true)
+  for(const listener of h.ctx.listeners.get('agent/inbox/discarded')??[]) listener({agent:old,message:oldCopy})
+  console.log('IR01',JSON.stringify({row:db.lookupDelivery(id).row,receipt:db.getExternalReceipt(id).status,unread:h.rt.unreadOf('driver').map(x=>x.transferId)}))
+  assert.equal(db.lookupDelivery(id).row?.args.transferId,'replacement-transfer','old discard must retain new durable row')
+  assert.equal(h.rt.unreadOf('driver').some(x=>x.transferId==='replacement-transfer'),true)
+})
+
+test('INTEGRATION-IR-02: exact joined receipt is not shadowed by a stale same-key source', async t => {
+  const h=await startHost(t,{captureResume:true,prepareSeed:configureAcp})
+  const {id,result}=await enqueuePeer(h,'review-joined-transfer')
+  const db=h.rt.coordination
+  h.emit('driver','user/message',{source:{...result.source,transferId:'stale-other-transfer',externalPeerReceipt:'stale-other-transfer',joined:[{info:result.source}]},content:result.content})
+  await h.rt.flushInflight()
+  console.log('IR02',JSON.stringify({host:db.deliveryStatus(id),external:db.getExternalReceipt(id).status,hostReader:db.getExternalReceipt(id).payload.hostSessionId}))
+  assert.equal(db.getExternalReceipt(id).status,'pending','the exact joined source was read')
+  await h.waitUntil(()=>db.deliveryStatus(id)==='consumed')
+  assert.equal(db.deliveryStatus(id),'consumed')
+})
+
+test('INTEGRATION-IR-03: exact host event in intermediate owned physical part keeps CLI receipt pending',async t=>{
+  const h=await startHost(t,{captureResume:true,prepareSeed:state=>{
+    configureAcp(state)
+    state.bots.driver.tasks=[{id:'review-task',sessionId:'task-original',status:'waiting_work',title:'Task',goal:'Task',createdAt:1,updatedAt:1,segments:[]}]
+  }})
+  const key='review-intermediate-reader', id=`reply:${key}`
+  const work=h.rt.openWork(key,{from:'driver',to:'planner',goal:'Synthetic intermediate receipt fixture'})
+  assert.equal(answerSender(h.rt,'planner',{senderSessionId:'driver',senderPart:'task-original',exchangeId:key,workRef:work.ref},`RESULT-${key}`),true)
+  await h.waitUntil(()=>h.rt.wasReplyDelivered('planner','driver',key))
+  const [result]=byExchange(h,'task-original',id)
+  assert.ok(result)
+  const db=h.rt.coordination
+  const original=db.lookupDelivery(id).row.args
+  assert.equal(db.getExternalReceipt(id).payload.sessionId,'task-original')
+  const task=h.rt.botOf('driver').tasks[0]
+  task.segments.push({sessionId:'task-original'},{sessionId:'task-middle'});task.sessionId='task-current'
+  h.rt.restoreDelivery('task-current',{...original,receiptSessions:['task-original','task-middle']})
+  assert.equal(db.lookupDelivery(id).row.sessionId,'task-current')
+  assert.equal(h.rt.externalReceiptConversation(db.getExternalReceipt(id)),'task-current')
+  h.emit('task-middle','user/message',{source:result.source,content:result.content})
+  await h.waitUntil(()=>db.deliveryStatus(id)==='consumed')
+  const initial={host:db.deliveryStatus(id),external:db.getExternalReceipt(id).status,hostReader:db.getExternalReceipt(id).payload.hostSessionId}
+  console.log('IR03 live',JSON.stringify(initial))
+  await h.rt.save({required:true}); await h.rt.flushInflight(); await h.ctx.dispose()
+  const r=await boot(t,h.home,sid=>sid==='task-middle'?[receipt(result.source)]:[])
+  const after=r.rt.coordination.getExternalReceipt(id)
+  console.log('IR03 restart',JSON.stringify({host:r.rt.coordination.deliveryStatus(id),external:after.status,hostReader:after.payload.hostSessionId,reason:after.payload.reason,wakes:byExchange(r,'task-current',id).length}))
+  assert.equal(initial.host,'consumed')
+  assert.equal(initial.hostReader,'task-middle','verified historical physical reader must be recognized')
+  assert.equal(initial.external,'pending')
+  assert.equal(after.payload.hostSessionId,'task-middle')
+  assert.equal(after.status,'pending')
+})
+
+test('receipt discard checks the row again before retiring replay or cancelling admission', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const { id, result } = await enqueuePeer(h, 'discard-race')
+  const db = h.rt.coordination
+  const original = db.lookupDelivery(id).row.args
+  const budget = structuredClone(h.rt.state.botRouting.tasks)
+  const retired = []
+  h.rt.continuousRetireReplay = (...args) => retired.push(args)
+  const discard = (source, agent) => {
+    for (const listener of h.ctx.listeners.get('agent/inbox/discarded') ?? []) listener({ agent, message: { ...result, source } })
+  }
+  for (const [source, agent] of [
+    [result.source, undefined],
+    [result.source, h.agentOf('reviewer')],
+    [{ ...result.source, senderSessionId: 'reviewer' }, h.agentOf('driver')],
+    [{ ...result.source, replyTo: 'other-work' }, h.agentOf('driver')],
+    [{ ...result.source, externalPeerReceipt: 'other-marker' }, h.agentOf('driver')],
+  ]) {
+    discard(source, agent)
+    assert.equal(db.lookupDelivery(id).row.args.transferId, original.transferId)
+    assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+  }
+  const remove = db.removeDelivery
+  for (const [sessionId, replacement] of [
+    ['driver', { ...original, fromId: 'reviewer' }],
+    ['task-other', { ...original, sessionId: 'task-other' }],
+    ['driver', { ...original, transferId: 'race-replacement' }],
+  ]) {
+    h.rt.restoreDelivery('driver', original)
+    db.removeDelivery = (key, expected) => {
+      h.rt.restoreDelivery(sessionId, replacement)
+      return remove(key, expected)
+    }
+    discard(result.source, h.agentOf('driver'))
+    db.removeDelivery = remove
+    assert.equal(db.lookupDelivery(id).row.sessionId, sessionId)
+    assert.deepEqual(db.lookupDelivery(id).row.args, replacement)
+    assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+    assert.deepEqual(retired, [])
+  }
+  assert.equal(db.lookupDelivery(id).row.args.transferId, 'race-replacement')
+  assert.equal(h.rt.unreadOf('driver').some(args => args.transferId === 'race-replacement'), true)
+  assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+  assert.deepEqual(retired, [])
+  // A matching discard of the replacement may retire it but not the old receipt.
+  discard({ ...result.source, transferId: 'race-replacement', externalPeerReceipt: undefined }, h.agentOf('driver'))
+  assert.equal(db.lookupDelivery(id).row, undefined)
+  assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+  assert.equal(retired.length, 1)
+  assert.deepEqual(h.rt.state.botRouting.tasks, budget)
+})
+
+test('matching external inbox discard cancels admission without confirming CLI', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const { id, result } = await enqueuePeer(h, 'matching-discard')
+  const agent = h.agentOf('driver')
+  assert.equal(agent.inbox.remove(result.id), true)
+  for (const listener of h.ctx.listeners.get('agent/inbox/discarded') ?? []) listener({ agent, message: result })
+  assert.equal(h.rt.coordination.lookupDelivery(id).row, undefined)
+  assert.equal(h.rt.unreadOf('driver').some(args => args.exchangeId === id), false)
+  const entry = h.rt.coordination.getExternalReceipt(id)
+  assert.equal(entry.status, 'cancelled')
+  assert.equal(entry.payload.hostSessionId, undefined)
+})
+
+test('joined receipt dedup checks both orderings and competing marker and peer evidence', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const db = h.rt.coordination
+  for (const reverse of [false, true]) {
+    const { id, result } = await enqueuePeer(h, `joined-order-${reverse}`)
+    const pristine = result.source
+    const stale = [
+      { ...pristine, transferId: 'other-transfer' },
+      { ...pristine, senderSessionId: 'reviewer' },
+      { ...pristine, replyTo: 'other-work' },
+      { ...pristine, externalPeerReceipt: 'other-marker' },
+    ]
+    const joined = sources => ({ ...sources[0], joined: sources.slice(1).map(info => ({ info })) })
+    h.emit('driver', 'user/message', { source: joined(stale), content: result.content })
+    assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+    assert.notEqual(db.deliveryStatus(id), 'consumed')
+    const sources = reverse ? [pristine, ...stale] : [...stale, pristine]
+    const budget = structuredClone(h.rt.state.botRouting.tasks)
+    h.emit('driver', 'user/message', { source: joined(sources), content: result.content })
+    await h.waitUntil(() => db.deliveryStatus(id) === 'consumed')
+    assert.equal(db.deliveryStatus(id), 'consumed')
+    assert.equal(db.getExternalReceipt(id).payload.hostSessionId, 'driver')
+    assert.equal(db.getExternalReceipt(id).status, 'pending')
+    assert.deepEqual(h.rt.state.botRouting.tasks, budget)
+    assert.equal(byExchange(h, 'driver', id).length, 1)
+  }
+})
+
+async function intermediateReceipt(t, key) {
+  const h = await startHost(t, { captureResume: true, prepareSeed: state => {
+    configureAcp(state)
+    state.bots.driver.tasks = [
+      { id: 'intermediate-task', sessionId: 'task-original', status: 'waiting_work', title: 'Task', goal: 'Task', createdAt: 1, updatedAt: 1, segments: [] },
+      { id: 'unrelated-task', sessionId: 'task-other', status: 'waiting_work', title: 'Other', goal: 'Other', createdAt: 1, updatedAt: 1, segments: [] },
+    ]
+  } })
+  const id = `reply:${key}`
+  const work = h.rt.openWork(key, { from: 'driver', to: 'planner', goal: 'Synthetic intermediate receipt' })
+  assert.equal(answerSender(h.rt, 'planner', { senderSessionId: 'driver', senderPart: 'task-original', exchangeId: key, workRef: work.ref }, `RESULT-${key}`), true)
+  await h.waitUntil(() => h.rt.wasReplyDelivered('planner', 'driver', key))
+  const [result] = byExchange(h, 'task-original', id)
+  assert.ok(result)
+  const row = h.rt.coordination.lookupDelivery(id).row
+  const task = h.rt.botOf('driver').tasks[0]
+  task.segments.push({ sessionId: 'task-original' }, { sessionId: 'task-middle' })
+  task.sessionId = 'task-current'
+  h.rt.restoreDelivery('task-current', { ...row.args, receiptSessions: ['task-original', 'task-middle', 'task-other', 'unknown-part'] })
+  return { h, id, result }
+}
+
+test('cold intermediate host evidence survives restart and ignores mismatched readers and sources', async t => {
+  const { h, id, result } = await intermediateReceipt(t, 'cold-middle-reader')
+  const db = h.rt.coordination
+  for (const sid of [undefined, '', 'task-other', 'unknown-part', 'driver', 'reviewer']) {
+    assert.equal(db.takeExternalHostReceipt(sid, result.source), false)
+    if (sid) h.emit(sid, 'user/message', { source: result.source, content: result.content })
+    assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+    assert.notEqual(db.deliveryStatus(id), 'consumed')
+  }
+  const budget = structuredClone(h.rt.state.botRouting.tasks)
+  await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  const stale = { ...result.source, senderSessionId: 'reviewer' }
+  const joined = { ...stale, joined: [{ info: result.source }] }
+  const r = await boot(t, h.home, sid => sid === 'task-middle' ? [receipt(joined)] : sid === 'task-other' ? [receipt(result.source)] : [])
+  await r.waitUntil(() => r.rt.coordination.deliveryStatus(id) === 'consumed')
+  assert.equal(r.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(r.rt.coordination.getExternalReceipt(id).status, 'pending')
+  assert.equal(r.rt.coordination.getExternalReceipt(id).payload.hostSessionId, 'task-middle')
+  assert.equal(byExchange(r, 'task-current', id).length, 0)
+  assert.deepEqual(r.rt.state.botRouting.tasks, budget)
+  await r.ctx.dispose()
+  const again = await boot(t, h.home)
+  assert.equal(again.rt.coordination.getExternalReceipt(id).payload.hostSessionId, 'task-middle')
+  assert.equal(again.rt.coordination.getExternalReceipt(id).status, 'pending')
+  assert.equal(byExchange(again, 'task-current', id).length, 0)
+})
+
+test('exact joined sources survive the unchecked receipt journal and retry', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const { id, result } = await enqueuePeer(h, 'joined-unchecked')
+  const db = h.rt.coordination
+  const lookup = db.lookupDelivery
+  db.lookupDelivery = () => ({ ok: false })
+  h.emit('driver', 'user/message', { source: { ...result.source, joined: [{ info: { ...result.source, senderSessionId: 'reviewer' } }] }, content: result.content })
+  await h.waitUntil(() => { try { return JSON.parse(readFileSync(join(h.home, 'withdrawal-flushes.json'), 'utf8')).uncheckedReceipts?.length === 2 } catch { return false } })
+  const saved = JSON.parse(readFileSync(join(h.home, 'withdrawal-flushes.json'), 'utf8'))
+  assert.equal(saved.uncheckedReceipts.length, 2)
+  assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+  db.lookupDelivery = lookup
+  await h.rt.flushPendingWithdrawals()
+  await h.waitUntil(() => db.deliveryStatus(id) === 'consumed')
+  assert.equal(db.deliveryStatus(id), 'consumed')
+  assert.equal(db.getExternalReceipt(id).status, 'pending')
+  assert.equal(db.getExternalReceipt(id).payload.hostSessionId, 'driver')
+  assert.equal(byExchange(h, 'driver', id).length, 1)
+})
+
+test('unavailable external host receipt write is journaled before host settlement', async t => {
+  const h = await startHost(t, { captureResume: true, prepareSeed: configureAcp })
+  const { id, result } = await enqueuePeer(h, 'external-host-write-retry')
+  const db = h.rt.coordination
+  const take = db.takeExternalHostReceipt
+  db.takeExternalHostReceipt = () => false
+  h.emit('driver', 'user/message', { source: result.source, content: result.content })
+  await h.waitUntil(() => { try { return JSON.parse(readFileSync(join(h.home, 'withdrawal-flushes.json'), 'utf8')).uncheckedReceipts?.length === 1 } catch { return false } })
+  assert.notEqual(db.deliveryStatus(id), 'consumed')
+  assert.equal(db.getExternalReceipt(id).status, 'awaiting_host')
+  assert.equal(await h.rt.flushPendingWithdrawals(), false)
+  assert.notEqual(db.deliveryStatus(id), 'consumed')
+  db.takeExternalHostReceipt = take
+  await h.rt.flushPendingWithdrawals()
+  await h.waitUntil(() => db.deliveryStatus(id) === 'consumed')
+  assert.equal(db.deliveryStatus(id), 'consumed')
+  assert.equal(db.getExternalReceipt(id).payload.hostSessionId, 'driver')
+  assert.equal(db.getExternalReceipt(id).status, 'pending')
+  assert.equal(byExchange(h, 'driver', id).length, 1)
+})
+
+test('cold evidence from a saved but unrelated physical part never certifies the CLI host read', async t => {
+  const { h, id, result } = await intermediateReceipt(t, 'cold-unrelated-reader')
+  await h.rt.save({ required: true }); await h.rt.flushInflight(); await h.ctx.dispose()
+  const r = await boot(t, h.home, sid => sid === 'task-other' ? [receipt(result.source)] : [])
+  const entry = r.rt.coordination.getExternalReceipt(id)
+  assert.ok(['awaiting_host', 'held'].includes(entry.status))
+  assert.equal(entry.payload.hostSessionId, undefined)
+  assert.notEqual(r.rt.coordination.deliveryStatus(id), 'consumed')
+  assert.equal(byExchange(r, 'task-current', id).length, 0)
+})

@@ -562,7 +562,7 @@ test('a message a shutdown cancelled is sent again once; one still waiting, take
   const [plan, numbers, notesMessage, withdrawn] = first.agentOf('b').calls
   // Taken up by a turn, or withdrawn while DS Bot runs (the user stopped the Bot).
   first.emit('b', 'user/message', { content: notesMessage.content, source: notesMessage.source })
-  for (const listener of first.ctx.listeners.get('agent/inbox/discarded')) listener({ message: withdrawn })
+  for (const listener of first.ctx.listeners.get('agent/inbox/discarded')) listener({ agent: first.agentOf('b'), message: withdrawn })
   await settle(() => (notes(home).queued.b ?? []).length === 2)
   const original = (await first.call('exchange', { a: 'a', b: 'b' })).value.find(entry => entry.id === plan.source.exchangeId)
   await first.stop()
