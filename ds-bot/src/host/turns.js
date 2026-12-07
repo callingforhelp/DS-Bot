@@ -446,6 +446,30 @@ export function install(rt) {
   const retryWrittenCall = (id, info) => retryTurn(id, info, 'your tool call did not run', RETRY_TEXT)
   const retryPromisedWork = (id, info) => retryTurn(id, info, 'you stopped before calling any tool', RETRY_PROMISE_TEXT)
 
+  const RETRY_EFFORT_TEXT = 'The unsupported thinking level was corrected. Answer the last unanswered message from the failed turn now.'
+  // The durable key names the exact failed turn and its one trigger. Reserving it
+  // before delivery burns the retry even if the process dies while delivery is in flight.
+  const retryFailedEffortTurn = async (id, retry, current = () => true) => {
+    const store = state.effortRetries ??= {}
+    if (store[retry.key] !== undefined) return false
+    store[retry.key] = { at: Date.now(), status: 'reserved' }
+    await rt.save({ required: true })
+    try {
+      await rt.deliver({
+        toId: rt.selfOf(id), sessionId: id, role: 'continue', exchangeId: `effort-retry:${retry.key}`,
+        retried: true, note: 'the thinking level was corrected', text: RETRY_EFFORT_TEXT,
+        ...(retry.user?.taskContext !== undefined ? { taskContext: retry.user.taskContext } : {}),
+        beforeEnqueue: () => { if (!current()) throw new Error('automatic retry superseded before enqueue') },
+      })
+      store[retry.key].status = 'sent'
+    } catch (error) {
+      store[retry.key].status = 'refused'
+      rt.warn('ds-bot: automatic retry after thinking-level repair in %s was not sent: %s', id, error)
+    }
+    void rt.save().catch(() => {})
+    return store[retry.key].status === 'sent'
+  }
+
   /** @type {Map<string, {turn?:number, pending?:any, pendingText?:string, info?:any, texts:string[], opened?:boolean, joined?:{info:any, from:number}[]}>} */
   const live = new Map()
   // Highest numbered turn/start seen per Session in this process, so mobile clients
@@ -2207,6 +2231,11 @@ export function install(rt) {
               ...(source.callId !== undefined ? { callId: source.callId } : {}),
               ...(source.continuousGateId !== undefined ? { continuousGateId: source.continuousGateId } : {}),
             })
+            const messageId = event.data?.id
+            if (typeof messageId === 'string' && messageId !== '') {
+              if (entry.userTrigger === undefined) entry.userTrigger = { messageId, taskContext: entry.taskContext }
+              else if (entry.userTrigger.messageId !== messageId) entry.userTrigger.multiple = true
+            } else entry.userTrigger = { multiple: true }
           }
           // Any user message answers or supersedes the open question card and view card.
           let dropped = false
@@ -2293,6 +2322,28 @@ export function install(rt) {
         const watched = entry.turn !== undefined
         const turn = entry.turn
         const since = entry.since
+        const reason = event.data?.reason
+        const rawFailure = reason?.kind === 'error' && !switched ? turnFailure(reason.error) : undefined
+        const failure = rawFailure !== undefined && overflowFailure
+          ? { ...rawFailure, code: 'CONTEXT_WINDOW_EXCEEDED' }
+          : rawFailure
+        const pendingLater = entry.later ?? []
+        const userTrigger = entry.userTrigger
+        entry.userTrigger = undefined
+        // Pre-dispatch refusal leaves no assistant text, tool call, local-agent action,
+        // subagent, joined request, or handed-back result. Anything less exact is left
+        // for normal settlement instead of being repeated.
+        // Delegated and group triggers are already settled as failed before the physical
+        // repair can finish, so repeating them would reopen closed work. Only the one
+        // direct user message that triggered this turn is still owned here.
+        const exactUser = info === undefined && userTrigger?.multiple !== true && typeof userTrigger?.messageId === 'string' ? userTrigger : undefined
+        const effortRetry = watched && failure?.code === 'UNSUPPORTED_REASONING_EFFORT' && !steerCut && !switched && !suppressedSubagent
+          && !wroteText && lastText === undefined && lastCalled === undefined && usage === undefined && entry.step === undefined
+          && toolCount === 0 && workToolCount === 0 && continuousWorkCount === 0 && uiToolCount === 0
+          && (entry.calls?.size ?? 0) === 0 && entry.localDoing === undefined && entry.tool === undefined && !hasSubagents(id) && entry.steeredAt === undefined
+          && joined.length === 0 && claimed.length === 0 && pendingLater.length === 0 && exactUser !== undefined
+          ? { key: `${id}:${turn}:user:${exactUser.messageId}`, user: exactUser }
+          : undefined
         entry.turn = undefined
         entry.info = undefined
         entry.texts = []
@@ -2365,11 +2416,6 @@ export function install(rt) {
             deferred: true,
           }).catch(error => rt.warn('ds-bot: handing back a result failed: %s', error))
         }
-        const reason = event.data?.reason
-        const rawFailure = reason?.kind === 'error' && !switched ? turnFailure(reason.error) : undefined
-        const failure = rawFailure !== undefined && overflowFailure
-          ? { ...rawFailure, code: 'CONTEXT_WINDOW_EXCEEDED' }
-          : rawFailure
         if (failure !== undefined) noteTurnFailure(id, failure)
         // A route that is not a model endpoint refuses every generation. A rerouted
         // step does not change the Session's selection, so it needs no re-selection.
@@ -2426,13 +2472,17 @@ export function install(rt) {
             const currentFailure = () => bot !== undefined && rt.botOf(rt.selfOf(id)) === bot
               && rt.readOnly?.() === undefined && live.get(id) === entry && entry.turn === undefined && entry.effortRepair === repair
               && latestTurns.get(id) === turn && bot.failures?.[id]?.turn === turn
-            // Keep normal failure settlement. The error proves neither that the whole
-            // turn was unsent nor that its original work still authorizes a retry.
+            // Keep normal failure settlement. Only the pre-dispatch direct-user case
+            // captured above is eligible for the bounded retry after repair.
             if (bot !== undefined) {
               void Promise.resolve().then(() => currentFailure() && rt.repairUnsupportedEffort?.(bot, id, currentFailure))
-                .then(repaired => {
-                  if (repaired === true && currentFailure()) rt.noteFailure({ level: 'info', source: 'turn', code: 'REASONING_EFFORT_REPAIRED', sessionId: id,
-                    text: 'The Session thinking level was corrected. The failed turn was not repeated; use the normal continuation when ready.' })
+                .then(async repaired => {
+                  if (repaired !== true || !currentFailure()) return
+                  const retried = effortRetry !== undefined && currentFailure() ? await retryFailedEffortTurn(id, effortRetry, currentFailure) : false
+                  if (currentFailure()) rt.noteFailure({ level: 'info', source: 'turn', code: 'REASONING_EFFORT_REPAIRED', sessionId: id,
+                    text: retried
+                      ? 'The Session thinking level was corrected. The exact failed turn was retried once.'
+                      : 'The Session thinking level was corrected. The failed turn was not repeated; use the normal continuation when ready.' })
                 }).catch(error => rt.warn('ds-bot: thinking level for %s not corrected (%s)', bot.name, error?.code ?? error?.name ?? 'error'))
                 .finally(() => { if (entry.effortRepair === repair) entry.effortRepair = undefined })
             } else entry.effortRepair = undefined

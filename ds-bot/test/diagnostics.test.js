@@ -504,6 +504,41 @@ test('#3391 verified settings repair preserves the delegated failure settlement'
   assert.equal(rt.bots.b.failures.b.code, 'UNSUPPORTED_REASONING_EFFORT', 'repair is not a completed turn')
 })
 
+test('#3391 verified repair retries the exact unsent user turn once', async () => {
+  const { rt, emit, delivered, noted } = turnsHost()
+  rt.chatOwners.set('b', 'b')
+  rt.repairUnsupportedEffort = async () => true
+  emit('b', 'turn/start', { turn: 1 }, effortSession)
+  emit('b', 'user/message', { id: 'u-1', content: [{ type: 'text', text: 'Please answer this' }], source: { kind: 'user' } }, effortSession)
+  emit('b', 'turn/end', { turn: 1, reason: effortFailure }, effortSession)
+  await effortFlush(); await effortFlush(); await effortFlush()
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].role, 'continue')
+  assert.equal(delivered[0].retried, true)
+  assert.equal(delivered[0].exchangeId, 'effort-retry:b:1:user:u-1')
+  assert.match(delivered[0].text, /Answer the last unanswered message/)
+  assert.equal(rt.state.effortRetries['b:1:user:u-1'].status, 'sent')
+  assert.equal(noted.filter(row => row.code === 'REASONING_EFFORT_REPAIRED').length, 1)
+})
+
+test('#3391 retry requires pre-dispatch evidence and never chains from its own retry', async () => {
+  const { rt, emit, delivered } = turnsHost()
+  rt.chatOwners.set('b', 'b')
+  rt.repairUnsupportedEffort = async () => true
+  emit('b', 'turn/start', { turn: 1 }, effortSession)
+  emit('b', 'user/message', { id: 'u-1', content: [{ type: 'text', text: 'Please answer this' }], source: { kind: 'user' } }, effortSession)
+  emit('b', 'assistant/message', { message: { content: [{ type: 'text', text: 'partial' }] } }, effortSession)
+  emit('b', 'turn/end', { turn: 1, reason: effortFailure }, effortSession)
+  await effortFlush(); await effortFlush()
+  assert.equal(delivered.length, 0, 'assistant output means the turn cannot be proved unsent')
+
+  emit('b', 'turn/start', { turn: 2 }, effortSession)
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'retry prompt' }], source: { kind: SOURCE_KIND, role: 'continue', exchangeId: 'effort-retry:b:1:user:u-1', retried: true } }, effortSession)
+  emit('b', 'turn/end', { turn: 2, reason: effortFailure }, effortSession)
+  await effortFlush(); await effortFlush()
+  assert.equal(delivered.length, 0, 'a failed automatic retry is not retried again')
+})
+
 test('#3391 delayed repair cannot continue or claim success after a newer turn completed', async () => {
   const { rt, emit, delivered, noted } = turnsHost()
   let release, captured
