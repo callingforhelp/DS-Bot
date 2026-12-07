@@ -179,7 +179,7 @@ function packageState(adapterDir, manifest) {
 
 /**
  * Apply the pinned patch to an unpatched or already patched dependency tree.
- * @param {{ appDir?: string, dryRun?: boolean, log?: (line: string) => void }} [options] - Options.
+ * @param {{ appDir?: string, dryRun?: boolean, log?: (line: string) => void, marker?: boolean, markerPath?: string }} [options] - Options.
  * @returns {{ status: 'applied'|'already'|'would-apply', manifestSha: string }} what happened
  */
 export function applyMeteredAdapter(options = {}) {
@@ -192,7 +192,7 @@ export function applyMeteredAdapter(options = {}) {
   if (state.foreign.length > 0)
     throw new Error(`metered-adapter: refusing to patch: these files match neither the pristine ${manifest.adapter.version} bytes nor the verified patched bytes: ${state.foreign.join(', ')}. Restore the pinned dependency and build again.`)
   if (state.patched) {
-    if (!options.dryRun) writeMarker(appDir, manifest, manifestSha, log)
+    if (!options.dryRun && options.marker !== false) writeMarker(appDir, manifest, manifestSha, log, options.markerPath)
     log(`metered-adapter: adapter already patched (${String(Object.keys(manifest.files).length)} files verified)`)
     return { status: 'already', manifestSha }
   }
@@ -212,7 +212,7 @@ export function applyMeteredAdapter(options = {}) {
     if (fileSha(file) !== entry.after) throw new Error(`metered-adapter: ${rel} did not land with the pinned SHA-256`)
   }
   if (options.dryRun) return { status: 'would-apply', manifestSha }
-  writeMarker(appDir, manifest, manifestSha, log)
+  if (options.marker !== false) writeMarker(appDir, manifest, manifestSha, log, options.markerPath)
   log('metered-adapter: patch applied and verified')
   return { status: 'applied', manifestSha }
 }
@@ -224,7 +224,7 @@ export function applyMeteredAdapter(options = {}) {
  * @param {string} manifestSha - SHA-256 of the manifest file.
  * @param {((line: string) => void)|undefined} log - Logger.
  */
-function writeMarker(appDir, manifest, manifestSha, log) {
+function writeMarker(appDir, manifest, manifestSha, log, markerPath = markerFile) {
   const marker = {
     marker: manifest.marker,
     app: parseJson(readFileSync(join(appDir, 'package.json'), 'utf8')).version,
@@ -237,8 +237,8 @@ function writeMarker(appDir, manifest, manifestSha, log) {
     },
     files: Object.fromEntries(Object.entries(manifest.files).map(([rel, entry]) => [rel, entry.after])),
   }
-  writeAtomically(markerFile, `${JSON.stringify(marker, null, 2)}\n`)
-  log?.(`metered-adapter: marker written to ${markerFile}`)
+  writeAtomically(markerPath, `${JSON.stringify(marker, null, 2)}\n`)
+  log?.(`metered-adapter: marker written to ${markerPath}`)
 }
 
 /**
