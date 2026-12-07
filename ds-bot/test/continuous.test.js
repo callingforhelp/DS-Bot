@@ -259,7 +259,7 @@ test('2. Zero-token healthy tick, direct unread-return flush, and bounded stall 
   assert.equal(healthy.reason, 'child-working')
   assert.equal(h.agentOf('driver').calls.length, beforeDriverCalls)
 
-  // Child closes its work and its reply sits stranded in unreadOf as closed_unread.
+  // Child closes its work and its current, bound reply sits stranded in unreadOf as closed_unread.
   delete h.rt.state.works[work.exchangeId]
   h.rt.restoreDelivery('driver', {
     fromId: 'reviewer',
@@ -269,6 +269,7 @@ test('2. Zero-token healthy tick, direct unread-return flush, and bounded stall 
     replyTo: work.exchangeId,
     workRef: work.ref,
     exchangeId: `reply:${work.exchangeId}`,
+    transferId: 'test-bound-stall-return', address: { foreground: true }, sessionId: 'driver',
     text: 'PASS on 4464c78',
   })
   h.rt.continuousWorkCompleted('driver', { exchangeId: work.exchangeId, workRef: work.ref, toBotId: 'reviewer', unread: true, replyText: 'PASS on 4464c78' })
@@ -760,6 +761,7 @@ test('5. Non-work tool guard, own-chat-only guard, rework-limit gate, stewardSna
     replyTo: 'ex-88',
     workRef: 'W88',
     exchangeId: 'reply:ex-88',
+    transferId: 'test-bound-w88-return', address: { foreground: true }, sessionId: 'driver',
     text: 'W88 done',
   })
   h.rt.botOf('driver').continuous.openWorks.push({ ref: 'W88', exchangeId: 'ex-88', toBotId: 'reviewer', status: 'closed_unread', updatedAt: Date.now() })
@@ -1391,6 +1393,7 @@ test('15. W53-07, W53-08, W57-03: reservation-time stageId + legacy workRefs fal
     replyTo: s2Work.exchangeId,
     workRef: s2Work.ref,
     exchangeId: `reply:${s2Work.exchangeId}`,
+    transferId: 'test-bound-s2-return', address: { foreground: true }, sessionId: 'driver',
     text: 'Recovered S2 reply',
   })
   const flushed = await h.rt.continuousReconcileTick('driver')
