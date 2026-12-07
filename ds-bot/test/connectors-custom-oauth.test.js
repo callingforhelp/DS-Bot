@@ -57,10 +57,14 @@ test('an added server signs in with OAuth, and the ones added before do not chan
   assert.equal(rt.state.connectors[id].custom.oauth, true)
   const seen = []
   const real = globalThis.fetch
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init) => {
     url = String(url?.url ?? url)
     seen.push(url)
     if (url.includes('oauth-authorization-server')) return json(AS)
+    if (url === AS.registration_endpoint) {
+      const registration = JSON.parse(String(init?.body ?? '{}'))
+      return json({ client_id: 'dcr-fixture', redirect_uris: registration.redirect_uris ?? [], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }, 201)
+    }
     return new Response('', { status: 401 })
   }
   t.after(() => { globalThis.fetch = real })
@@ -70,7 +74,7 @@ test('an added server signs in with OAuth, and the ones added before do not chan
   assert.ok(seen.includes('https://mcp.box.simular.ai/mcp'), 'discovery probes the address the user typed')
   const pending = rt.connectorsInternals.pendings.get(id)
   assert.equal(pending.kind, 'browser')
-  assert.equal(new URL(pending.row.url).searchParams.get('client_id'), oauth.CIMD_CLIENT_ID)
+  assert.equal(new URL(pending.row.url).searchParams.get('client_id'), pending.fixed ? oauth.CIMD_CLIENT_ID : 'dcr-fixture')
   // The saved metadata is what a later refresh rediscovers the authorization server from.
   assert.equal(rt.state.connectors[id].oauth.resource, 'https://mcp.box.simular.ai/mcp')
   assert.equal((await rowOf(id)).readOnly, undefined, 'no read-only switch before the first token')

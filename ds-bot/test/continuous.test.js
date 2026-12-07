@@ -5271,6 +5271,7 @@ test('79. W112 W112-01: a receipt in a Session outside the delivery\'s receipt p
   const h2 = await w113ReadRace(t, 'ds-bot-continuous-w112-03-', 'ex-w112-03', (h) => {
     h.emit('reviewer', 'user/message', { source: w83Src('ex-w112-03'), content: [{ type: 'text', text: 'x' }] })
   })
+  await h2.waitUntil(() => w113Calls(h2, 'ex-w112-03') >= 1)
   assert.equal(w113Calls(h2, 'ex-w112-03'), 1, 'Planner never read it: it must be delivered once')
   assert.notEqual(h2.rt.coordination.deliveryStatus('ex-w112-03'), 'consumed')
   await h2.ctx.dispose()
@@ -5726,7 +5727,7 @@ test('99. W127 CM-9DCF-01: no Session is flushed on the first receipt while a ma
   current.inbox.nextStep.push({ id: 'dup-ex-w127-05', source: w83Src('ex-w127-05') })   // Planner's own duplicate
   current.inbox.nextTurn.length = 0
   h2.emit('planner', 'user/message', { source: w83Src('ex-w127-05'), content: [{ type: 'text', text: 'x' }] })
-  await new Promise(resolve => setTimeout(resolve, 40))
+  await h2.waitUntil(() => existsSync(join(home, 'withdrawal-flushes.json')))
   assert.deepEqual(flushed, [], 'the prior Session still holds a runnable copy: nothing is flushed')
   assert.equal(existsSync(join(home, 'withdrawal-flushes.json')), true, 'the obligations are journaled')
   assert.notEqual(h2.rt.coordination.deliveryStatus('ex-w127-05'), 'consumed')

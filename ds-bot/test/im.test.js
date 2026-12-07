@@ -379,18 +379,27 @@ test('a failed customer question card cannot consume the number that supersedes 
   s.rt.state.questions[sessionId] = { id: 'failed-question', question: 'Which?', options: [{ label: 'yes' }] }
   await s.rt.save()
   await s.flush()
+  const eventually = async (check) => {
+    for (let count = 0; count < 100; count += 1) {
+      if (check()) return true
+      await delay(5)
+    }
+    return false
+  }
+  assert.equal(await eventually(() => s.fake.sent.length >= 1), true)
   assert.equal(s.fake.sent.length, 1)
   await dm(s, 'customer', '1')
+  assert.equal(await eventually(() => s.prompts.length >= 2), true)
   assert.equal(s.prompts.length, 2)
   s.imTurn(sessionId)
   await s.rt.save()
   await s.flush()
-  assert.equal(s.rt.state.questions[sessionId], undefined)
+  assert.equal(await eventually(() => s.rt.state.questions[sessionId] === undefined), true)
   assert.equal(s.agentOf(sessionId).followed, undefined)
   await s.rt.imEndpoint('im-retry', { id: conn.id })
   await s.flush()
   await dm(s, 'customer', '1')
-  assert.equal(s.rt.state.questions[sessionId], undefined)
+  assert.equal(await eventually(() => s.rt.state.questions[sessionId] === undefined), true)
   assert.equal(s.agentOf(sessionId).followed, undefined)
 })
 
