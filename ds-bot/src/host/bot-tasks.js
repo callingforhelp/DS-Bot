@@ -3388,7 +3388,7 @@ export function install(rt) {
   // Spawns a dedicated background task (`origin: 'bot-handoff'`) for an incoming peer
   // Bot request while the target Bot's foreground chat is busy, without switching the
   // user's visible foreground session or interrupting desktop drafts/IME.
-  async function spawnBotHandoffTask(target, fromSessionId, { fromBot, fromPart, parentWork, imOrigin, follows, text, files = [], length, exchangeId, reuseWork = false, routing }) {
+  async function spawnBotHandoffTask(target, fromSessionId, { fromBot, fromPart, parentWork, imOrigin, follows, text, files = [], length, exchangeId, reuseWork = false, routing, continuousRunId, continuousReservationId, continuousStageId, beforeEnqueue }) {
     const id = newId()
     const now = Date.now()
     const title = oneLine(`From ${fromBot.name}: ${text}`, TITLE_MAX)
@@ -3406,6 +3406,12 @@ export function install(rt) {
       updatedAt: now,
     }
     const { sessionId, task } = await rt.openTaskPart(target, fromSessionId, baseTask, { fork: false })
+    try {
+      beforeEnqueue?.()
+    } catch (error) {
+      await settleTask(target, task, 'failed', { error: error?.message ?? String(error), notifyForeground: false, settleWork: false })
+      throw error
+    }
     const prevWork = reuseWork ? rt.resolveWork?.(exchangeId)?.work : undefined
     const prevToSession = prevWork?.toSession
     const prevToTaskId = prevWork?.toTaskId
@@ -3428,6 +3434,10 @@ export function install(rt) {
         exchangeId,
         ...(workRef ? { workRef } : {}),
         ...(routing !== undefined ? { routing } : {}),
+        ...(continuousRunId ? { continuousRunId } : {}),
+        ...(continuousReservationId ? { continuousReservationId } : {}),
+        ...(continuousStageId !== undefined ? { continuousStageId } : {}),
+        ...(beforeEnqueue ? { beforeEnqueue } : {}),
       })
     } catch (error) {
       if (error?.delivered !== true) {

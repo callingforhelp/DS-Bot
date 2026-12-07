@@ -10,6 +10,7 @@
 // that waits for it, and an outcome that cannot be read is said to be unknown. The
 // request itself is never sent again there.
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HISTORY_TIMEOUT_MS, isWorkTool, MESSAGE_INLINE_MAX, SOURCE_KIND, STEER_CUT } from './constants.js'
@@ -18,7 +19,7 @@ import { replaceFile } from './files.js'
 import { stripOwnName } from './groups.js'
 import { answerSender, cutOffText, failureLine, turnFailure } from './turns.js'
 import { textOf } from './text.js'
-import { addressedSession, isActiveTask, ownChatSessions, returnAddress, sessionRoomId, threadCurrentOfPart, threadOfPart } from './threads.js'
+import { addressedSession, isActiveTask, ownChatSessions, returnAddress, sameConversation, sessionRoomId, threadCurrentOfPart, threadOfPart } from './threads.js'
 import { BotResponseRefusal } from './bot-response-policy.js'
 
 // Long enough for DSH to finish opening its workspaces after a start.
@@ -145,10 +146,18 @@ function findRecordedTurn(events, record) {
   const turns = turnsOf(events)
   if (typeof record?.turn === 'number') {
     for (let at = turns.length - 1; at >= 0; at -= 1) {
-      if (turns[at].turn === record.turn) return chainSteerCuts(turns, at)
+      if (turns[at].turn !== record.turn) continue
+      const found = chainSteerCuts(turns, at)
+      // An explicit turn number can recover a legacy record without a receipt, but
+      // not one whose receipt identifies a different exchange.
+      if (record.roomId === undefined && record.trigger?.exchangeId !== undefined && found.took.length > 0
+        && !found.took.some(source => source.exchangeId === record.trigger.exchangeId)) return undefined
+      return found
     }
     return undefined
   }
+  // A legacy trigger is not evidence that the last, unrelated turn was its turn.
+  if (record?.roomId === undefined && record?.trigger?.exchangeId !== undefined) return undefined
   return turns.length > 0 ? chainSteerCuts(turns, turns.length - 1) : undefined
 }
 
@@ -260,10 +269,17 @@ export function install(rt) {
     coord?.upsertTurn?.(id, next)
     persist()
   }
-  const forgetQueued = (exchangeId, routingKey) => {
-    if (!stopped && rt.readOnly() === undefined) coord?.removeDelivery?.(exchangeId)
+  // `expected` ({ receiptKey, sessionId }) limits a consumed settlement to the delivery that
+  // was actually read, in memory and in the durable row: a reply or another recipient's
+  // request reusing the exchange id is left alone (W122-01).
+  const forgetQueued = (exchangeId, routingKey, { consumed = false, expected } = {}) => {
+    if (!stopped && rt.readOnly() === undefined) {
+      if (consumed === true) coord?.markDeliveryConsumed?.(exchangeId, expected)
+      else coord?.removeDelivery?.(exchangeId)
+    }
     for (const [sessionId, list] of Object.entries(queued)) {
-      const at = list.findIndex(item => item.args.exchangeId === exchangeId && (routingKey === undefined || item.args.routing?.key === routingKey))
+      const at = list.findIndex(item => item.args.exchangeId === exchangeId && (routingKey === undefined || item.args.routing?.key === routingKey)
+        && (expected === undefined || (receiptKeyOf(item.args) === expected.receiptKey && (expected.sessionId === undefined || sessionId === expected.sessionId))))
       if (at === -1) continue
       const rest = list.toSpliced(at, 1)
       queued = { ...queued }
@@ -382,11 +398,12 @@ export function install(rt) {
       // obligation is visible to unreadOf (batch liveness, room reports) while the policy
       // gate runs, and a turn taking it up or a crash mid-send never loses track of it.
       const at = Date.now()
+      const { beforeEnqueue: _beforeEnqueue, ...persistedArgs } = noted
       const waiting = queued[sessionId] ?? []
       const idx = waiting.findIndex(item => item.args?.exchangeId === noted.exchangeId)
-      const note = { at, args: noted }
+      const note = { at, args: persistedArgs }
       queued = { ...queued, [sessionId]: idx === -1 ? [...waiting, note] : waiting.with(idx, note) }
-      coord?.upsertDelivery?.(sessionId, noted, at)
+      coord?.upsertDelivery?.(sessionId, persistedArgs, at)
       persist()
       const retryRouting = repeat ? failed.get(key) : undefined
       let authorized
@@ -416,12 +433,13 @@ export function install(rt) {
       }
       if (authorized.routing !== undefined) {
         noted.routing = authorized.routing
-        const noteWithRouting = { at, args: noted }
+        persistedArgs.routing = authorized.routing
+        const noteWithRouting = { at, args: persistedArgs }
         const current = queued[sessionId] ?? []
         const atIdx = current.findIndex(item => item.args?.exchangeId === noted.exchangeId)
         if (atIdx !== -1) {
           queued = { ...queued, [sessionId]: current.with(atIdx, noteWithRouting) }
-          coord?.upsertDelivery?.(sessionId, noted, at)
+          coord?.upsertDelivery?.(sessionId, persistedArgs, at)
         }
       }
       try {
@@ -450,6 +468,23 @@ export function install(rt) {
 
   // What a Session was sent and no turn has read yet.
   rt.unreadOf = sessionId => (queued[sessionId] ?? []).map(item => item.args)
+  rt.markDeliveryEnqueued = (exchangeId, continuousCtx) => {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return
+    if (!stopped && rt.readOnly() === undefined) coord?.markDeliveryEnqueued?.(exchangeId)
+    for (const [sessionId, list] of Object.entries(queued)) {
+      const at = list.findIndex(item => item.args?.exchangeId === exchangeId)
+      if (at === -1) continue
+      if (list[at].status !== 'enqueued') {
+        queued = { ...queued, [sessionId]: list.with(at, { ...list[at], status: 'enqueued' }) }
+      }
+      break
+    }
+    rt.continuousMarkDispatchEnqueued?.(continuousCtx?.fromId, {
+      ...(continuousCtx?.reservationId ? { reservationId: continuousCtx.reservationId } : {}),
+      ...(continuousCtx?.runId ? { runId: continuousCtx.runId } : {}),
+      exchangeId,
+    })
+  }
   rt.forgetDelivery = forgetQueued
   rt.forgetTaskStartDeliveries = forgetTaskStartDeliveries
   rt.restoreDelivery = (sessionId, args) => {
@@ -469,33 +504,639 @@ export function install(rt) {
     && list.some(item => item?.args?.role === 'task-report' && item.args.taskId === taskId))
     || (!rt.isTaskSettling?.(taskId) && coord?.hasPendingObligation?.(`task-report:${taskId}`) === true)
 
+  // Messages currently being withdrawn by the host (hold, closed-request, or
+  // post-receipt cleanup) must not trigger the discard listener to erase their
+  // durable delivery rows.
+  const withdrawingInboxMessages = new Set()
+  // Withdrawal obligations. A message withdrawn from a Session's inbox is only gone once a
+  // flush that STARTED after its removal succeeds. Each obligation names the exchange (not
+  // just the Session) and carries a generation, so
+  //  - after a restart, which restores the last persisted inbox, the stale copy is removed
+  //    again before that Session is flushed (CM-9DCF-02);
+  //  - an older flush finishing never acknowledges a newer withdrawal (W99-01);
+  //  - a Session that cannot be resolved, or whose flush fails, stays owed (W99-02).
+  // They are journaled to a small file before the first flush is awaited; a journal that
+  // cannot be written is reported to the caller, which then must not settle the delivery
+  // row (W99-03).
+  const pendingFlushFile = join(home, 'withdrawal-flushes.json')
+  /** @type {Map<string, {session?: any, items: Map<string, {exchangeId?: string, receiptKey?: string, legacy?: boolean, gen: number}>}>} */
+  const withdrawalObligations = new Map()
+  // A receipt observed during a store outage has no verified destination yet.
+  // Keep it separate from inbox withdrawals until its reading part is verified.
+  const uncheckedReceipts = new Map()
+  const rememberUnchecked = (receipt) => {
+    uncheckedReceipts.set(JSON.stringify([receipt.reader, receipt.receiptKey]), receipt)
+  }
+  const hasWithdrawals = () => withdrawalObligations.size > 0 || uncheckedReceipts.size > 0
+  let obligationGen = 0
+  const obligationKey = item => `${item.exchangeId ?? ''}\u0000${item.receiptKey ?? ''}${item.legacy ? '\u0000legacy' : ''}`
+  const addObligation = (sid, session, item) => {
+    const entry = withdrawalObligations.get(sid) ?? { items: new Map() }
+    if (session !== undefined) entry.session = session
+    obligationGen += 1
+    const key = obligationKey(item)
+    const settle = item.settle ?? entry.items.get(key)?.settle
+    entry.items.set(key, { ...item, ...(settle !== undefined ? { settle } : {}), gen: obligationGen })
+    withdrawalObligations.set(sid, entry)
+  }
+  // A read receipt whose row could not be settled yet (its cleanup was not recorded) leaves
+  // the settlement with the obligation: the journal carries it, and the row becomes
+  // `consumed` as soon as the last owed Session of the exchange has flushed (W99-03). The
+  // settlement names the receipt it belongs to (key and recipient): a row that has since
+  // moved on to another reply or recipient is never consumed by it (W122-01).
+  const sameReceipt = (item, key) => (item.receiptKey ?? '') === (key ?? '')
+  const attachSettle = (exchangeId, settle) => {
+    const parts = []
+    for (const [sid, entry] of withdrawalObligations) {
+      const item = entry.items.get(obligationKey({ exchangeId, receiptKey: settle.receiptKey }))
+      if (item !== undefined) {
+        item.settle = settle
+        parts.push(sid)
+      }
+    }
+    return parts
+  }
+  const detachSettle = (exchangeId, receiptKey) => {
+    for (const [sid, entry] of withdrawalObligations) {
+      for (const [key, item] of entry.items) {
+        if (item.exchangeId !== exchangeId || item.settle === undefined || !sameReceipt(item, receiptKey)) continue
+        if (item.flushed === true) entry.items.delete(key)
+        else delete item.settle
+      }
+      if (entry.items.size === 0) withdrawalObligations.delete(sid)
+    }
+  }
+  // The delivery row as the durable table has it now (the in-memory list only without one):
+  // `{ ok: false }` means it could not be read, which is not the same as no row (W127-01).
+  const lookupRow = (exchangeId) => {
+    if (typeof coord?.lookupDelivery === 'function') return coord.lookupDelivery(exchangeId)
+    if (typeof coord?.listAllDeliveries === 'function') {
+      const row = coord.listAllDeliveries().find(entry => entry.exchangeId === exchangeId)
+      return { ok: true, row: row === undefined ? undefined : { sessionId: row.sessionId, args: row.args, status: row.status } }
+    }
+    for (const [sid, list] of Object.entries(queued)) {
+      const item = Array.isArray(list) ? list.find(entry => entry?.args?.exchangeId === exchangeId) : undefined
+      if (item !== undefined) return { ok: true, row: { sessionId: sid, args: item.args, status: item.status ?? 'queued' } }
+    }
+    return { ok: true, row: undefined }
+  }
+  // True once the exchange needs nothing more: the row was consumed, was never this
+  // receipt's, or is gone. False while the matching row is still pending after the write,
+  // or cannot be read, so the settlement stays on record and is tried again.
+  const settleExchange = (exchangeId, senderSessionId, { receiptKey, sessionId } = {}) => {
+    const found = lookupRow(exchangeId)
+    if (!found.ok) return false
+    const row = found.row
+    if (row === undefined) return true
+    if (!receiptKey) return false
+    if (receiptKeyOf(row.args) !== receiptKey) return true
+    if (!sessionId) return false
+    if (row.sessionId !== sessionId) return true
+    // Continuous accounting follows the sender, when one is known; the settlement does not.
+    forgetQueued(exchangeId, undefined, { consumed: true, expected: { receiptKey, sessionId } })
+    const reservation = coord?.getContinuousExchange?.(exchangeId)
+    if (senderSessionId && row.args.fromId === senderSessionId && (!reservation || (
+      reservation.state === 'consumed' && reservation.botId === senderSessionId && reservation.toBotId === row.args.toId
+    ))) {
+      const runId = reservation?.runId ?? row.args.continuousRunId
+      const reservationId = reservation?.reservationId ?? row.args.continuousReservationId
+      rt.continuousMarkDispatchEnqueued?.(senderSessionId, { exchangeId, runId, reservationId })
+      rt.continuousRetireReplay?.(senderSessionId, reservationId, runId, exchangeId)
+    }
+    if (coord === undefined || rt.readOnly() !== undefined) return true
+    const after = lookupRow(exchangeId)
+    if (!after.ok) return false
+    return after.row?.status !== 'queued' && after.row?.status !== 'enqueued'
+  }
+  // The one settlement operation: confirm the matching row durably, or journal the settlement
+  // (receipt key + recipient, already flushed) under `holdSid` and retry it. Live receipts,
+  // cold-history receipts and replayed obligations all end here (W99-03).
+  const settleOrHold = (holdSid, exchangeId, { receiptKey, sessionId, senderSessionId } = {}) => {
+    if (settleExchange(exchangeId, senderSessionId, { receiptKey, sessionId })) return true
+    addObligation(holdSid, undefined, {
+      exchangeId,
+      receiptKey,
+      flushed: true,
+      settle: { ...(senderSessionId !== undefined ? { senderSessionId } : {}), receiptKey, sessionId },
+    })
+    persistObligations().catch(error => rt.warn?.('ds-bot: noting the unfinished settlement failed: %s', error))
+    scheduleWithdrawalFlushRetry()
+    return false
+  }
+  // Settles every receipt whose owed Sessions have all flushed, before the journal drops it;
+  // false while one of them could not be durably settled.
+  const completeSettles = () => {
+    const groups = new Map()
+    for (const [sid, entry] of withdrawalObligations) {
+      for (const item of entry.items.values()) {
+        if (item.exchangeId === undefined) continue
+        const key = `${item.exchangeId}\u0000${item.receiptKey ?? ''}`
+        const group = groups.get(key) ?? { exchangeId: item.exchangeId, receiptKey: item.receiptKey, settle: undefined, done: true, sids: new Set() }
+        group.sids.add(sid)
+        if (item.settle !== undefined) group.settle = item.settle
+        if (item.flushed !== true) group.done = false
+        groups.set(key, group)
+      }
+    }
+    let allSettled = true
+    for (const group of groups.values()) {
+      if (group.settle === undefined || !group.done) continue
+      const receiptKey = group.settle.receiptKey ?? group.receiptKey
+      if (!receiptKey) {
+        allSettled = false
+        continue
+      }
+      const found = lookupRow(group.exchangeId)
+      if (!found.ok) {
+        allSettled = false
+        continue
+      }
+      let sessionId = group.settle.sessionId
+      const row = found.row
+      if (row && receiptKeyOf(row.args) === receiptKey) {
+        const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
+        if (sessionId === undefined) {
+          const parts = receiptParts(row.args, row.sessionId, dest)
+          if (![...group.sids].every(sid => parts.includes(sid))) {
+            allSettled = false
+            continue
+          }
+          sessionId = row.sessionId
+        }
+        // A previously empty receipt part can acquire a copy during a sibling's
+        // flush. Recheck every part synchronously with the final settlement.
+        if (row.sessionId === sessionId) {
+          const before = obligationGen
+          removeLiveCopies(row.args, sessionId, dest)
+          if (before !== obligationGen) {
+            attachSettle(group.exchangeId, { ...group.settle, receiptKey, sessionId })
+            allSettled = false
+            continue
+          }
+        }
+      }
+      if (settleExchange(group.exchangeId, group.settle.senderSessionId, { receiptKey, sessionId })) detachSettle(group.exchangeId, group.receiptKey)
+      else allSettled = false
+    }
+    return allSettled
+  }
+  try {
+    const saved = JSON.parse(readFileSync(pendingFlushFile, 'utf8'))
+    if (Array.isArray(saved)) {
+      // An older file listed only Session ids: flush them, with nothing known to remove.
+      for (const sid of saved) if (typeof sid === 'string' && sid !== '') addObligation(sid, undefined, { legacy: true })
+    } else if (saved && typeof saved === 'object' && saved.sessions && typeof saved.sessions === 'object') {
+      for (const receipt of Array.isArray(saved.uncheckedReceipts) ? saved.uncheckedReceipts : []) {
+        if (typeof receipt?.reader === 'string' && typeof receipt.exchangeId === 'string' && typeof receipt.receiptKey === 'string') rememberUnchecked(receipt)
+      }
+      for (const [sid, items] of Object.entries(saved.sessions)) {
+        if (typeof sid !== 'string' || sid === '' || !Array.isArray(items)) continue
+        if (items.length === 0) addObligation(sid, undefined, { legacy: true })
+        for (const item of items) {
+          if (typeof item?.exchangeId === 'string' && item.exchangeId !== '') {
+            addObligation(sid, undefined, {
+              exchangeId: item.exchangeId,
+              receiptKey: typeof item.receiptKey === 'string' ? item.receiptKey : (typeof item.settle?.receiptKey === 'string' ? item.settle.receiptKey : undefined),
+              // The sender only matters to Continuous accounting; the settlement itself is the
+              // receipt (key and recipient), kept whether or not a sender was recorded (W130-02).
+              ...(item.settle !== null && typeof item.settle === 'object'
+                ? { settle: {
+                    ...(typeof item.settle.senderSessionId === 'string' ? { senderSessionId: item.settle.senderSessionId } : {}),
+                    receiptKey: typeof item.settle.receiptKey === 'string' ? item.settle.receiptKey : undefined,
+                    sessionId: typeof item.settle.sessionId === 'string' ? item.settle.sessionId : undefined,
+                  } }
+                : {}),
+            })
+          }
+          else addObligation(sid, undefined, { legacy: true })
+        }
+      }
+    }
+  } catch {
+    // No file, or an unreadable one: there is nothing to retry.
+  }
+  let journalWrite = Promise.resolve()
+  // Resolves once the journal matches what is owed now; rejects when it cannot be written,
+  // and a later write still goes ahead.
+  const persistObligations = () => {
+    if (stopped || rt.readOnly() !== undefined) return Promise.resolve()
+    const sessions = {}
+    for (const [sid, entry] of withdrawalObligations) {
+      sessions[sid] = [...entry.items.values()].map(item => (item.legacy ? { legacy: true } : { exchangeId: item.exchangeId, receiptKey: item.receiptKey, ...(item.settle !== undefined ? { settle: item.settle } : {}) }))
+    }
+    const unchecked = [...uncheckedReceipts.values()]
+    const empty = !hasWithdrawals()
+    const run = journalWrite.then(async () => {
+      if (empty) {
+        await unlink(pendingFlushFile).catch((error) => { if (error?.code !== 'ENOENT') throw error })
+        return
+      }
+      const temp = `${pendingFlushFile}.${process.pid}.tmp`
+      await mkdir(home, { recursive: true })
+      try {
+        await writeFile(temp, JSON.stringify({ version: 2, sessions, ...(unchecked.length ? { uncheckedReceipts: unchecked } : {}) }), 'utf8')
+        await replaceFile(temp, pendingFlushFile)
+      } catch (error) {
+        await unlink(temp).catch(() => {})
+        throw error
+      }
+    })
+    journalWrite = run.catch(() => {})
+    return run
+  }
+  let withdrawalFlushTimer
+  let withdrawalRetryAttempts = 0
+  const liveAgentOf = (sid) => {
+    const registry = ctx.get?.('agents') ?? ctx.agents
+    return registry?.get?.(sid)
+  }
+  const copyMatches = (message, item) => {
+    const source = message?.source
+    if (source?.exchangeId !== item.exchangeId || (item.settle && !item.receiptKey)) return false
+    return source.role === undefined || item.receiptKey === undefined || receiptKeyOf(source) === item.receiptKey
+  }
+  // What a legacy (bare Session id) obligation owes is not recorded: rebuild it from the
+  // durable delivery rows. A copy whose row says consumed or held is withdrawn; a copy whose row is
+  // still pending stays; a copy whose row cannot be read at all makes the answer unknown.
+  const legacyCopies = (agent) => {
+    const owed = []
+    let unknown = false
+    const messages = [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
+      .filter(message => message?.source?.kind === SOURCE_KIND && message.source.exchangeId)
+    if (messages.length === 0) return { owed, unknown }
+    if (coord === undefined || coord.hadInitialReadFailure?.() === true || typeof coord.listAllDeliveries !== 'function') return { owed, unknown: true }
+    const rows = new Map(coord.listAllDeliveries().map(row => [row.exchangeId, row]))
+    for (const message of messages) {
+      const row = rows.get(message.source.exchangeId)
+      if (row === undefined) {
+        unknown = true
+        continue
+      }
+      const identity = { exchangeId: row.exchangeId, receiptKey: receiptKeyOf(row.args) }
+      if (!copyMatches(message, identity)) continue
+      // Every status the delivery table knows: a consumed, held or cancelled row owes the
+      // withdrawal, a queued or enqueued one is still wanted, anything else is not understood.
+      if (row.status === 'consumed' || row.status === 'held' || row.status === 'cancelled') owed.push(message)
+      else if (row.status !== 'queued' && row.status !== 'enqueued') unknown = true
+    }
+    return { owed, unknown }
+  }
+  const copiesOwed = (agent, items) => {
+    const legacy = items.some(item => item.legacy) ? legacyCopies(agent) : { owed: [], unknown: false }
+    const doomed = new Set(legacy.owed)
+    for (const message of [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]) {
+      if (items.some(item => !item.legacy && copyMatches(message, item))) doomed.add(message)
+    }
+    return { doomed, unknown: legacy.unknown }
+  }
+  const removeInboxCopies = (agent, items) => {
+    let changed = false
+    const { doomed, unknown } = copiesOwed(agent, items)
+    for (const message of doomed) {
+      for (const item of items) {
+        if (item.flushed && (item.legacy || copyMatches(message, item))) item.flushed = false
+      }
+      if (message?.id !== undefined) withdrawingInboxMessages.add(message.id)
+      try {
+        if (agent.inbox?.remove?.(message.id)) changed = true
+      } finally {
+        if (message?.id !== undefined) withdrawingInboxMessages.delete(message.id)
+      }
+    }
+    // A copy that is still queued after its removal is still runnable: nothing may flush
+    // the Session as if it were gone (CM-9DCF-01).
+    // By receipt identity, not object identity: a replacement message is still a copy.
+    const after = copiesOwed(agent, items)
+    return { changed, unknown: unknown || after.unknown, remaining: after.doomed.size > 0 }
+  }
+  // One flush at a time per Session; the generation it covers is read at the moment it starts.
+  const flushChains = new Map()
+  const resolveOwedAgent = async (sid) => {
+    try {
+      return { agent: liveAgentOf(sid) ?? await rt.resolveAgent(sid) }
+    } catch (error) {
+      rt.warn?.('ds-bot: resolving %s to flush its withdrawn messages failed: %s', sid, error)
+      return { failed: true }
+    }
+  }
+  const flushOnce = async (sid) => {
+    const entry = withdrawalObligations.get(sid)
+    if (entry === undefined) return true
+    // Only settlements are left (every copy was flushed away already): nothing to flush.
+    if ([...entry.items.values()].every(item => item.flushed === true)) return completeSettles()
+    if (typeof ctx.sessions?.flush !== 'function') {
+      rt.warn?.('ds-bot: no session flush is available for %s yet', sid)
+      return false
+    }
+    const resolved = await resolveOwedAgent(sid)
+    if (resolved.failed) return false
+    const agent = resolved.agent
+    entry.agent = agent
+    const session = agent?.session ?? entry.session
+    if (session === undefined) {
+      rt.warn?.('ds-bot: %s is not available to flush its withdrawn messages yet', sid)
+      return false
+    }
+    // A restored inbox holds what was already read or withdrawn: take it out again first.
+    const stripped = removeInboxCopies(agent, [...entry.items.values()])
+    if (stripped.unknown || stripped.remaining) {
+      rt.warn?.('ds-bot: cannot tell which messages %s still owes, or one could not be removed; keeping its flush on record', sid)
+      return false
+    }
+    const coveredThrough = obligationGen
+    try {
+      await ctx.sessions.flush(session)
+    } catch (error) {
+      rt.warn?.('ds-bot: flushing withdrawn messages for %s failed: %s', sid, error)
+      return false
+    }
+    // A flush can yield to an inbox insertion, including one on a previously
+    // flushed sibling. Such a part owes a new removal and a subsequent flush.
+    let clean = true
+    for (const [part, owed] of withdrawalObligations) {
+      const live = liveAgentOf(part) ?? owed.agent ?? (part === sid ? agent : undefined)
+      for (const item of owed.items.values()) {
+        const left = copiesOwed(live, [item])
+        if (left.unknown || left.doomed.size) {
+          item.flushed = false
+          clean = false
+        }
+      }
+    }
+    if (!clean) return false
+    const current = withdrawalObligations.get(sid)
+    if (current !== undefined) {
+      for (const [key, item] of current.items) {
+        if (item.gen > coveredThrough) continue
+        if (item.settle !== undefined) item.flushed = true
+        else current.items.delete(key)
+      }
+      if (current.items.size === 0) withdrawalObligations.delete(sid)
+    }
+    return completeSettles()
+  }
+  const flushSession = (sid) => {
+    const run = (flushChains.get(sid) ?? Promise.resolve()).then(() => flushOnce(sid))
+    flushChains.set(sid, run.catch(() => {}))
+    return run
+  }
+  const flushPendingWithdrawals = async () => {
+    if (stopped || rt.readOnly() !== undefined || !hasWithdrawals()) return true
+    for (const [key, receipt] of uncheckedReceipts) {
+      const found = lookupRow(receipt.exchangeId)
+      if (!found.ok) continue
+      const row = found.row
+      if (row && receiptKeyOf(row.args) === receipt.receiptKey) {
+        const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
+        if (receiptParts(row.args, row.sessionId, dest).includes(receipt.reader)) {
+          prepareRecoveredRead(row.args, row.sessionId, dest, undefined, receipt.senderSessionId)
+        }
+      }
+      uncheckedReceipts.delete(key)
+    }
+    // Every owed Session is resolved and stripped before the first flush is awaited, so one
+    // Session cannot take a stale copy while another is being flushed (CM-9DCF-01).
+    const owed = Array.from(withdrawalObligations.keys())
+    for (const sid of owed) {
+      const live = liveAgentOf(sid)
+      if (live !== undefined) removeInboxCopies(live, [...withdrawalObligations.get(sid).items.values()])
+    }
+    // No flush starts unless every owed Session resolved and was stripped cleanly: a flush
+    // that runs while another owed Session still holds a stale copy could persist it.
+    const prepared = await Promise.all(owed.map(async (sid) => {
+      const entry = withdrawalObligations.get(sid)
+      if (entry === undefined || [...entry.items.values()].every(item => item.flushed === true)) return true
+      const resolved = await resolveOwedAgent(sid)
+      if (resolved.failed || (resolved.agent?.session ?? entry.session) === undefined) return false
+      entry.agent = resolved.agent
+      const stripped = removeInboxCopies(resolved.agent, [...entry.items.values()])
+      return !stripped.unknown && !stripped.remaining
+    }))
+    let allOk = prepared.every(Boolean)
+    if (allOk) {
+      for (const sid of owed) {
+        if (!await flushSession(sid)) allOk = false
+      }
+    }
+    await persistObligations().catch(error => rt.warn?.('ds-bot: noting pending withdrawal flushes failed: %s', error))
+    if (allOk && !hasWithdrawals()) withdrawalRetryAttempts = 0
+    else scheduleWithdrawalFlushRetry()
+    return allOk && !hasWithdrawals()
+  }
+  function scheduleWithdrawalFlushRetry() {
+    if (stopped || rt.readOnly() !== undefined || !hasWithdrawals() || withdrawalFlushTimer !== undefined) return
+    const delay = Math.min(100 * 2 ** withdrawalRetryAttempts, 5000)
+    withdrawalRetryAttempts += 1
+    withdrawalFlushTimer = setTimeout(() => {
+      withdrawalFlushTimer = undefined
+      void flushPendingWithdrawals()
+    }, delay)
+    withdrawalFlushTimer?.unref?.()
+  }
+  // Removes every live copy of one exchange from its receipt parts, all before any await
+  // (CM-9DCF-01), and records what each Session is now owed. Synchronous.
+  const removeLiveCopies = (args, sessionId, dest, resolvedAgent) => {
+    const candidates = []
+    const item = { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args) }
+    // `remaining`: a matching copy is still queued after its removal, so it is still runnable.
+    candidates.remaining = false
+    for (const sid of receiptParts(args, sessionId, dest)) {
+      const live = (sid === dest ? resolvedAgent : undefined) ?? liveAgentOf(sid) ?? withdrawalObligations.get(sid)?.agent
+      const found = []
+      for (const message of [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])]) {
+        const source = message?.source
+        if (source?.exchangeId !== args.exchangeId) continue
+        if (source.role !== undefined && receiptKeyOf(source) !== receiptKeyOf(args)) continue
+        found.push(message)
+      }
+      // Owed from the moment a copy is found, whether or not remove() succeeds (CM-9DCF-01).
+      if (found.length > 0) addObligation(sid, live?.session, item)
+      for (const message of found) {
+        if (message?.id !== undefined) withdrawingInboxMessages.add(message.id)
+        try {
+          live.inbox?.remove?.(message.id)
+        } finally {
+          if (message?.id !== undefined) withdrawingInboxMessages.delete(message.id)
+        }
+      }
+      const left = [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])]
+      if (left.some(message => message?.source?.exchangeId === args.exchangeId && (message.source.role === undefined || receiptKeyOf(message.source) === receiptKeyOf(args)))) candidates.remaining = true
+      if (found.length > 0 || withdrawalObligations.has(sid)) candidates.push(sid)
+    }
+    return candidates
+  }
+  // Journals the obligations, then flushes each owed Session. `unrecorded` means a flush
+  // failed AND the journal could not be written: nothing durable says cleanup is owed.
+  // A copy that is still queued (`remaining`) counts as unrecorded too: the row must not be
+  // settled while a Session could still run it.
+  const settleWithdrawals = async (sids) => {
+    const remaining = sids.remaining === true
+    if (sids.length === 0) return { ok: true, failed: [], unrecorded: remaining }
+    if (remaining) {
+      // A matching copy is still runnable somewhere: no Session is flushed (a flush now could
+      // persist it). The obligations are journaled and tried again (CM-9DCF-01).
+      await persistObligations().catch(error => rt.warn?.('ds-bot: noting pending withdrawal flushes failed: %s', error))
+      scheduleWithdrawalFlushRetry()
+      return { ok: false, failed: [...new Set(sids)].map(sid => ({ sid })), unrecorded: true }
+    }
+    let journaled = true
+    await persistObligations().catch((error) => {
+      journaled = false
+      rt.warn?.('ds-bot: noting pending withdrawal flushes failed: %s', error)
+    })
+    // The journal write was asynchronous: every owed queue is checked again, by receipt
+    // identity, before the first Session is flushed (CM-9DCF-01).
+    let blocked = false
+    for (const sid of new Set(sids)) {
+      const entry = withdrawalObligations.get(sid)
+      if (entry === undefined) continue
+      const live = liveAgentOf(sid)
+      const resolved = live ? { agent: live } : await resolveOwedAgent(sid)
+      if (resolved.failed || !resolved.agent) {
+        blocked = true
+        continue
+      }
+      entry.agent = resolved.agent
+      const stripped = removeInboxCopies(resolved.agent, [...entry.items.values()])
+      if (stripped.remaining || stripped.unknown) blocked = true
+    }
+    if (blocked) {
+      scheduleWithdrawalFlushRetry()
+      return { ok: false, failed: [...new Set(sids)].map(sid => ({ sid })), unrecorded: true }
+    }
+    const failed = []
+    for (const sid of new Set(sids)) {
+      if (!await flushSession(sid)) failed.push({ sid })
+    }
+    await persistObligations().catch(() => { journaled = journaled && failed.length === 0 })
+    if (failed.length > 0) scheduleWithdrawalFlushRetry()
+    return { ok: failed.length === 0, failed, unrecorded: remaining || (failed.length > 0 && !journaled) }
+  }
+  rt.flushPendingWithdrawals = flushPendingWithdrawals
+
   // A message is done with once a turn takes it up, or once it leaves the inbox untaken
   // while DS Bot runs: the user stopped the Bot, or DS Bot moved or withdrew it.
   ctx.on('agent/inbox/discarded', ({ agent, message } = {}) => {
-    if (rt.isMovingInboxMessage?.(message?.id) === true) return
+    if (rt.isMovingInboxMessage?.(message?.id) === true || withdrawingInboxMessages.has(message?.id)) return
     const source = message?.source
-    if (source?.kind === SOURCE_KIND && source.exchangeId) forgetQueued(source.exchangeId)
+    if (source?.kind === SOURCE_KIND && source.exchangeId) {
+      if (coord?.deliveryStatus?.(source.exchangeId) === 'held') return
+      rt.continuousRetireReplay?.(source.senderSessionId, undefined, undefined, source.exchangeId)
+      forgetQueued(source.exchangeId)
+    }
     if (source?.kind === SOURCE_KIND && (source.role === 'post' || source.role === 'goal') && typeof source.roomId === 'string') {
       rt.roomRelayDiscarded?.(source, agent?.id ?? agent?.session?.id)
     }
   })
   // Exchanges a turn took up since this start, until the resends are done, so a resend
   // never repeats one.
-  let taken = (Object.keys(interrupted.queued).length > 0 || coord?.hadInitialReadFailure?.() === true) ? new Set() : undefined
+  // Receipts by exchange id, each kept as the source it arrived in: a message that merely
+  // shares an exchange id with a pending delivery (a reply joined to a request) is not that
+  // delivery's receipt (CM-9DCF-04).
+  let taken = (Object.keys(interrupted.queued).length > 0 || coord?.hadInitialReadFailure?.() === true) ? new Map() : undefined
+  const receiptMatches = (info, args) => info?.exchangeId === args?.exchangeId
+    && (info.role === undefined || args.role === undefined || receiptKeyOf(info) === receiptKeyOf(args))
+  // Only a receipt in one of the delivery's own receipt parts counts (W112-01).
+  const isTaken = (args, savedId, dest) => {
+    const entries = args?.exchangeId === undefined ? undefined : taken?.get(args.exchangeId)
+    if (entries === undefined) return false
+    const parts = new Set(receiptParts(args, savedId, dest))
+    return entries.some(entry => parts.has(entry.sessionId) && receiptMatches(entry.info, args))
+  }
+  const noteTaken = (info, sessionId) => {
+    if (taken === undefined) return
+    taken.set(info.exchangeId, [...(taken.get(info.exchangeId) ?? []), { info, sessionId }])
+  }
+  // Cleanup for this exchange is still owed by some Session (W99-03).
+  const hasPendingObligationFor = (args) => {
+    const key = receiptKeyOf(args)
+    if ([...uncheckedReceipts.values()].some(receipt => receipt.receiptKey === key)) return true
+    for (const entry of withdrawalObligations.values()) {
+      for (const item of entry.items.values()) {
+        if (item.exchangeId === args.exchangeId && (item.receiptKey === undefined || item.receiptKey === key)) return true
+      }
+    }
+    return false
+  }
   // The first turn event of each Session since this start, until the noted turns are
   // picked up. A turn that ends, or still runs, before one starts here outlived the
   // last run: only DS Bot restarted (the plugin reloaded) and DSH went on.
   let firstTurn = (Object.keys(interrupted.turns).length > 0 || coord?.hadInitialReadFailure?.() === true) ? new Map() : undefined
+  const receiptSourcesOf = (source) => {
+    const out = []
+    if (source?.kind === SOURCE_KIND && source.exchangeId) out.push(source)
+    if (Array.isArray(source?.joined)) {
+      for (const item of source.joined) {
+        const info = item?.info
+        if (info?.exchangeId && !out.some(seen => seen.exchangeId === info.exchangeId && receiptKeyOf(seen) === receiptKeyOf(info))) out.push(info)
+      }
+    }
+    return out
+  }
+  // `{ ok: false }` when the durable row cannot be read: that is not an absent row.
+  const deliveryRowOf = (exchangeId) => {
+    const found = lookupRow(exchangeId)
+    if (!found.ok) return found
+    if (found.row === undefined || found.row.status === 'consumed') return { ok: true, row: undefined }
+    return { ok: true, row: { sessionId: found.row.sessionId, args: found.row.args } }
+  }
+  // A Session read this exchange. Every copy of it still waiting in any receipt part, the
+  // reading Session's own other queue included, is withdrawn through the durable pipeline
+  // first, and the row is settled only when that cleanup is recorded (CM-9DCF-03, W99-03).
+  // A message that only shares the exchange id with the pending delivery settles nothing
+  // (CM-9DCF-04).
+  const noteReceipt = (consumerId, info) => {
+    const exchangeId = info.exchangeId
+    const looked = deliveryRowOf(exchangeId)
+    if (!looked.ok) {
+      // The row cannot be read now: the receipt's own key and the reading Session are kept,
+      // and the recipient is established once it can be (W127-01).
+      rememberUnchecked({ reader: consumerId, exchangeId, receiptKey: receiptKeyOf(info), senderSessionId: info.senderSessionId })
+      persistObligations().catch(error => rt.warn?.('ds-bot: saving an unchecked receipt failed: %s', error))
+      scheduleWithdrawalFlushRetry()
+      return
+    }
+    const row = looked.row
+    if (row === undefined || !receiptMatches(info, row.args)) return
+    const dest = resolveReplayTarget(row.sessionId, row.args)?.sessionId
+    if (!receiptParts(row.args, row.sessionId, dest).includes(consumerId)) return
+    const owed = prepareRecoveredRead(row.args, row.sessionId, dest, undefined, info.senderSessionId, row.sessionId, consumerId)
+    if (owed.length) settleWithdrawals(owed).catch(error => rt.warn?.('ds-bot: withdrawing other copies failed: %s', error))
+  }
+  // Attach the read before the first retryable removal/flush returns to its caller.
+  const prepareReadWithdrawal = (args, sessionId, dest, agent, senderSessionId, rowSession = sessionId) => {
+    const identity = { receiptKey: receiptKeyOf(args), sessionId: rowSession, senderSessionId }
+    const removed = removeLiveCopies(args, sessionId, dest, agent)
+    const owed = attachSettle(args.exchangeId, identity)
+    owed.remaining = removed.remaining
+    if (owed.length === 0) settleOrHold(sessionId, args.exchangeId, identity)
+    return owed
+  }
+  // An unloaded receipt part can own a runnable copy. Journal it so a failed
+  // resolve can retry across restarts. A live receipt already identifies its active
+  // reader; removeLiveCopies still checks any registered inbox for that Session.
+  const prepareRecoveredRead = (args, sessionId, dest, agent, senderSessionId, rowSession = sessionId, activeReader) => {
+    for (const sid of receiptParts(args, sessionId, dest)) {
+      if (sid === activeReader || (sid === dest && agent) || liveAgentOf(sid)) continue
+      addObligation(sid, undefined, { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args) })
+    }
+    return prepareReadWithdrawal(args, sessionId, dest, agent, senderSessionId, rowSession)
+  }
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
     if ((event.type === 'turn/start' || event.type === 'turn/end') && firstTurn?.has(id) === false) {
       firstTurn.set(id, { type: event.type, turn: event.data?.turn, reason: event.data?.reason })
     }
-    if (event.type === 'user/message' && event.data?.source?.kind === SOURCE_KIND && event.data.source.exchangeId) {
-      rt.workNoteTaken?.(session, event.data.source)
-      taken?.add(event.data.source.exchangeId)
-      forgetQueued(event.data.source.exchangeId)
+    if (event.type === 'user/message') {
+      const source = event.data?.source
+      // What the history reader counts as a receipt: the message's own exchange and every
+      // exchange that joined it (CM-9DCF-04). All are taken before anything awaits.
+      for (const info of receiptSourcesOf(source)) {
+        if (info === source) rt.workNoteTaken?.(session, source)
+        noteTaken(info, id)
+        noteReceipt(id, info)
+      }
     }
     if (event.type === 'turn/end') {
       // A stopped task has already left the active index. Only a turn cut by
@@ -568,7 +1209,7 @@ export function install(rt) {
     if (record.resumed || record.trigger?.role === 'profile-change') return false
     // Resolve by logical address: a closed/retired background task never falls back to
     // the Bot's private foreground chat.
-    const address = returnAddress(bot, sessionId)
+    const address = replayPartAddress(bot, sessionId)
     const dest = addressedSession(rt, bot.id, address)
     if (dest === undefined) return false
     const ownPart = { sessionId: dest, address }
@@ -576,7 +1217,8 @@ export function install(rt) {
     const activeWorkId = trigger === undefined ? undefined : rt.workOf?.(trigger)
     if (activeWorkId !== undefined) {
       const activeState = rt.workStateOf?.(activeWorkId)
-      if (rt.closedWorkOf?.(activeWorkId)?.status === 'cancelled' || activeState === 'need_input' || activeState === 'paused') return false
+      const closed = rt.closedWorkOf?.(activeWorkId)
+      if (closed?.status === 'cancelled' || (trigger.role === 'request' && closed !== undefined) || activeState === 'need_input' || activeState === 'paused') return false
     }
     if ((trigger?.role === 'request' || trigger?.role === 'stopped') && trigger.senderSessionId && trigger.audience !== 'user' && rt.botOf(trigger.senderSessionId)) {
       // The sender still waits for this turn's answer, so it goes on under the same exchange.
@@ -594,6 +1236,10 @@ export function install(rt) {
   // originating task/group closed fall back to `{ foreground: true }` so completed answers
   // are never stranded by delivery admission.
   const canFallbackReturnToForeground = role => role === 'reply' || role === 'report'
+  const replayPartAddress = (bot, sessionId, roomId) => {
+    const address = returnAddress(bot, sessionId, roomId)
+    return address.foreground && threadOfPart(bot, sessionId) === undefined ? undefined : address
+  }
   const resolveReplayTarget = (sessionId, args) => {
     const bot = rt.botOf(args.toId)
     if (bot === undefined) return undefined
@@ -606,18 +1252,78 @@ export function install(rt) {
       // Legacy group reports carry the SOURCE group in `args.roomId`; infer the recipient
       // conversation solely from the saved session id (current or past group part, task, or DM).
       const destRoomId = sessionRoomId(rt.state, args.toId, sessionId)
-      addr = returnAddress(bot, sessionId, destRoomId)
+      addr = replayPartAddress(bot, sessionId, destRoomId)
     } else {
       const destRoomId = sessionRoomId(rt.state, args.toId, sessionId) ?? (args.role === 'room' ? args.roomId : undefined)
-      addr = returnAddress(bot, sessionId, destRoomId)
+      addr = replayPartAddress(bot, sessionId, destRoomId)
     }
+    if (addr === undefined || !(addr.foreground === true || addr.roomId || addr.taskId || addr.retired === true)) return { unknown: true }
     const resolved = addressedSession(rt, args.toId, addr)
     if (resolved !== undefined) return { sessionId: resolved, address: addr }
+    // An explicit address (or one derived from a known part) proves the recipient.
+    // If an active task/group simply lacks its current Session, wait rather than
+    // treating that temporary absence as a permanently closed destination.
+    if (addr.roomId && rt.roomOf(addr.roomId)?.members.includes(args.toId)) return { unknown: true }
+    if (addr.taskId && isActiveTask(bot.tasks?.find(task => task.id === addr.taskId))) return { unknown: true }
     if (canFallbackReturnToForeground(args.role)) {
       const fg = rt.chatOf(args.toId)
-      if (fg !== undefined) return { sessionId: fg, address: { foreground: true }, fellBackFromRoom: Boolean(addr.roomId) }
+      if (fg !== undefined) return { sessionId: fg, address: { foreground: true }, originalAddress: addr, fellBackFromRoom: Boolean(addr.roomId) }
     }
     return undefined
+  }
+
+  const noteUnknownTarget = sessionId => rt.noteFailure?.({
+    level: 'warn', source: 'delivery', code: 'RECIPIENT_UNVERIFIED',
+    text: 'The original recipient conversation could not be identified. The delivery is held, not redirected.', sessionId,
+  })
+
+  const isClosedRequest = args => args.role === 'request' && args.audience !== 'user'
+    && rt.closedWorkOf?.(args.exchangeId) !== undefined
+
+  const receiptParts = (args, savedId, dest) => {
+    const previous = Array.isArray(args.receiptSessions) ? args.receiptSessions : []
+    // An old-format row may still have its original Session in the payload even
+    // after reindexing. Only trust that hint within the same known conversation.
+    const hint = sameConversation(rt.state, args.toId, savedId, args.sessionId) ? args.sessionId : undefined
+    return [...new Set([dest, savedId, hint, ...previous].filter(id => typeof id === 'string' && id !== ''))]
+  }
+  // Do not resume a historical Session just to remove an inbox message. A live
+  // agent may already own it; withdraw precisely that request, not its result.
+  async function withdrawClosedRequest(args, sessionId, dest, resolvedAgent) {
+    const candidates = []
+    const item = { exchangeId: args.exchangeId, receiptKey: receiptKeyOf(args) }
+    for (const sid of receiptParts(args, sessionId, dest)) {
+      const agent = (sid === dest ? resolvedAgent : undefined) ?? liveAgentOf(sid)
+      let changed = false
+      for (const message of [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]) {
+        const source = message?.source
+        if (source?.kind !== SOURCE_KIND || source.exchangeId !== args.exchangeId || (source.role !== undefined && source.role !== 'request')) continue
+        if (message?.id !== undefined) withdrawingInboxMessages.add(message.id)
+        try {
+          if (agent.inbox?.remove?.(message.id)) changed = true
+        } finally {
+          if (message?.id !== undefined) withdrawingInboxMessages.delete(message.id)
+        }
+      }
+      if (changed) addObligation(sid, agent?.session, item)
+      if (changed || withdrawalObligations.has(sid)) candidates.push(sid)
+    }
+    const settled = await settleWithdrawals(candidates)
+    if (settled.unrecorded) return
+    // Closing the replay must not erase evidence for a run's still-unaccounted wake.
+    // The Continuous Mode reconciler decides whether to charge its pending reservation.
+    const status = coord?.deliveryStatus?.(args.exchangeId)
+    if (status === 'enqueued' && rt.continuousMarkDispatchEnqueued?.(args.fromId, { exchangeId: args.exchangeId })) {
+      await rt.save({ required: true })
+    }
+    forgetQueued(args.exchangeId, undefined, { consumed: coord?.deliveryStatus?.(args.exchangeId) === 'consumed' })
+    void rt.continuousRetireReplay?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
+  }
+
+  // A held, dropped, or already-consumed replay must also leave every live inbox
+  // copy, or the Session would still run a message the durable row says is done/held.
+  async function withdrawLiveDeliveryCopies(args, sessionId, dest, resolvedAgent) {
+    return settleWithdrawals(removeLiveCopies(args, sessionId, dest, resolvedAgent))
   }
 
   // A hard stop keeps the inbox, which the Session runs once it wakes; only what DSH
@@ -629,12 +1335,27 @@ export function install(rt) {
     const fresh = []
     for (const item of list) {
       const args = item?.args
-      if (args === undefined || rt.botOf(args.toId) === undefined || taken?.has(args.exchangeId) === true) {
-        if (args?.exchangeId !== undefined) forgetQueued(args.exchangeId)
+      if (args === undefined) continue
+      const currentPart = resolveReplayTarget(sessionId, args)?.sessionId
+      if (isTaken(args, sessionId, currentPart)) {
+        await settleWithdrawals(prepareRecoveredRead(args, sessionId, currentPart, undefined, args.fromId, currentPart ?? sessionId))
+        continue
+      }
+      if (rt.botOf(args.toId) === undefined) {
+        if (args.exchangeId && !(await withdrawLiveDeliveryCopies(args, sessionId, currentPart)).unrecorded) forgetQueued(args.exchangeId)
         continue
       }
       const target = resolveReplayTarget(sessionId, args)
+      if (isClosedRequest(args)) {
+        await withdrawClosedRequest(args, sessionId, target?.sessionId)
+        continue
+      }
+      if (target?.unknown) {
+        noteUnknownTarget(sessionId)
+        continue
+      }
       if (target === undefined) {
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, undefined)).unrecorded) continue
         forgetQueued(args.exchangeId)
         rt.noteFailure?.({
           level: 'warn',
@@ -655,7 +1376,8 @@ export function install(rt) {
         || (args.role === 'answer' && workState !== 'open')
       )
       if (isSilent || cancelled || staleWorkState) {
-        forgetQueued(args.exchangeId)
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, target.sessionId)).unrecorded) continue
+        forgetQueued(args.exchangeId, args.routing?.key)
         continue
       }
       fresh.push(item)
@@ -670,36 +1392,123 @@ export function install(rt) {
       }
       return evidenceCache.get(sid)
     }
-    for (const { args } of fresh) {
+    for (const { at, args } of fresh) {
+      const replayArgs = at !== undefined && args.queuedAt === undefined ? { ...args, queuedAt: at } : args
       const target = resolveReplayTarget(sessionId, args)
+      if (target?.unknown) {
+        noteUnknownTarget(sessionId)
+        continue
+      }
       if (target === undefined) {
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, undefined)).unrecorded) continue
         forgetQueued(args.exchangeId)
         continue
       }
       const dest = target.sessionId
       if (!agents.has(dest)) agents.set(dest, await rt.resolveAgent(dest))
       const agent = agents.get(dest)
-      const inInbox = [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].some(m =>
-        m?.source?.exchangeId === args.exchangeId
-        && (m.source.role === undefined || receiptKeyOf(m.source) === receiptKeyOf(args)),
-      )
-      if (inInbox) {
+      const dropQueuedOnly = () => {
+        for (const [sid, list] of Object.entries(queued)) {
+          const atIdx = list.findIndex(entry => entry.args.exchangeId === args.exchangeId)
+          if (atIdx === -1) continue
+          const rest = list.toSpliced(atIdx, 1)
+          queued = { ...queued }
+          if (rest.length === 0) delete queued[sid]
+          else queued[sid] = rest
+          persist()
+          break
+        }
+      }
+      const holdUnverifiedContinuous = async (check) => {
+        if (!stopped && rt.readOnly() === undefined) {
+          coord?.markDeliveryHeld?.(args.exchangeId, check?.reason ?? 'legacy-ownership-unverified')
+        }
+        const withdrawn = await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)
+        if (!withdrawn.unrecorded) dropQueuedOnly()
         active.add(dest)
+        rt.noteFailure?.({
+          level: 'warn',
+          source: 'delivery',
+          code: 'LEGACY_OWNERSHIP_UNVERIFIED',
+          text: check?.message ?? 'Could not verify whether this legacy request predates or belongs to a continuous run. The delivery is held, not repeated.',
+          sessionId: dest,
+        })
+      }
+      const dropStaleContinuous = async (check) => {
+        if (check?.hold === true) {
+          await holdUnverifiedContinuous(check)
+          return
+        }
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)).unrecorded) return
+        forgetQueued(args.exchangeId, args.routing?.key)
+        void rt.continuousReleaseDispatch?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
+        if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
+      }
+      if (coord?.deliveryStatus?.(args.exchangeId) === 'held') {
+        await holdUnverifiedContinuous({ reason: 'legacy-ownership-unverified' })
         continue
       }
-      if (taken?.has(args.exchangeId) === true) {
-        forgetQueued(args.exchangeId)
+      // A receipt can land at any await below (the history read, authorization): the
+      // durable row and the taken set are the cheap checks, repeated at enqueue time.
+      const consumedNow = () => isTaken(args, sessionId, dest) || coord?.deliveryStatus?.(args.exchangeId) === 'consumed'
+      // A receipt journal is also read evidence across a restart with no retained
+      // history. Keep the queued row while its sibling flush or store write is owed.
+      const key = receiptKeyOf(args)
+      const parts = receiptParts(args, sessionId, dest)
+      if (parts.some(sid => uncheckedReceipts.has(JSON.stringify([sid, key])))) continue
+      if (parts.some(sid => {
+        const item = withdrawalObligations.get(sid)?.items.get(obligationKey({ exchangeId: args.exchangeId, receiptKey: key }))
+        return item?.settle && (item.settle.sessionId === undefined || parts.includes(item.settle.sessionId))
+      })) continue
+      const settleConsumed = () => settleWithdrawals(prepareRecoveredRead(args, sessionId, dest, agent, args.fromId, dest))
+      if (isTaken(args, sessionId, dest)) {
+        await settleConsumed()
         continue
       }
-      const destEvidence = await readEvidence(dest)
-      const origEvidence = dest === sessionId ? destEvidence : await readEvidence(sessionId)
-      const alreadyConsumed = (destEvidence.status === 'ok' && destEvidence.events.some(ev => eventMatchesReceipt(ev, args)))
-        || (origEvidence.status === 'ok' && origEvidence.events.some(ev => eventMatchesReceipt(ev, args)))
+      if (isClosedRequest(args)) {
+        await withdrawClosedRequest(args, sessionId, dest, agent)
+        continue
+      }
+      // Keep every physical receipt location across reindexing and later restarts.
+      // A positive receipt in any of them settles the row and withdraws stale live
+      // inbox copies; a failed read is not a miss.
+      const receiptSessions = receiptParts(args, sessionId, dest)
+      const evidence = await Promise.all(receiptSessions.map(readEvidence))
+      const alreadyConsumed = consumedNow()
+        || evidence.some(history => history.status === 'ok' && history.events.some(ev => eventMatchesReceipt(ev, args)))
       if (alreadyConsumed) {
-        forgetQueued(args.exchangeId)
+        await settleConsumed()
         continue
       }
-      if (destEvidence.status === 'error' || origEvidence.status === 'error') {
+      // A previous physical part may still own the unread message. Inspect only
+      // loaded agents at known receipt locations; do not reopen an old Session.
+      const registry = ctx.get?.('agents') ?? ctx.agents
+      const inInbox = receiptSessions.some(sid => {
+        const live = sid === dest ? agent : registry?.get?.(sid)
+        return [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])].some(m =>
+          m?.source?.exchangeId === args.exchangeId
+          && (m.source.role === undefined || receiptKeyOf(m.source) === receiptKeyOf(args)),
+        )
+      })
+      if (inInbox) {
+        const inboxCheck = rt.continuousVerifyReplay?.(replayArgs)
+        if (inboxCheck?.ok === false) {
+          if (inboxCheck.hold === true) await holdUnverifiedContinuous(inboxCheck)
+          else await dropStaleContinuous(inboxCheck)
+        } else {
+          active.add(dest)
+        }
+        continue
+      }
+      const replayCheck = rt.continuousVerifyReplay?.(replayArgs)
+      if (replayCheck?.ok === false) {
+        await dropStaleContinuous(replayCheck)
+        continue
+      }
+      // A known group delivery keeps its established recovery policy (some group
+      // session adapters have no cold-history service). Ordinary chat must hold
+      // whenever its original receipt location cannot be checked.
+      if (evidence.some(history => history.status === 'error' || (!target.address.roomId && history.status !== 'ok' && history.status !== 'not_found'))) {
         active.add(dest)
         rt.noteFailure?.({
           level: 'warn',
@@ -726,29 +1535,85 @@ export function install(rt) {
       // recorded passively instead of waking anyone.
       let authorizedResend
       try {
-        authorizedResend = await rt.authorizeDelivery(effectiveArgs, { queuedReplay: args })
+        authorizedResend = await rt.authorizeDelivery(effectiveArgs, { queuedReplay: replayArgs })
       } catch (error) {
         if (error instanceof BotResponseRefusal) {
-          for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
-            if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
+          if (error.continuousCheck?.hold === true) {
+            await holdUnverifiedContinuous(error.continuousCheck)
+            continue
           }
+          if ((await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)).unrecorded) continue
           forgetQueued(args.exchangeId, args.routing?.key)
+          void rt.continuousReleaseDispatch?.(args.fromId, args.continuousReservationId, args.continuousRunId, args.exchangeId)
           if (args.role !== 'reply' && args.role !== 'report') rt.dropWork?.(args.exchangeId)
         } else {
           rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error)
         }
         continue
       }
+      if (consumedNow()) {
+        await settleConsumed()
+        continue
+      }
+      if (authorizedResend === undefined) {
+        await dropStaleContinuous()
+        continue
+      }
       if (authorizedResend.passive === true) {
-        for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
-          if (message.source?.exchangeId === args.exchangeId) agent.inbox?.remove?.(message.id)
-        }
+        if ((await withdrawLiveDeliveryCopies(args, sessionId, dest, agent)).unrecorded) continue
         rt.restoreDelivery(dest, authorizedResend)
       }
-      const ok = await deliver(authorizedResend)
-        .then(() => true, (error) => { rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error); return false })
+      const preDeliverCheck = rt.continuousVerifyReplay?.(replayArgs)
+      if (preDeliverCheck?.ok === false) {
+        await dropStaleContinuous(preDeliverCheck)
+        continue
+      }
+      let matchedContinuous = preDeliverCheck
+      const verifyReplay = () => {
+        if (isClosedRequest(args)) throw Object.assign(new Error('The work closed before replay'), { delivered: false, closedRequest: true })
+        if (consumedNow()) throw Object.assign(new Error('The message was read before replay'), { delivered: false, alreadyConsumed: true })
+        const check = rt.continuousVerifyReplay?.(replayArgs)
+        if (check?.ok === false) {
+          throw Object.assign(new Error(check.message ?? 'Stale continuous replay'), { code: check.reason ?? 'stale-run-reservation', delivered: false, continuousRejected: true, continuousCheck: check })
+        }
+        if (check?.matchedRunId !== undefined) matchedContinuous = check
+      }
+      const ok = await deliver({ ...authorizedResend, beforeEnqueue: verifyReplay })
+        .then(() => true, async (error) => {
+          if (error?.closedRequest === true) {
+            // Reuse the same withdrawal path and retain any already-consumed marker.
+            return withdrawClosedRequest(args, sessionId, dest, agent).then(() => false)
+          }
+          if (error?.alreadyConsumed === true) {
+            await settleConsumed()
+            return false
+          }
+          if (error?.continuousRejected === true) {
+            await dropStaleContinuous(error.continuousCheck)
+            return false
+          }
+          rt.warn('ds-bot: sending again what %s was sent failed: %s', sessionId, error)
+          return false
+        })
       if (ok && authorizedResend.passive === true) forgetQueued(args.exchangeId, args.routing?.key)
-      else if (ok) active.add(dest)
+      if (ok) {
+        if (authorizedResend.passive !== true) active.add(dest)
+        const noteRunId = args.continuousRunId ?? matchedContinuous?.runId
+        const noteResId = args.continuousReservationId ?? matchedContinuous?.reservationId
+        const noteStageId = args.continuousStageId !== undefined ? args.continuousStageId : matchedContinuous?.stageId
+        if (noteRunId !== undefined || noteResId !== undefined) {
+          rt.continuousNoteDispatch?.(args.fromId, {
+            ...(noteResId ? { reservationId: noteResId } : {}),
+            ...(noteRunId ? { runId: noteRunId } : {}),
+            ...(noteStageId !== undefined ? { stageId: noteStageId } : {}),
+            exchangeId: args.exchangeId,
+            ...(args.workRef ? { ref: args.workRef } : {}),
+            toBotId: args.toId,
+            routing: authorizedResend.routing ?? args.routing,
+            toUser: args.audience === 'user',
+          })
+        }
+      }
     }
     return active
   }
@@ -871,6 +1736,10 @@ export function install(rt) {
         continue
       }
       const target = resolveReplayTarget(payload.sessionId, { ...payload, address: obl.address })
+      if (target?.unknown) {
+        noteUnknownTarget(payload.sessionId)
+        continue
+      }
       if (target === undefined) {
         coord.markObligation(obl.id, 'cancelled')
         rt.noteFailure?.({
@@ -901,21 +1770,33 @@ export function install(rt) {
         coord.markObligation(obl.id, 'settled')
         continue
       }
+      const receiptSessions = receiptParts(payload, payload.sessionId, dest)
       const agent = await rt.resolveAgent(dest).catch(() => undefined)
-      const inInbox = [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])].some(m =>
-        m?.source?.exchangeId === exchangeId
-        && (m.source.role === undefined || receiptKeyOf(m.source) === receiptKeyOf(deliverArgs)),
-      )
-      if (inInbox) {
-        keepTaskSessions.add(dest)
+      const histories = await Promise.all(receiptSessions.map(sid => rt.readSessionEvidence(sid, AbortSignal.timeout(HISTORY_TIMEOUT_MS))))
+      // A positive receipt in any part settles the obligation even if another
+      // history cannot be read, and withdraws any stale live inbox copies.
+      if (histories.some(history => history.status === 'ok' && history.events.some(ev => eventMatchesReceipt(ev, deliverArgs)))) {
+        if ((await withdrawLiveDeliveryCopies(deliverArgs, payload.sessionId, dest, agent)).unrecorded) continue
         coord.markObligation(obl.id, 'settled')
         continue
       }
-      const evidence = await rt.readSessionEvidence(dest, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
-      const origEvidence = payload.sessionId && payload.sessionId !== dest
-        ? await rt.readSessionEvidence(payload.sessionId, AbortSignal.timeout(HISTORY_TIMEOUT_MS))
-        : { status: 'not_found', events: [] }
-      if (evidence.status === 'error' || origEvidence.status === 'error') {
+      // Check both the current and prior loaded live inboxes without reopening retired parts.
+      const registry = ctx.get?.('agents') ?? ctx.agents
+      const liveInboxLocations = receiptSessions.filter(sid => {
+        const live = sid === dest ? agent : registry?.get?.(sid)
+        return [...(live?.inbox?.nextStep ?? []), ...(live?.inbox?.nextTurn ?? [])].some(m =>
+          m?.source?.exchangeId === exchangeId
+          && (m.source.role === undefined || receiptKeyOf(m.source) === receiptKeyOf(deliverArgs)),
+        )
+      })
+      if (liveInboxLocations.length > 0) {
+        keepTaskSessions.add(dest)
+        for (const sid of liveInboxLocations) keepTaskSessions.add(sid)
+        coord.markObligation(obl.id, 'settled')
+        continue
+      }
+      if (histories.some(history => history.status === 'error'
+        || (obl.kind === 'peer_result' && history.status !== 'ok' && history.status !== 'not_found'))) {
         keepTaskSessions.add(dest)
         rt.noteFailure?.({
           level: 'warn',
@@ -924,11 +1805,6 @@ export function install(rt) {
           text: 'Could not verify whether a pending report was already read. It is held, not repeated.',
           sessionId: dest,
         })
-        continue
-      }
-      if ((evidence.status === 'ok' && evidence.events.some(ev => eventMatchesReceipt(ev, deliverArgs)))
-        || (origEvidence.status === 'ok' && origEvidence.events.some(ev => eventMatchesReceipt(ev, deliverArgs)))) {
-        coord.markObligation(obl.id, 'settled')
         continue
       }
       const ok = await rt.deliver(deliverArgs).then(() => true, (error) => {
@@ -1096,6 +1972,7 @@ export function install(rt) {
         const joinedAsker = rt.workAsker(joinedId)
         const { sender, back, where } = whereFor(joinedAsker)
         if (sender === undefined || rt.botOf(sender) === undefined) continue
+        if (ended.receiptsOnly && took.senderSessionId !== sender) continue
         const answered = await alreadyAnswered(record.botId, sender, where, back, joinedAsker.senderRoomId, joinedId)
         if (answered.answered) {
           rt.closeWork?.(joinedId, name, answered.text || rt.answerText(joinedId, '', name))
@@ -1105,7 +1982,7 @@ export function install(rt) {
       }
       // Non-request deferred items (ask_back, reply, answer, report, task-report) for other
       // works must still be recovered even when an unrelated turn failed or aborted.
-      await recoverTurnDeferred(sessionId, record, turn, events, name, { includeRequests: false })
+      if (!ended.receiptsOnly) await recoverTurnDeferred(sessionId, record, turn, events, name, { includeRequests: false })
       return
     }
     const currentWorkState = workId === undefined ? undefined : rt.workStateOf?.(workId)
@@ -1480,7 +2357,7 @@ export function install(rt) {
         if (batch?.exchangeId) roomTrackedWorks.add(batch.exchangeId)
       }
       const inflightWorks = new Set()
-      for (const record of Object.values(turns)) {
+      for (const record of Object.values({ ...recoveringTurns, ...turns })) {
         const trigger = record?.trigger
         const tracked = trigger === undefined ? undefined : rt.workOf?.(trigger)
         if (tracked) inflightWorks.add(tracked)
@@ -1807,11 +2684,11 @@ export function install(rt) {
       for (const [oldId, list] of Object.entries(pending)) {
         if (!Array.isArray(list)) continue
         for (const item of list) {
-          if (item?.args?.exchangeId === undefined || taken?.has(item.args.exchangeId) === true || rt.botOf(item.args.toId) === undefined) {
+          if (item?.args?.exchangeId === undefined || (isTaken(item.args, oldId, resolveReplayTarget(oldId, item.args)?.sessionId) && !hasPendingObligationFor(item.args)) || rt.botOf(item.args.toId) === undefined) {
             continue
           }
           const target = resolveReplayTarget(oldId, item.args)
-          if (target === undefined) {
+          if (target === undefined && !isClosedRequest(item.args)) {
             rt.noteFailure?.({
               level: 'warn',
               source: 'delivery',
@@ -1821,8 +2698,12 @@ export function install(rt) {
             })
             continue
           }
-          const updatedArgs = { ...item.args, address: target.address }
-          queued = { ...queued, [target.sessionId]: [...(queued[target.sessionId] ?? []), { ...item, args: updatedArgs }] }
+          const dest = target?.sessionId ?? oldId
+          const receiptSessions = dest === oldId ? item.args.receiptSessions : receiptParts(item.args, oldId)
+          // Preserve the original logical address even when a completed return uses
+          // its supported foreground fallback. A held legacy row retains its old key.
+          const updatedArgs = { ...item.args, ...(receiptSessions ? { receiptSessions } : {}), ...(target?.address ? { address: target.originalAddress ?? target.address } : {}) }
+          queued = { ...queued, [dest]: [...(queued[dest] ?? []), { ...item, args: updatedArgs }] }
         }
       }
       coord?.replaceAllDeliveries?.(queued)
@@ -1836,12 +2717,43 @@ export function install(rt) {
       const cut = []
       const keepTaskSessions = new Set()
       const unverified = {}
+      const holdTurn = (sessionId, record) => {
+        unverified[sessionId] = { ...record, unverified: true }
+        keepTaskSessions.add(sessionId)
+        const workId = rt.workOf?.(record.trigger)
+        if (workId !== undefined) keptWorks.add(workId)
+      }
+      const holdUnmatchedTurn = async (sessionId, record, events, match) => {
+        if (record.roomId !== undefined || record.trigger?.exchangeId === undefined || !events) return false
+        if (match !== undefined || rt.closedWorkOf?.(rt.workOf?.(record.trigger)) !== undefined) return false
+        const last = turnsOf(events).at(-1)
+        if (!last) return false
+        holdTurn(sessionId, record)
+        rt.noteFailure?.({
+          level: 'warn', source: 'turn', code: 'TURN_UNVERIFIED',
+          text: 'The saved trigger does not match the recorded turn. Its work is held; the unrelated outcome was not assigned to it.', sessionId,
+        })
+        // A different failed turn may still owe its own explicitly logged requests a
+        // result. Reconcile those receipts without using the unproven primary trigger.
+        if (last.reason?.kind === 'error' || (last.reason?.kind === 'aborted' && isTerminalReason(last.reason))) {
+          await reconcileEnded(sessionId, { botId: record.botId, turn: last.turn }, { reason: last.reason, receiptsOnly: true }, events)
+        }
+        return true
+      }
       for (const [sessionId, record] of Object.entries(noted)) {
+        const bot = rt.botOf(record.botId)
+        if (!bot) continue
+        if (!record.roomId && replayPartAddress(bot, sessionId) === undefined) {
+          holdTurn(sessionId, record)
+          noteUnknownTarget(sessionId)
+          continue
+        }
         const first = firstTurn?.get(sessionId)
         if (first?.type === 'turn/end') {
           // The turn ended while DS Bot was not watching it: what it did is settled from
           // the Session's durable log.
-          await settleEnded(sessionId, record, first)
+          const events = await logOf(sessionId)
+          if (!await holdUnmatchedTurn(sessionId, record, events, findRecordedTurn(events, record))) await settleEnded(sessionId, record, first, events)
           continue
         }
         // Still running: noted again, as if it had started here.
@@ -1863,10 +2775,7 @@ export function install(rt) {
             && record.approval === undefined
             && (inspectedTurn?.unconfirmedCalls?.size ?? 0) > 0
           if (history.status === 'error' || unknownTool) {
-            unverified[sessionId] = { ...record, unverified: true }
-            keepTaskSessions.add(sessionId)
-            const activeWork = record.trigger === undefined ? undefined : rt.workOf?.(record.trigger)
-            if (activeWork !== undefined) keptWorks.add(activeWork)
+            holdTurn(sessionId, record)
             rt.noteFailure?.({
               level: 'warn',
               source: 'delivery',
@@ -1878,6 +2787,7 @@ export function install(rt) {
             })
             continue
           }
+          if (await holdUnmatchedTurn(sessionId, record, inspectedEvents, inspectedTurn)) continue
           if (isTerminalReason(inspectedTurn?.reason)) {
             await settleEnded(sessionId, record, { reason: inspectedTurn.reason }, inspectedEvents)
             continue
@@ -1893,6 +2803,9 @@ export function install(rt) {
         cut.push([sessionId, record, inspectedEvents, inspectedTurn])
       }
       firstTurn = undefined
+      // A delivery marked held before this replay (earlier restart, pre-resume
+      // migration) still has live inbox copies that must not stay executable.
+      await sweepHeldDeliveries()
       for (const [sessionId, list] of Object.entries(dropped)) {
         if (!Array.isArray(list)) continue
         const active = await resendQueued(sessionId, list).catch((error) => {
@@ -1935,6 +2848,19 @@ export function install(rt) {
     }
   }
 
+  const sweepHeldDeliveries = async () => {
+    await flushPendingWithdrawals()
+    for (const held of coord?.listHeldDeliveries?.() ?? []) {
+      if (stopped || rt.readOnly?.() !== undefined) return
+      const heldArgs = held?.args
+      if (heldArgs?.exchangeId === undefined) continue
+      const heldTarget = resolveReplayTarget(held.sessionId, heldArgs)
+      const heldDest = heldTarget?.sessionId
+      const heldAgent = heldDest !== undefined ? await rt.resolveAgent(heldDest).catch(() => undefined) : undefined
+      await withdrawLiveDeliveryCopies(heldArgs, held.sessionId, heldDest, heldAgent)
+    }
+  }
+
   ctx.effect(() => {
     const pending = Object.keys(interrupted.turns).length > 0
       || Object.keys(interrupted.queued).length > 0
@@ -1943,9 +2869,12 @@ export function install(rt) {
       || (interrupted.terminalMarkers?.length ?? 0) > 0
     // With nothing to pick up, orphaned tasks and group batches a restart left are settled at once.
     let fastStartup = Promise.resolve()
-    const continueFastStartup = () => {
+    const continueFastStartup = async () => {
       firstTurn = undefined
       taken = undefined
+      if (rt.readOnly() === undefined && ((coord?.listHeldDeliveries?.().length ?? 0) > 0 || hasWithdrawals())) {
+        await sweepHeldDeliveries()
+      }
       const hasWork = (coord?.listTerminalMarkers?.().length ?? 0) > 0
         || (coord?.listPendingObligations?.().length ?? 0) > 0
       return hasWork
@@ -1956,7 +2885,7 @@ export function install(rt) {
       ? setTimeout(() => void resumeAll().catch(error => rt.warn('ds-bot: picking up interrupted work failed: %s', error)), RESUME_DELAY_MS)
       : setTimeout(() => {
         fastStartup = rt.load()
-          .then(() => {
+          .then(async () => {
             if (rt.readOnly() === undefined) {
               ensureRecoveredBeforeReplay()
               if (recoveredSnapshotPending || Object.keys(rt.state.profileNotices ?? {}).length) {
@@ -1987,7 +2916,9 @@ export function install(rt) {
       stopped = true
       clearTimeout(timer)
       clearTimeout(orphanTimer)
-      return writing
+      clearTimeout(withdrawalFlushTimer)
+      withdrawalFlushTimer = undefined
+      return writing.then(() => journalWrite)
     }
   }, 'ds-bot: resume interrupted turns')
 }

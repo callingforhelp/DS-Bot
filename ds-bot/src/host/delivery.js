@@ -1,7 +1,7 @@
 // Delivery: how one Bot, the user, or DS Bot itself puts a message into a Bot Session.
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
+import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, normalizeWorkRef, READ_LINE_MAX, sameWorkRef, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
 import { isContextOnlySource } from './context-messages.js'
 import { BotResponseRefusal, reviewFixOf } from './bot-response-policy.js'
 import { headOf, textOf } from './text.js'
@@ -60,6 +60,7 @@ export function install(rt) {
     if (role === 'report') return `[Group chat "${roomName}" · ${reportLabel}${goesOn}]`
     if (role === 'kickoff') return '[Bot team setup]'
     if (role === 'continue') return '[Retry after a failed turn]'
+    if (role === 'continuous-check') return '[Continuous check]'
     // The editor can be the user or a Bot (its own tool call, or a Main Bot's):
     // the header stays neutral about who changed the profile.
     if (role === 'update') return '[Your profile was updated — follow the latest version]'
@@ -426,6 +427,7 @@ export function install(rt) {
         count: 0,
         written: new Map(),
         shown: new Map(),
+        cancelled: new Set(),
         marks: [],
         replies: new Map(),
         failures: new Map(),
@@ -441,6 +443,7 @@ export function install(rt) {
     for (let i = cache.count; i < records.length; i += 1) {
       const record = records[i]
       if (record.event === 'delivered') {
+        cache.cancelled.delete(record.id)
         const message = cache.written.get(record.id)
         if (message !== undefined) indexShown(message)
         cache.marks.push(record)
@@ -449,7 +452,13 @@ export function install(rt) {
           if (list === undefined) { list = []; cache.failures.set(record.failureRequestId, list) }
           list.push(record)
         }
+      } else if (record.event === 'cancelled') {
+        if (!cache.shown.has(record.id)) {
+          cache.written.delete(record.id)
+          cache.cancelled.add(record.id)
+        }
       } else if (record.event === undefined) {
+        cache.cancelled.delete(record.id)
         cache.written.set(record.id, record)
         if (record.delivered === true) indexShown(record)
       }
@@ -634,6 +643,14 @@ export function install(rt) {
     // A merged request replaces the unread copy of a delivery already admitted under
     // the same exchange: it is no new admission.
     if (args.merged === true) return args
+    if (queuedReplay !== undefined) {
+      const continuousCheck = rt.continuousVerifyReplay?.(queuedReplay)
+      if (continuousCheck?.ok === false) {
+        const err = new BotResponseRefusal(continuousCheck.reason ?? 'stale-run-reservation', recipient, rt.botOf(sender), room)
+        err.continuousCheck = continuousCheck
+        throw err
+      }
+    }
     const result = isResult(role, args.resultFrom) || routing?.result === true
     if (result) {
       const previous = stoppedResult(toId, exchangeId)
@@ -687,7 +704,7 @@ export function install(rt) {
   // result that came back goes on with. `merged`: a request that takes in an earlier
   // one its recipient had not read, under that one's exchange. `fromPart`: the Session
   // of the sending Bot, which a reply comes back to when that is a background part.
-  async function deliver({ fromId, fromName: senderName, pairFrom, toId, sessionId, address, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), transferId, steer = false, wake = true, afterCancel = false, deferred = false, resumed = false, retried = false, resent = false, merged = false, abandoned = false, abandonedReason, recordExchange = true, askedBy, resultRef, follows, batchKey, resumedUpstream = false, fromRoomId, fromPart, images = [], files = [], length, work, workRef, askWork, taskId, imOrigin, failureRequestId, routing, passive = false, passiveReason, resultFrom, taskContext, category }) {
+  async function deliver({ fromId, fromName: senderName, pairFrom, toId, sessionId, address, text, role, replyTo, roomId, audience, note, exchangeId = randomUUID(), transferId, steer = false, wake = true, afterCancel = false, deferred = false, resumed = false, retried = false, resent = false, merged = false, abandoned = false, abandonedReason, recordExchange = true, askedBy, resultRef, follows, batchKey, resumedUpstream = false, fromRoomId, fromPart, images = [], files = [], length, work, workRef, askWork, taskId, imOrigin, failureRequestId, routing, passive = false, passiveReason, resultFrom, taskContext, category, continuousRunId, continuousReservationId, beforeEnqueue }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
@@ -739,6 +756,7 @@ export function install(rt) {
       : (pairFrom !== undefined && rt.botOf(pairFrom) !== undefined ? pairFrom : undefined)
     const book = bookPeer !== undefined && recordExchange && EXCHANGE_ROLES.has(role) && !deferred && !resumed && !retried ? pairBook(bookPeer, toId) : undefined
     let enqueued = false
+    let wroteFreshRecord = false
     let deliveredNow = true
     const ledgerMeta = book !== undefined
       ? {
@@ -756,17 +774,24 @@ export function install(rt) {
       return exchangeId
     }
     try {
-      if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
-        rt.ledger.append(book, { id: exchangeId, from: fromId ?? 'user', to: toId, role, text, time: Date.now(), ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}), ...(follows ? { follows } : {}), ...(length !== undefined ? { length, files } : {}), ...(replyTo ? { replyTo } : {}), ...(audience === 'user' ? { audience } : {}), ...(roomId ? { roomId } : {}) })
-        await rt.ledger.written(book)
+      beforeEnqueue?.()
+      if (book !== undefined) {
+        const alreadyWritten = pairRecords(bookPeer, toId).written.has(exchangeId)
+        if (merged || !alreadyWritten) {
+          rt.ledger.append(book, { id: exchangeId, from: fromId ?? 'user', to: toId, role, text, time: Date.now(), ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}), ...(follows ? { follows } : {}), ...(length !== undefined ? { length, files } : {}), ...(replyTo ? { replyTo } : {}), ...(audience === 'user' ? { audience } : {}), ...(roomId ? { roomId } : {}) })
+          if (!merged && !alreadyWritten) wroteFreshRecord = true
+          await rt.ledger.written(book)
+        }
       }
       if (passive) {
+        beforeEnqueue?.()
         // Room model prompts contain internal context, not the answer (which is already in the room transcript).
         const receiptName = role === 'room' ? rt.botOf(routing?.sender ?? resultFrom ?? askedBy)?.name : fromName
         await publishStoppedResult({ fromId: bookPeer, toId, sessionId: targetSessionId, exchangeId, fromName: receiptName,
           text: role === 'room' ? '' : text, workRef: resolvedWorkRef, reason: passiveReason ?? 'not-admitted', work, replyTo,
           ...(role === 'room' ? {} : { files, length }), failureRequestId })
         if (role === 'room') rt.roomWaiters.get(exchangeId)?.resolve({ suppressed: true })
+        rt.markDeliveryEnqueued?.(exchangeId, { fromId: bookPeer ?? fromId, runId: continuousRunId, reservationId: continuousReservationId })
         return exchangeId
       }
       await rt.ensureCapabilities(targetSessionId)
@@ -796,15 +821,18 @@ export function install(rt) {
       })
       if (wake === false) {
         if (afterCancel && isBusyAgent(agent, targetSessionId)) await waitIdleBriefly(agent)
+        beforeEnqueue?.()
         const injected = injectSilent(targetSessionId, message, agent, ledgerMeta)
         enqueued = true
         if (injected) {
+          rt.markDeliveryEnqueued?.(exchangeId, { fromId: bookPeer ?? fromId, runId: continuousRunId, reservationId: continuousReservationId })
           await ctx.sessions.flush(agent.session)
         } else {
           // Buffered until idle / next pre-step: pair-ledger 'delivered' is written once flushed.
           deliveredNow = false
         }
       } else {
+        beforeEnqueue?.()
         const takenSilent = !isBusyAgent(agent, targetSessionId) && pendingSilent.has(targetSessionId)
           ? takeSilentEntries(targetSessionId)
           : []
@@ -817,6 +845,7 @@ export function install(rt) {
           else agent.followup(message)
           woke = true
           enqueued = true
+          rt.markDeliveryEnqueued?.(exchangeId, { fromId: bookPeer ?? fromId, runId: continuousRunId, reservationId: continuousReservationId })
           await ctx.sessions.flush(agent.session)
         } catch (error) {
           // Restore silent notes only if the waking call itself never ran; once steer/followup
@@ -830,6 +859,10 @@ export function install(rt) {
         if (takenSilent.length > 0) void markSilentDelivered(takenSilent, targetSessionId)
       }
     } catch (error) {
+      if (!enqueued && wroteFreshRecord && book !== undefined) {
+        rt.ledger.append(book, { event: 'cancelled', id: exchangeId, sessionId: targetSessionId, time: Date.now() })
+        await rt.ledger.written(book).catch(() => {})
+      }
       if (error !== null && typeof error === 'object' && error.delivered === undefined) {
         error.delivered = enqueued
       }
@@ -931,11 +964,166 @@ export function install(rt) {
     }
     return (state.exchanges ?? []).find(item => item?.id === id)
   }
+  const anyPairRecord = (id, a, b, predicate) => {
+    if (typeof id !== 'string' || id === '') return false
+    if (typeof a === 'string' && a !== '' && typeof b === 'string' && b !== '') {
+      const book = pairBook(a, b)
+      if (pairCache.has(book) || typeof rt.ledger.hasBook !== 'function' || rt.ledger.hasBook(book)) {
+        if (predicate(pairRecords(a, b))) return true
+      }
+    }
+    for (const cache of pairCache.values()) {
+      if (!Array.isArray(cache.peers) || cache.peers.length < 2) continue
+      if (predicate(pairRecords(cache.peers[0], cache.peers[1]))) return true
+    }
+    const botIds = Object.keys(state.bots ?? {})
+    for (let i = 0; i < botIds.length; i += 1) {
+      for (let j = i + 1; j < botIds.length; j += 1) {
+        const book = pairBook(botIds[i], botIds[j])
+        if (pairCache.has(book)) continue
+        if (typeof rt.ledger.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+        if (predicate(pairRecords(botIds[i], botIds[j]))) return true
+      }
+    }
+    return false
+  }
+  const hasExchangeRecord = (id, a, b) =>
+    anyPairRecord(id, a, b, rec => rec.written.has(id) || rec.shown.has(id))
+    || (state.exchanges ?? []).some(item => item?.id === id)
+  const hasConfirmedExchangeRecord = (id, a, b) =>
+    anyPairRecord(id, a, b, rec => rec.shown.has(id))
+    || (state.exchanges ?? []).some(item => item?.id === id)
+  const isExchangeCancelled = (id, a, b) =>
+    anyPairRecord(id, a, b, rec => rec.cancelled.has(id) && !rec.shown.has(id))
+
+  const flushingUnread = new Set()
+  const isExactReplyIdentity = (source, exchangeId) =>
+    source?.role === 'reply'
+    && exchangeId !== undefined
+    && (source.replyTo === exchangeId
+      || source.exchangeId === `reply:${exchangeId}`
+      || source.exchangeId === `late-reply:${exchangeId}`)
+  const hasConflictingReplyIdentity = (source, exchangeId) => {
+    if (exchangeId === undefined) return false
+    if (source?.replyTo !== undefined && source.replyTo !== exchangeId) return true
+    if (typeof source?.exchangeId === 'string'
+      && (source.exchangeId.startsWith('reply:') || source.exchangeId.startsWith('late-reply:'))
+      && source.exchangeId !== `reply:${exchangeId}`
+      && source.exchangeId !== `late-reply:${exchangeId}`) {
+      return true
+    }
+    return false
+  }
+  const findStrictQueuedReply = (list, workRef, exchangeId) => {
+    if (!Array.isArray(list) || list.length === 0) return undefined
+    if (exchangeId !== undefined) {
+      const exact = list.find(item => isExactReplyIdentity(item, exchangeId))
+      if (exact !== undefined) return exact
+    }
+    if (workRef !== undefined) {
+      const refMatches = list.filter(item =>
+        item?.role === 'reply'
+        && sameWorkRef(item.workRef, workRef)
+        && !hasConflictingReplyIdentity(item, exchangeId),
+      )
+      if (refMatches.length === 1) return refMatches[0]
+    }
+    return undefined
+  }
+  const isReplyInLiveInbox = (agent, liveEntry, claimedSources, workRef, exchangeId) => {
+    const inboxSources = [...(agent?.inbox?.nextStep ?? []), ...(agent?.inbox?.nextTurn ?? [])]
+      .map(message => message?.source)
+      .filter(source => source?.kind === SOURCE_KIND)
+    const liveSources = [
+      liveEntry?.info,
+      liveEntry?.pending,
+      liveEntry?.carry?.info,
+      ...(liveEntry?.claimed ?? []),
+      ...(claimedSources ?? []),
+      ...(liveEntry?.later ?? []).map(item => item?.info),
+      ...(liveEntry?.carry?.later ?? []).map(item => item?.info),
+    ].filter(source => source?.kind === SOURCE_KIND)
+    const allSources = [...inboxSources, ...liveSources]
+    if (exchangeId !== undefined && allSources.some(source => isExactReplyIdentity(source, exchangeId))) {
+      return true
+    }
+    if (workRef !== undefined) {
+      return allSources.some(source =>
+        source?.role === 'reply'
+        && sameWorkRef(source.workRef, workRef)
+        && !hasConflictingReplyIdentity(source, exchangeId),
+      )
+    }
+    return false
+  }
+
+  // Direct host-level flush for a wedged `closed_unread` child work return on a Bot's
+  // own chat, waking the parent Bot directly with the reply without any LLM cron wake.
+  async function flushContinuousUnread(botId, workRef, { exchangeId, toBotId } = {}) {
+    const bot = rt.botOf?.(botId)
+    const chatSid = rt.chatOf?.(botId)
+    if (bot === undefined || chatSid === undefined) return { flushed: false, reason: 'unknown-bot' }
+    if (exchangeId === undefined && workRef === undefined) return { flushed: false, reason: 'ambiguous-or-missing' }
+    const lockKey = `${botId}\u0000${exchangeId ?? normalizeWorkRef(workRef) ?? workRef}`
+    if (flushingUnread.has(lockKey)) return { flushed: false, pendingInInbox: true, reason: 'in-flight' }
+    flushingUnread.add(lockKey)
+    try {
+      const agent = await rt.resolveAgent?.(chatSid).catch(() => undefined)
+      const liveEntry = rt.live?.get(chatSid)
+      const claimedSources = rt.claimedOf?.(chatSid)
+      if (isReplyInLiveInbox(agent, liveEntry, claimedSources, workRef, exchangeId)) {
+        return { flushed: false, pendingInInbox: true, reason: 'already-in-inbox' }
+      }
+      const queued = rt.unreadOf?.(chatSid) ?? []
+      const match = findStrictQueuedReply(queued, workRef, exchangeId)
+      if (match !== undefined) {
+        rt.forgetDelivery?.(match.exchangeId, match.routing?.key)
+        try {
+          await rt.deliver({
+            ...match,
+            toId: botId,
+            sessionId: chatSid,
+            resent: true,
+            deferred: false,
+            recordExchange: false,
+          })
+        } catch (error) {
+          if (error?.delivered === false) rt.restoreDelivery?.(chatSid, match)
+          throw error
+        }
+        return { flushed: true, source: 'unread-queue', exchangeId: match.exchangeId }
+      }
+      const ledgerReply = exchangeId !== undefined && toBotId !== undefined
+        ? deliveredReplyOf(toBotId, botId, exchangeId)
+        : undefined
+      if (ledgerReply === undefined) {
+        return { flushed: false, reason: 'ambiguous-or-missing' }
+      }
+      const peer = rt.botOf?.(toBotId)
+      const deliveredId = await rt.deliver({
+        fromId: toBotId,
+        ...(peer?.name ? { fromName: peer.name } : { fromName: 'DS Bot' }),
+        toId: botId,
+        sessionId: chatSid,
+        role: 'reply',
+        replyTo: exchangeId,
+        exchangeId: `reply:${exchangeId}`,
+        ...(workRef !== undefined ? { workRef } : {}),
+        resent: true,
+        recordExchange: false,
+        text: ledgerReply.text ?? '',
+      })
+      return { flushed: true, source: 'pair-ledger', exchangeId: deliveredId }
+    } finally {
+      flushingUnread.delete(lockKey)
+    }
+  }
 
   Object.assign(rt, {
     resolveAgent, authorizeDelivery, deliver, flushSilentNotes, takeSilentNotes, takeSilentEntries, putBackSilentNotes,
     markSilentDelivered, moveSilentNotes, restoreSilentNotes, injectSilent, dropBotLedgers,
-    migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById, stoppedResultsOf, stoppedResult, publishStoppedResult,
+    migrateLegacyExchanges, exchangeText, attachLong, fileText, exchangesOf, exchangeOf, exchangeById, stoppedResultsOf, stoppedResult, publishStoppedResult, hasExchangeRecord, hasConfirmedExchangeRecord, isExchangeCancelled,
     deliveredReplyOf, wasReplyDelivered, deliveredFailuresOf, wasFailureRequestDelivered,
+    flushContinuousUnread, flushUnreadWork: flushContinuousUnread, findContinuousQueuedReply: findStrictQueuedReply,
   })
 }

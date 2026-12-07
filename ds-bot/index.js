@@ -30,6 +30,7 @@ import * as chatIndex from './src/host/chat-index.js'
 import * as groups from './src/host/groups.js'
 import * as ledger from './src/host/ledger.js'
 import * as goals from './src/host/goals.js'
+import * as continuous from './src/host/continuous.js'
 import * as agentCommands from './src/host/agent-commands.js'
 import * as tasks from './src/host/tasks.js'
 import * as approvals from './src/host/approvals.js'
@@ -104,7 +105,7 @@ export { name, inject } from './src/host/entry.js'
 // usage meters model requests after every listener that rewrites them. privacy checks a
 // call before the hooks of tools do, so a closed call never reaches a card they show.
 // extraFolders answers an approval ahead of approvals, which would show it to the user.
-const MODULES = [diagnostics, branding, store, contextRuntime, ledger, coordination, models, providers, permissions, turns, steer, handoffs, requests, botResponsePolicy, delivery, roster, folders, privacy, agents, prompt, timeContext, tools, issueReport, deepseekServices, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memoryPrivacy, memoryEmbeddings, memoryIndex, ingest, provenance, takeover, artifacts, memory, parts, botTasks, swarm, swarmTools, swarmMonitor, changes, images, avatarLibrary, appearance, secrets, connectors, capabilities, plugins, learning, schedules, browser, browserPlugins, computer, inbox, usage, update, releaseNotes, dshUpdate, telemetry, thinking, mobile, sessionControls, feed, fonts, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, phone, mcpServer, im, externalApi, channel, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents, cloudHandoff, voiceLive]
+const MODULES = [diagnostics, branding, store, contextRuntime, ledger, coordination, models, providers, permissions, turns, steer, handoffs, requests, botResponsePolicy, delivery, roster, folders, privacy, agents, prompt, timeContext, tools, issueReport, deepseekServices, chatIndex, groups, goals, continuous, agentCommands, tasks, approvals, extraFolders, resume, memoryPrivacy, memoryEmbeddings, memoryIndex, ingest, provenance, takeover, artifacts, memory, parts, botTasks, swarm, swarmTools, swarmMonitor, changes, images, avatarLibrary, appearance, secrets, connectors, capabilities, plugins, learning, schedules, browser, browserPlugins, computer, inbox, usage, update, releaseNotes, dshUpdate, telemetry, thinking, mobile, sessionControls, feed, fonts, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, phone, mcpServer, im, externalApi, channel, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents, cloudHandoff, voiceLive]
 
 export function apply(ctx, config = {}) {
   ctx.effect(() => installSocketTosGuard(), 'ds-bot: socket type of service')

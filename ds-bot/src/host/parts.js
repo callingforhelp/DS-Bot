@@ -71,17 +71,33 @@ export function questionReply(question, answer) {
   const custom = typeof answer?.custom === 'string' ? answer.custom.trim() : ''
   if (selected.length === 0 && custom === '') return undefined
   const callId = question.callId ?? question.id
+  const continuousGateId = typeof question.continuousGateId === 'string' && question.continuousGateId !== ''
+    ? question.continuousGateId
+    : undefined
   const asked = {
     id: question.id,
     question: question.question,
     ...(question.detail ? { detail: question.detail } : {}),
     options: question.options,
     multiSelect: question.multiSelect === true,
+    ...(continuousGateId !== undefined ? { continuousGateId } : {}),
   }
   const given = { id: question.id, selected, ...(custom !== '' ? { custom } : {}) }
   return {
-    text: JSON.stringify({ kind: 'answer_to_pending_question', tool: 'ask_user', callId, questions: [asked], answers: [given] }),
-    source: { kind: REPLY_KIND, callId, outcome: 'answered' },
+    text: JSON.stringify({
+      kind: 'answer_to_pending_question',
+      tool: 'ask_user',
+      callId,
+      ...(continuousGateId !== undefined ? { continuousGateId } : {}),
+      questions: [asked],
+      answers: [given],
+    }),
+    source: {
+      kind: REPLY_KIND,
+      callId,
+      outcome: 'answered',
+      ...(continuousGateId !== undefined ? { continuousGateId } : {}),
+    },
   }
 }
 

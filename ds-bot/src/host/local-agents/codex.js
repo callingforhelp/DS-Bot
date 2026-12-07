@@ -125,8 +125,28 @@ export class CodexEngine {
           const thought = (item.content ?? []).join('') || item.text || ''
           if (thought !== '') thread.push({ type: 'thought', text: thought, turnId })
         } else if (method === 'item/started' && item.type !== undefined && !NON_ACTIVITY_ITEMS.has(item.type)) {
-          const team = item.type === 'mcpToolCall' && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
-          thread.push({ type: 'activity', text: `▸ ${activityOf(item)}`, turnId, ...(team ? { team: true } : {}) })
+          const isMcp = item.type === 'mcpToolCall' || item.type === 'mcp_tool_call'
+          const team = isMcp && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
+          const workTool = WORK_TOOL_ITEMS.has(item.type)
+          thread.push({
+            type: 'activity',
+            ...(typeof item.id === 'string' && item.id !== '' ? { callId: item.id } : {}),
+            text: `▸ ${activityOf(item)}`,
+            turnId,
+            ...(team ? { team: true } : {}),
+            ...(workTool ? {} : { workTool: false }),
+          })
+        } else if (method === 'item/completed' && item.type !== undefined && WORK_TOOL_ITEMS.has(item.type)) {
+          const isMcp = item.type === 'mcpToolCall' || item.type === 'mcp_tool_call'
+          const team = isMcp && (item.server === MCP_SERVER || item.serverName === MCP_SERVER)
+          thread.push({
+            type: 'tool-complete',
+            ...(typeof item.id === 'string' && item.id !== '' ? { callId: item.id } : {}),
+            tool: activityOf(item),
+            failed: itemFailed(item),
+            turnId,
+            ...(team ? { team: true } : {}),
+          })
         }
         break
       }
@@ -467,6 +487,32 @@ function codexInput(blocks) {
 }
 
 const NON_ACTIVITY_ITEMS = new Set(['userMessage', 'user_message', 'developerMessage', 'developer_message', 'contextCompaction', 'context_compaction'])
+const WORK_TOOL_ITEMS = new Set([
+  'commandExecution',
+  'command_execution',
+  'fileChange',
+  'file_change',
+  'mcpToolCall',
+  'mcp_tool_call',
+  'dynamicToolCall',
+  'dynamic_tool_call',
+  'webSearch',
+  'web_search',
+  'imageView',
+  'image_view',
+])
+const FAILED_ITEM_STATUSES = new Set([
+  'failed',
+  'declined',
+  'cancelled',
+  'canceled',
+  'aborted',
+  'interrupted',
+  'error',
+  'inProgress',
+  'in_progress',
+  'pending',
+])
 
 export function unwrapShellCommand(raw) {
   if (Array.isArray(raw)) {
@@ -488,12 +534,17 @@ export function unwrapShellCommand(raw) {
 }
 
 const activityOf = item => {
-  const kind = item.type === 'commandExecution' ? unwrapShellCommand(item.command ?? 'command')
-    : item.type === 'fileChange' ? 'edit'
-      : item.type === 'mcpToolCall' ? (item.tool ?? 'tool')
-        : (item.title ?? item.type)
+  const kind = (item.type === 'commandExecution' || item.type === 'command_execution') ? unwrapShellCommand(item.command ?? 'command')
+    : (item.type === 'fileChange' || item.type === 'file_change') ? 'edit'
+      : (item.type === 'mcpToolCall' || item.type === 'mcp_tool_call') ? (item.tool ?? 'tool')
+        : (item.type === 'webSearch' || item.type === 'web_search') ? 'web_search'
+          : (item.type === 'imageView' || item.type === 'image_view') ? (typeof item.path === 'string' && item.path.trim() !== '' ? `view ${item.path.trim()}` : 'view image')
+            : (item.title ?? item.type)
   return String(kind).split('\n')[0].slice(0, 120)
 }
+const itemFailed = item => FAILED_ITEM_STATUSES.has(item.status)
+  || item.error != null
+  || (typeof item.exitCode === 'number' && item.exitCode !== 0)
 const detailText = params => JSON.stringify(params ?? {})
 
 function codexTotals(total) {

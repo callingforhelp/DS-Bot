@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { HISTORY_TIMEOUT_MS, SOURCE_KIND } from './constants.js'
 import { isMissingSessionError } from './threads.js'
 
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 4
 // On Windows, an open SQLite WAL handle blocks removing the team directory (EPERM).
 // Closing the handle immediately after each operation keeps coordination durable while
 // leaving zero lingering OS file locks between operations.
@@ -92,15 +92,63 @@ export function install(rt) {
         task_id = excluded.task_id,
         work_id = excluded.work_id,
         args_json = excluded.args_json,
-        status = excluded.status,
-        reason = excluded.reason,
+        status = CASE WHEN deliveries.status IN ('consumed', 'held') THEN deliveries.status ELSE excluded.status END,
+        reason = CASE WHEN deliveries.status IN ('consumed', 'held') THEN deliveries.reason ELSE excluded.reason END,
         updated_at = excluded.updated_at
     `,
     deleteDelivery: 'DELETE FROM deliveries WHERE exchange_id = ?',
     deleteDeliveriesByTaskStart: "DELETE FROM deliveries WHERE task_id = ? AND role = 'task'",
     deleteDeliveriesByWork: 'DELETE FROM deliveries WHERE exchange_id = ? OR work_id = ?',
     clearDeliveries: 'DELETE FROM deliveries',
+    clearPendingDeliveries: "DELETE FROM deliveries WHERE status NOT IN ('consumed', 'held')",
     listDeliveries: 'SELECT exchange_id, session_id, address_json, role, bot_id, room_id, task_id, work_id, args_json, status, reason, created_at, updated_at FROM deliveries ORDER BY created_at ASC',
+    getDelivery: 'SELECT exchange_id, session_id, status, reason, work_id, created_at FROM deliveries WHERE exchange_id = ?',
+    getDeliveryRow: 'SELECT exchange_id, session_id, status, args_json FROM deliveries WHERE exchange_id = ?',
+    markDeliveryEnqueued: "UPDATE deliveries SET status = 'enqueued', updated_at = ? WHERE exchange_id = ? AND status = 'queued'",
+    markDeliveryConsumed: "UPDATE deliveries SET status = 'consumed', updated_at = ? WHERE exchange_id = ? AND status NOT IN ('cancelled', 'held')",
+    markDeliveryHeld: "UPDATE deliveries SET status = 'held', reason = ?, updated_at = ? WHERE exchange_id = ? AND status NOT IN ('consumed', 'cancelled')",
+    pruneConsumedDeliveries: "DELETE FROM deliveries WHERE status = 'consumed' AND exchange_id NOT IN (SELECT exchange_id FROM continuous_exchanges WHERE state_saved = 0) AND exchange_id NOT IN (SELECT exchange_id FROM deliveries WHERE status = 'consumed' ORDER BY updated_at DESC LIMIT 500)",
+
+    upsertContinuousExchange: `
+      INSERT INTO continuous_exchanges (
+        exchange_id, bot_id, run_id, stage_id, reservation_id, to_bot_id, to_user,
+        work_ref, request_id, state, charged, state_saved, legacy_included, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(exchange_id) DO UPDATE SET
+        bot_id = excluded.bot_id,
+        run_id = excluded.run_id,
+        stage_id = COALESCE(excluded.stage_id, continuous_exchanges.stage_id),
+        reservation_id = COALESCE(excluded.reservation_id, continuous_exchanges.reservation_id),
+        to_bot_id = COALESCE(excluded.to_bot_id, continuous_exchanges.to_bot_id),
+        to_user = CASE WHEN excluded.to_user != 0 THEN 1 ELSE continuous_exchanges.to_user END,
+        work_ref = COALESCE(excluded.work_ref, continuous_exchanges.work_ref),
+        request_id = COALESCE(excluded.request_id, continuous_exchanges.request_id),
+        state = CASE
+          WHEN continuous_exchanges.state = 'consumed' THEN 'consumed'
+          WHEN continuous_exchanges.state = 'enqueued' AND excluded.state = 'reserved' THEN 'enqueued'
+          ELSE excluded.state
+        END,
+        charged = MAX(continuous_exchanges.charged, excluded.charged),
+        state_saved = CASE
+          WHEN excluded.charged > continuous_exchanges.charged THEN excluded.state_saved
+          ELSE MAX(continuous_exchanges.state_saved, excluded.state_saved)
+        END,
+        legacy_included = MAX(continuous_exchanges.legacy_included, excluded.legacy_included),
+        updated_at = excluded.updated_at
+    `,
+    markContinuousExchangeEnqueued: "UPDATE continuous_exchanges SET state = CASE WHEN state = 'consumed' THEN 'consumed' ELSE 'enqueued' END, charged = 1, updated_at = ? WHERE exchange_id = ? AND state NOT IN ('cancelled', 'held')",
+    markContinuousExchangeConsumed: `UPDATE continuous_exchanges SET state = 'consumed', charged = 1, updated_at = ?
+      WHERE exchange_id = ? AND bot_id = ? AND to_bot_id = ? AND to_user = ?
+      AND (? IS NULL OR run_id = ?) AND (? IS NULL OR reservation_id = ?) AND state NOT IN ('cancelled', 'held')`,
+    markContinuousExchangeCancelled: "UPDATE continuous_exchanges SET state = 'cancelled', updated_at = ? WHERE exchange_id = ? AND charged = 0 AND state NOT IN ('enqueued', 'consumed')",
+    markContinuousExchangeHeld: "UPDATE continuous_exchanges SET state = 'held', updated_at = ? WHERE exchange_id = ?",
+    markContinuousExchangeSaved: "UPDATE continuous_exchanges SET state_saved = 1, updated_at = ? WHERE exchange_id = ? AND run_id = ?",
+    listContinuousExchanges: 'SELECT exchange_id, bot_id, run_id, stage_id, reservation_id, to_bot_id, to_user, work_ref, request_id, state, charged, state_saved, legacy_included, created_at, updated_at FROM continuous_exchanges ORDER BY created_at ASC',
+    listContinuousExchangesByBot: 'SELECT exchange_id, bot_id, run_id, stage_id, reservation_id, to_bot_id, to_user, work_ref, request_id, state, charged, state_saved, legacy_included, created_at, updated_at FROM continuous_exchanges WHERE bot_id = ? ORDER BY created_at ASC',
+    getContinuousExchange: 'SELECT exchange_id, bot_id, run_id, stage_id, reservation_id, to_bot_id, to_user, work_ref, request_id, state, charged, state_saved, legacy_included, created_at, updated_at FROM continuous_exchanges WHERE exchange_id = ?',
+    listContinuousExchangesV3: 'SELECT exchange_id, bot_id, run_id, stage_id, reservation_id, to_bot_id, to_user, work_ref, request_id, state, charged, state_saved, created_at, updated_at FROM continuous_exchanges ORDER BY created_at ASC',
+    listContinuousExchangesByBotV3: 'SELECT exchange_id, bot_id, run_id, stage_id, reservation_id, to_bot_id, to_user, work_ref, request_id, state, charged, state_saved, created_at, updated_at FROM continuous_exchanges WHERE bot_id = ? ORDER BY created_at ASC',
+    getContinuousExchangeV3: 'SELECT exchange_id, bot_id, run_id, stage_id, reservation_id, to_bot_id, to_user, work_ref, request_id, state, charged, state_saved, created_at, updated_at FROM continuous_exchanges WHERE exchange_id = ?',
 
     upsertTurn: `
       INSERT INTO active_turns (
@@ -261,8 +309,32 @@ export function install(rt) {
             updated_at INTEGER NOT NULL,
             PRIMARY KEY (kind, owner_id)
           );
+          CREATE TABLE IF NOT EXISTS continuous_exchanges (
+            exchange_id TEXT PRIMARY KEY,
+            bot_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            stage_id TEXT,
+            reservation_id TEXT,
+            to_bot_id TEXT,
+            to_user INTEGER NOT NULL DEFAULT 0,
+            work_ref TEXT,
+            request_id TEXT,
+            state TEXT NOT NULL DEFAULT 'reserved',
+            charged INTEGER NOT NULL DEFAULT 0,
+            state_saved INTEGER NOT NULL DEFAULT 0,
+            legacy_included INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_continuous_exchanges_bot_run
+            ON continuous_exchanges (bot_id, run_id);
           PRAGMA user_version = ${SCHEMA_VERSION};
         `)
+        // v3 -> v4: an existing continuous_exchanges table predates legacy_included.
+        const exchangeCols = conn.prepare('PRAGMA table_info(continuous_exchanges)').all()
+        if (!exchangeCols.some(col => col?.name === 'legacy_included')) {
+          conn.exec('ALTER TABLE continuous_exchanges ADD COLUMN legacy_included INTEGER NOT NULL DEFAULT 0')
+        }
         conn.exec('COMMIT')
       } catch (error) {
         try { conn.exec('ROLLBACK') } catch { /* ignore */ }
@@ -344,7 +416,7 @@ export function install(rt) {
             conn.exec('PRAGMA busy_timeout = 5000')
             const version = conn.prepare('PRAGMA user_version').get()?.user_version ?? 0
             const tableCount = conn.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('meta','deliveries','active_turns','obligations','silent_notes','terminal_markers')").get()?.n ?? 0
-            if (version !== SCHEMA_VERSION || tableCount < 6) {
+            if (version < 2 || version > SCHEMA_VERSION || tableCount < 6) {
               throw new Error(`incomplete coordination schema (version=${version}, tables=${tableCount})`)
             }
           } else {
@@ -620,7 +692,7 @@ export function install(rt) {
       }
       const queued = {}
       for (const row of s.listDeliveries.all()) {
-        if (row.status === 'cancelled' || row.status === 'consumed') continue
+        if (row.status === 'cancelled' || row.status === 'consumed' || row.status === 'held') continue
         const args = parseJson(row.args_json)
         if (!args || typeof args !== 'object') continue
         const key = row.session_id || args.sessionId || args.toId
@@ -667,15 +739,228 @@ export function install(rt) {
   function replaceAllDeliveries(queuedBySession) {
     if (!canWrite()) return 0
     return withTx((s) => {
-      s.clearDeliveries.run()
+      s.clearPendingDeliveries.run()
       for (const [sid, list] of Object.entries(queuedBySession ?? {})) {
         if (!Array.isArray(list)) continue
         for (const item of list) {
-          if (item?.args?.exchangeId) writeDeliveryRow(s, sid, item.args, item.at)
+          if (item?.args?.exchangeId) writeDeliveryRow(s, sid, item.args, item.at, item.status ?? 'queued')
         }
       }
       return bumpGen(s)
     }) ?? 0
+  }
+
+  function hasContinuousTable(conn) {
+    try {
+      return (conn?.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'continuous_exchanges'")?.get()?.ok ?? 0) === 1
+    } catch { return false }
+  }
+
+  // A read-only v3 database keeps its original continuous_exchanges shape; only a
+  // writable open migrates it to v4.
+  function hasLegacyIncludedColumn(conn) {
+    try {
+      return conn?.prepare('PRAGMA table_info(continuous_exchanges)').all().some(col => col?.name === 'legacy_included') === true
+    } catch { return false }
+  }
+
+  function mapContinuousExchangeRow(row) {
+    if (!row) return undefined
+    return {
+      exchangeId: row.exchange_id,
+      botId: row.bot_id,
+      runId: row.run_id,
+      stageId: row.stage_id ?? null,
+      reservationId: row.reservation_id ?? undefined,
+      toBotId: row.to_bot_id ?? undefined,
+      toUser: row.to_user === 1,
+      workRef: row.work_ref ?? undefined,
+      requestId: row.request_id ?? undefined,
+      state: row.state,
+      charged: row.charged === 1,
+      stateSaved: row.state_saved === 1,
+      legacyIncluded: row.legacy_included === 1,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }
+  }
+
+  function markDeliveryEnqueued(exchangeId) {
+    if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
+    return withTx((s) => {
+      const ts = Date.now()
+      const info = s.markDeliveryEnqueued.run(ts, exchangeId)
+      const cInfo = s.markContinuousExchangeEnqueued.run(ts, exchangeId)
+      if ((info?.changes ?? 0) === 0 && (cInfo?.changes ?? 0) === 0) return 0
+      return bumpGen(s)
+    }) ?? 0
+  }
+
+  const deliveryRowOf = (row) => {
+    const args = parseJson(row.args_json)
+    return { exchangeId: row.exchange_id, sessionId: row.session_id || args?.sessionId || args?.toId, status: row.status, args }
+  }
+  // The durable row, told apart from an unreadable store: `{ ok: false }` is never absence.
+  function lookupDelivery(exchangeId) {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return { ok: false }
+    try {
+      return withRead((s) => {
+        const row = s.getDeliveryRow.get(exchangeId)
+        return { ok: true, row: row === undefined || row === null ? undefined : deliveryRowOf(row) }
+      }, { ok: false })
+    } catch {
+      return { ok: false }
+    }
+  }
+
+  // With `expected` ({ receiptKey, sessionId }) the write happens only while the row is still
+  // that receipt's: a settlement for an old request never consumes a reply or another
+  // recipient's request that reuses the exchange id (W127-01).
+  function markDeliveryConsumed(exchangeId, expected) {
+    if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
+    return withTx((s) => {
+      const found = s.getDeliveryRow.get(exchangeId)
+      if (found == null) return 0
+      const row = deliveryRowOf(found)
+      if ((expected?.receiptKey !== undefined && receiptKeyOf(row.args) !== expected.receiptKey)
+        || (expected?.sessionId !== undefined && row.sessionId !== expected.sessionId)) return 0
+      const ts = Date.now()
+      if (!s.markDeliveryConsumed.run(ts, exchangeId)?.changes) return 0
+      const args = row.args
+      if (args?.role === 'request' && args.fromId && args.toId) {
+        const run = args.continuousRunId ?? null
+        const reservation = args.continuousReservationId ?? null
+        s.markContinuousExchangeConsumed.run(ts, exchangeId, args.fromId, args.toId, args.audience === 'user' ? 1 : 0, run, run, reservation, reservation)
+      }
+      s.pruneConsumedDeliveries.run()
+      return bumpGen(s)
+    }) ?? 0
+  }
+
+  function markDeliveryHeld(exchangeId, reason = 'held') {
+    if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
+    return withTx((s) => {
+      const ts = Date.now()
+      const info = s.markDeliveryHeld.run(String(reason ?? 'held'), ts, exchangeId)
+      s.markContinuousExchangeHeld.run(ts, exchangeId)
+      if ((info?.changes ?? 0) === 0) return 0
+      return bumpGen(s)
+    }) ?? 0
+  }
+
+  function listAllDeliveries({ statuses } = {}) {
+    const allow = Array.isArray(statuses) ? new Set(statuses) : undefined
+    return withRead((s) => {
+      const out = []
+      for (const row of s.listDeliveries.all()) {
+        if (allow !== undefined && !allow.has(row.status)) continue
+        const args = parseJson(row.args_json)
+        if (!args || typeof args !== 'object') continue
+        out.push({
+          exchangeId: row.exchange_id,
+          sessionId: row.session_id || args.sessionId || args.toId,
+          status: row.status,
+          reason: row.reason ?? undefined,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+          args,
+        })
+      }
+      return out
+    }, [])
+  }
+
+  function listHeldDeliveries() {
+    return listAllDeliveries({ statuses: ['held'] })
+  }
+
+  function upsertContinuousExchange(entry) {
+    if (!canWrite() || typeof entry?.exchangeId !== 'string' || entry.exchangeId === '' || typeof entry.botId !== 'string' || typeof entry.runId !== 'string') {
+      return 0
+    }
+    return withTx((s) => {
+      const ts = Date.now()
+      s.upsertContinuousExchange.run(
+        entry.exchangeId,
+        entry.botId,
+        entry.runId,
+        entry.stageId ?? null,
+        entry.reservationId ?? null,
+        entry.toBotId ?? null,
+        entry.toUser ? 1 : 0,
+        entry.workRef ?? null,
+        entry.requestId ?? null,
+        entry.state ?? 'reserved',
+        entry.charged ? 1 : 0,
+        entry.stateSaved ? 1 : 0,
+        entry.legacyIncluded ? 1 : 0,
+        Number.isFinite(entry.createdAt) ? entry.createdAt : ts,
+        ts,
+      )
+      return bumpGen(s)
+    }) ?? 0
+  }
+
+  function markContinuousExchangeCancelled(exchangeId) {
+    if (!canWrite() || typeof exchangeId !== 'string' || exchangeId === '') return 0
+    return withTx((s) => {
+      const info = s.markContinuousExchangeCancelled.run(Date.now(), exchangeId)
+      if ((info?.changes ?? 0) === 0) return 0
+      return bumpGen(s)
+    }) ?? 0
+  }
+
+  function markContinuousExchangesSaved(pairs) {
+    if (!canWrite() || !Array.isArray(pairs) || pairs.length === 0) return 0
+    return withTx((s) => {
+      const ts = Date.now()
+      let changed = 0
+      for (const pair of pairs) {
+        if (typeof pair?.exchangeId !== 'string' || typeof pair?.runId !== 'string') continue
+        const info = s.markContinuousExchangeSaved.run(ts, pair.exchangeId, pair.runId)
+        changed += info?.changes ?? 0
+      }
+      if (changed > 0) s.pruneConsumedDeliveries.run()
+      return changed > 0 ? bumpGen(s) : 0
+    }) ?? 0
+  }
+
+  function listContinuousExchanges(botId) {
+    return withRead((s, conn) => {
+      if (!hasContinuousTable(conn)) return []
+      const legacy = !hasLegacyIncludedColumn(conn)
+      const rows = typeof botId === 'string' && botId !== ''
+        ? (legacy ? s.listContinuousExchangesByBotV3 : s.listContinuousExchangesByBot).all(botId)
+        : (legacy ? s.listContinuousExchangesV3 : s.listContinuousExchanges).all()
+      return rows.map(mapContinuousExchangeRow)
+    }, [])
+  }
+
+  function getContinuousExchange(exchangeId) {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return undefined
+    return withRead((s, conn) => {
+      if (!hasContinuousTable(conn)) return undefined
+      const stmt = hasLegacyIncludedColumn(conn) ? s.getContinuousExchange : s.getContinuousExchangeV3
+      return mapContinuousExchangeRow(stmt.get(exchangeId))
+    }, undefined)
+  }
+
+  function deliveryStatus(exchangeId) {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return undefined
+    return withRead((s) => s.getDelivery.get(exchangeId)?.status, undefined)
+  }
+
+  function deliveryCreatedAt(exchangeId) {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return undefined
+    return withRead((s) => s.getDelivery.get(exchangeId)?.created_at, undefined)
+  }
+
+  function hasDelivery(exchangeId) {
+    if (typeof exchangeId !== 'string' || exchangeId === '') return false
+    return withRead((s) => {
+      const row = s.getDelivery.get(exchangeId)
+      return row !== undefined && row.status !== 'cancelled' && row.status !== 'consumed' && row.status !== 'held'
+    }, false)
   }
 
   function removeDelivery(exchangeId) {
@@ -1019,6 +1304,20 @@ export function install(rt) {
     syncLegacyInflight: () => importLegacyInflightIfNeeded({ allowWrite: true }),
     upsertDelivery,
     replaceAllDeliveries,
+    markDeliveryEnqueued,
+    markDeliveryConsumed,
+    markDeliveryHeld,
+    listAllDeliveries,
+    lookupDelivery,
+    listHeldDeliveries,
+    upsertContinuousExchange,
+    markContinuousExchangeCancelled,
+    markContinuousExchangesSaved,
+    listContinuousExchanges,
+    getContinuousExchange,
+    deliveryStatus,
+    deliveryCreatedAt,
+    hasDelivery,
     removeDelivery,
     removeWorkDeliveries,
     removeTaskStartDeliveries,

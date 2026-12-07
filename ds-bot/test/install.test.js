@@ -105,6 +105,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on session/event',
     'effect ds-bot: group step lines',
     'on llm/stream',
+    'effect ds-bot: continuous mode reconciler',
     'on agent/created',
     'on agent/disposed',
     'on commands/change',

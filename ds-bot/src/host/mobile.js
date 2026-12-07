@@ -61,7 +61,7 @@ export const NOTICE_KINDS = ['message', 'group', 'done', 'question', 'view', 'ap
 // The notice each kind of inbox item sends (inbox.js). A source's own kinds send 'alert'.
 const INBOX_NOTICE_KIND = {
   question: 'question', view: 'view', approval: 'approval', secret: 'secret', connector: 'connector',
-  handoff: 'handoff', learning: 'learning', mail: 'mail', computer: 'computer', goal: 'goal',
+  handoff: 'handoff', learning: 'learning', mail: 'mail', computer: 'computer', goal: 'goal', 'continuous-gate': 'paused',
   blocked: 'blocked', model: 'blocked', paused: 'paused', 'room-paused': 'paused',
 }
 

@@ -450,15 +450,27 @@ export function install(rt) {
 
   // Each admission is a distinct assignment even when the target already has unread work;
   // only an explicit request_id retry or resumption reuses an existing assignment.
-  async function dispatchDelegation({ sender, target, text, files = [], length, fromPart, parentWork, imOrigin, follows, toUser = false, when = 'now', request, existingWork, callerWorked = false, routing }) {
+  async function dispatchDelegation({ sender, target, text, files = [], length, fromPart, parentWork, imOrigin, follows, toUser = false, when = 'now', request, requestId, existingWork, callerWorked = false, routing, continuousReservationId, continuousRunId, continuousStageId }) {
     routing ??= existingWork?.work?.routing
+    const allowUnreserved = existingWork !== undefined
+    const verifyContinuous = () => {
+      const check = rt.continuousVerifyDispatch?.(sender.id, {
+        ...(continuousReservationId ? { reservationId: continuousReservationId } : {}),
+        ...(continuousRunId ? { runId: continuousRunId } : {}),
+        allowUnreserved,
+      })
+      if (check?.ok === false) {
+        if (request !== undefined) request.unsent = true
+        throw Object.assign(new Error(check.message ?? `Not sent: continuous run blocked delegation (${check.reason}).`), { delivered: false, code: check.reason })
+      }
+    }
     const chat = rt.chatOf(target.id)
     const agent = await rt.resolveAgent(chat)
     const status = rt.statusOf(target.id)
     const long = length !== undefined
       ? { text, files, length }
       : await rt.attachLong(text, `Work from ${sender.name}.txt`)
-    if (long === undefined) { if (request !== undefined) request.unsent = true; return tooLong(text) }
+    if (long === undefined) { if (request !== undefined) request.unsent = true; rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId); return tooLong(text) }
     const working = rt.live.get(chat)?.turn !== undefined || agent.status === 'running'
     const exchangeId = existingWork?.id ?? randomUUID()
     beginDispatchWork(exchangeId)
@@ -467,6 +479,7 @@ export function install(rt) {
         && rt.shouldMoveForeground?.(target, chat, { forPeer: true }) === true
         && typeof rt.spawnBotHandoffTask === 'function'
       if (spawnInBackground) {
+        verifyContinuous()
         const prevState = existingWork?.work?.state
         const prevPaused = existingWork?.work?.paused
         if (existingWork !== undefined) {
@@ -475,6 +488,12 @@ export function install(rt) {
           void rt.save().catch(() => {})
         }
         try {
+          const bound = await rt.continuousBindDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), exchangeId, toBotId: target.id, ...(requestId ? { requestId } : {}), allowUnreserved })
+          if (bound?.ok === false) {
+            if (request !== undefined) request.unsent = true
+            throw Object.assign(new Error(bound.message ?? `Not sent: continuous run blocked delegation (${bound.reason}).`), { delivered: false, code: bound.reason })
+          }
+          verifyContinuous()
           await rt.spawnBotHandoffTask(target, chat, {
             fromBot: sender,
             follows,
@@ -487,6 +506,10 @@ export function install(rt) {
             exchangeId,
             ...(routing !== undefined ? { routing } : {}),
             ...(existingWork !== undefined ? { reuseWork: true } : {}),
+            ...(continuousRunId ? { continuousRunId } : {}),
+            ...(continuousReservationId ? { continuousReservationId } : {}),
+            ...(continuousStageId !== undefined ? { continuousStageId } : {}),
+            beforeEnqueue: verifyContinuous,
           })
         } catch (error) {
           if (existingWork !== undefined && error?.delivered !== true) {
@@ -494,9 +517,16 @@ export function install(rt) {
             if (prevPaused !== undefined) existingWork.work.paused = prevPaused
             void rt.save().catch(() => {})
           }
+          if (error?.delivered === true) {
+            const deliveredRef = rt.workRefOf?.(exchangeId)
+            rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), ...(continuousStageId !== undefined ? { stageId: continuousStageId } : {}), exchangeId, ref: deliveredRef, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
+          } else {
+            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId, exchangeId)
+          }
           throw error
         }
         const ref = rt.workRefOf?.(exchangeId)
+        rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), ...(continuousStageId !== undefined ? { stageId: continuousStageId } : {}), exchangeId, ref, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
         const asker = rt.ownsWork(sender.id, parentWork) ? rt.botOf(state.works[parentWork].from)?.name : undefined
         const notes = [
           `Delegated${ref ? ` work #${ref}` : ''} to ${target.name} in a background task while its foreground chat is busy. Its result will return automatically when done; do not poll or message back to acknowledge.`,
@@ -504,6 +534,7 @@ export function install(rt) {
         ].filter(Boolean)
         return notes.join(' ')
       }
+      verifyContinuous()
       let workRef = existingWork?.work?.ref
       const prevState = existingWork?.work?.state
       const prevPaused = existingWork?.work?.paused
@@ -516,6 +547,12 @@ export function install(rt) {
         workRef = opened?.ref
       }
       try {
+        const bound = await rt.continuousBindDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), exchangeId, ...(workRef ? { ref: workRef } : {}), toBotId: target.id, ...(requestId ? { requestId } : {}), toUser, allowUnreserved })
+        if (bound?.ok === false) {
+          if (request !== undefined) request.unsent = true
+          throw Object.assign(new Error(bound.message ?? `Not sent: continuous run blocked delegation (${bound.reason}).`), { delivered: false, code: bound.reason })
+        }
+        verifyContinuous()
         await rt.deliver({
           fromId: sender.id,
           toId: target.id,
@@ -530,6 +567,10 @@ export function install(rt) {
           ...(workRef ? { workRef } : {}),
           ...(routing !== undefined ? { routing } : {}),
           ...(toUser ? { audience: 'user' } : {}),
+          ...(continuousRunId ? { continuousRunId } : {}),
+          ...(continuousReservationId ? { continuousReservationId } : {}),
+          ...(continuousStageId !== undefined ? { continuousStageId } : {}),
+          beforeEnqueue: verifyContinuous,
         })
       } catch (error) {
         if (error?.delivered === false) rt.forgetDelivery?.(exchangeId)
@@ -542,11 +583,19 @@ export function install(rt) {
         } else if (existingWork === undefined && !toUser && (error?.delivered === false || rt.botOf(target.id) === undefined)) {
           rt.dropWork(exchangeId)
         }
+        if (error?.delivered === true) {
+          rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), ...(continuousStageId !== undefined ? { stageId: continuousStageId } : {}), exchangeId, ...(workRef ? { ref: workRef } : {}), toBotId: target.id, ...(requestId ? { requestId } : {}), routing, toUser })
+        } else {
+          await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId, exchangeId)
+        }
         throw error
       }
       if (toUser) {
         if (existingWork !== undefined) rt.dropWork?.(exchangeId)
         rt.noteWorkCompleted?.(sender.id, target.id, { worked: callerWorked, id: exchangeId, text })
+        rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), ...(continuousStageId !== undefined ? { stageId: continuousStageId } : {}), exchangeId, toBotId: target.id, ...(requestId ? { requestId } : {}), routing, toUser: true })
+      } else {
+        rt.continuousNoteDispatch?.(sender.id, { ...(continuousReservationId ? { reservationId: continuousReservationId } : {}), ...(continuousRunId ? { runId: continuousRunId } : {}), ...(continuousStageId !== undefined ? { stageId: continuousStageId } : {}), exchangeId, ref: workRef, toBotId: target.id, ...(requestId ? { requestId } : {}), routing })
       }
       const label = workRef ? ` work #${workRef}` : ''
       const sent = toUser
@@ -858,18 +907,23 @@ export function install(rt) {
           const relayText = groupCallText(room, target, goal)
           const options = responseRequest(exec, sender, target, room, args, goal)
           const routing = await reserveResponse({ ...options, relayText })
-          const receipt = await callInGroup(room, sender, target, relayText, followUp, {
-            worked: callerWorked,
-            callerExchangeId: trigger?.exchangeId,
-            callerId: trigger?.askedBy,
-            ...(parentBatchKey ? { parentBatchKey } : {}),
-            routing,
-            ...(options.category !== undefined ? { category: options.category } : {}),
-            ...(options.finding !== undefined ? { finding: options.finding } : {}),
-            ...(options.reviewFix === true ? { reviewFix: true } : {}),
-          })
-          rt.markExplicitRoomCall?.(trigger?.exchangeId, target.id)
-          return receipt
+          try {
+            const receipt = await callInGroup(room, sender, target, relayText, followUp, {
+              worked: callerWorked,
+              callerExchangeId: trigger?.exchangeId,
+              callerId: trigger?.askedBy,
+              ...(parentBatchKey ? { parentBatchKey } : {}),
+              routing,
+              ...(options.category !== undefined ? { category: options.category } : {}),
+              ...(options.finding !== undefined ? { finding: options.finding } : {}),
+              ...(options.reviewFix === true ? { reviewFix: true } : {}),
+            })
+            rt.markExplicitRoomCall?.(trigger?.exchangeId, target.id)
+            return receipt
+          } catch (error) {
+            if (error?.delivered === false) await rt.botResponse.release?.(routing, { finding: options.finding })
+            throw error
+          }
         }
         return request === undefined ? await send() : answer(await rt.admitRequest(request, send))
       }
@@ -884,46 +938,82 @@ export function install(rt) {
         const imOrigin = !toUser && work === undefined ? callerImOrigin(exec) : undefined
         const fromPart = callerPart(exec).fromPart
         const callerWorked = (rt.live.get(exec.agent?.id)?.workToolCount ?? 0) > 0
-        const options = responseRequest(exec, sender, target, undefined, args, text.trim())
-        const routing = await reserveResponse(options)
-        const loop = rt.checkPairLoop?.(sender.id, target.id, { callerWorked, text, followUp: !!followUp }) ?? { ok: true }
-        if (loop.blocked === 'already_paused') {
+        const continuousGuard = await rt.continuousBeforeDispatch?.(sender.id, {
+          toBotId: target.id,
+          ...(name ? { requestId: name } : {}),
+          toUser,
+        })
+        if (continuousGuard?.ok === false) {
           if (request !== undefined) request.unsent = true
-          return `Not sent: work ${loop.work?.ref ? `#${loop.work.ref}` : loop.id} between you and ${target.name} is already paused waiting for the user. Wait for the user to continue or cancel it.`
+          refuse(continuousGuard.message ?? `Not sent: continuous run blocked delegation (${continuousGuard.reason}).`)
         }
-        if (loop.pause !== undefined) {
-          const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
-          if (long === undefined) { if (request !== undefined) request.unsent = true; return tooLong(text) }
-          const exchangeId = randomUUID()
-          const created = rt.openWork(exchangeId, {
-            from: sender.id,
-            to: target.id,
-            parent: work,
-            ...(fromPart ? { fromPart } : {}),
-            ...(imOrigin ? { imOrigin } : {}),
-            goal: text,
-            routing,
-            state: 'paused',
-            paused: {
-              reason: loop.pause,
-              kind: 'delegate',
-              text: long.text,
-              files: long.files,
-              length: long.length,
-              when,
-              ...(followUp ? { follows: followUp } : {}),
-              ...(toUser ? { toUser: true } : {}),
-              bounces: loop.bounces,
-              at: Date.now(),
-            },
-          })
-          const ref = created?.ref ? ` #${created.ref}` : ''
-          if (loop.pause === 'idle_loop') {
-            return `Paused work${ref} before waking ${target.name}: you and ${target.name} already went back and forth without running any work tools. If this is just a wrap-up or acknowledgement, stop here (reply [PASS]) or use note_bot for a silent update. Otherwise the user can click Continue on the pause card.`
+        const continuousReservationId = continuousGuard?.reservationId
+        const continuousRunId = continuousGuard?.runId
+        const continuousStageId = continuousGuard?.stageId
+        let options
+        let routing
+        try {
+          options = responseRequest(exec, sender, target, undefined, args, text.trim())
+          if (continuousGuard?.taskContext !== undefined) {
+            const turnTask = rt.live.get(exec.agent?.id)?.taskContext
+            const stageTaskId = continuousGuard.taskContext.task
+            options.parent = work !== undefined && turnTask?.task === stageTaskId
+              ? turnTask
+              : { task: stageTaskId, hops: 0, trail: [] }
           }
-          return `Paused work${ref} before waking ${target.name}: the same assignment returned the same result ${loop.bounces} times. The user can click Continue on the pause card if that repetition is intentional.`
+          routing = await reserveResponse(options)
+          const loop = rt.checkPairLoop?.(sender.id, target.id, { callerWorked, text, followUp: !!followUp }) ?? { ok: true }
+          if (loop.blocked === 'already_paused') {
+            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId)
+            await rt.botResponse.release?.(routing, { finding: options.finding })
+            if (request !== undefined) request.unsent = true
+            return `Not sent: work ${loop.work?.ref ? `#${loop.work.ref}` : loop.id} between you and ${target.name} is already paused waiting for the user. Wait for the user to continue or cancel it.`
+          }
+          if (loop.pause !== undefined) {
+            await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId)
+            const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
+            if (long === undefined) {
+              await rt.botResponse.release?.(routing, { finding: options.finding })
+              if (request !== undefined) request.unsent = true
+              return tooLong(text)
+            }
+            const exchangeId = randomUUID()
+            const created = rt.openWork(exchangeId, {
+              from: sender.id,
+              to: target.id,
+              parent: work,
+              ...(fromPart ? { fromPart } : {}),
+              ...(imOrigin ? { imOrigin } : {}),
+              goal: text,
+              routing,
+              state: 'paused',
+              paused: {
+                reason: loop.pause,
+                kind: 'delegate',
+                text: long.text,
+                files: long.files,
+                length: long.length,
+                when,
+                ...(followUp ? { follows: followUp } : {}),
+                ...(toUser ? { toUser: true } : {}),
+                bounces: loop.bounces,
+                at: Date.now(),
+              },
+            })
+            const ref = created?.ref ? ` #${created.ref}` : ''
+            if (loop.pause === 'idle_loop') {
+              return `Paused work${ref} before waking ${target.name}: you and ${target.name} already went back and forth without running any work tools. If this is just a wrap-up or acknowledgement, stop here (reply [PASS]) or use note_bot for a silent update. Otherwise the user can click Continue on the pause card.`
+            }
+            return `Paused work${ref} before waking ${target.name}: the same assignment returned the same result ${loop.bounces} times. The user can click Continue on the pause card if that repetition is intentional.`
+          }
+          return await dispatchDelegation({ sender, target, text, fromPart, parentWork: work, imOrigin, follows: followUp || undefined, toUser, when, request, ...(name ? { requestId: name } : {}), callerWorked, routing, ...(continuousReservationId ? { continuousReservationId } : {}), ...(continuousRunId ? { continuousRunId } : {}), ...(continuousStageId !== undefined ? { continuousStageId } : {}) })
+        } catch (error) {
+          if (error?.delivered !== true) await rt.continuousReleaseDispatch?.(sender.id, continuousReservationId, continuousRunId)
+          if (error?.delivered === false && routing !== undefined) {
+            await rt.botResponse.release?.(routing, { finding: options?.finding })
+          }
+          throw error
         }
-        return dispatchDelegation({ sender, target, text, fromPart, parentWork: work, imOrigin, follows: followUp || undefined, toUser, when, request, callerWorked, routing })
       }
       return request === undefined ? await send() : answer(await rt.admitRequest(request, send))
     },
@@ -1795,6 +1885,7 @@ export function install(rt) {
       detail: { type: 'string', description: 'Optional one-line context shown under the question' },
       multiSelect: { type: 'boolean', description: 'Allow choosing several options' },
       allowCustom: { type: 'boolean', description: 'Also offer a field for an answer in the user\'s own words' },
+      gate_id: { type: 'string', description: 'Optional pending continuous-run gate id (gate_…) when asking the user to approve or reject that gate.' },
     },
     output,
     async execute(args, exec) {
@@ -1815,15 +1906,28 @@ export function install(rt) {
         .filter(option => option.label !== '')
         .slice(0, 6)
       if (options.length === 0) return 'Give at least one option.'
+      const requestedGateId = typeof args.gate_id === 'string' ? args.gate_id.trim() : ''
+      let boundGateId
+      if (requestedGateId !== '') {
+        if (owner !== undefined) return 'gate_id is only supported for continuous-run gates in your own chat.'
+        const ownBotId = rt.chatOwners.get(id)
+        const ownRun = ownBotId !== undefined ? rt.botOf?.(ownBotId)?.continuous : undefined
+        if (ownRun?.status !== 'waiting_gate' || ownRun?.pendingGate?.id !== requestedGateId) {
+          return 'gate_id does not match any pending continuous gate in this chat.'
+        }
+        boundGateId = requestedGateId
+      }
       // A card still open (the user has not written since; a Bot's message started this
       // turn) closes in the chat instead of vanishing from it (#2172).
       const prevQuestion = rt.own(state.questions, id)
       if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || prevQuestion.callId !== exec.callId)) {
         rt.closeCard(id, prevQuestion, 'dismissed')
       }
+      const questionId = randomUUID()
       state.questions[id] = {
-        id: randomUUID(),
+        id: questionId,
         ...(exec.callId ? { callId: exec.callId } : {}),
+        ...(boundGateId !== undefined ? { continuousGateId: boundGateId } : {}),
         question: String(args.question ?? '').trim(),
         ...(args.detail ? { detail: String(args.detail).trim() } : {}),
         options,
@@ -1831,6 +1935,14 @@ export function install(rt) {
         ...(args.allowCustom === true ? { allowCustom: true } : {}),
         ...(owner === undefined ? {} : { imOrigin: rt.captureImOrigin?.(rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId) }),
         askedAt: Date.now(),
+      }
+      if (boundGateId !== undefined) {
+        const ownBotId = rt.chatOwners.get(id)
+        rt.bindContinuousGateQuestion?.(ownBotId, {
+          gateId: boundGateId,
+          callId: exec.callId ?? questionId,
+          questionId,
+        })
       }
       if (owner !== undefined) {
         rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, questionId: state.questions[id].id, text: `Asked: ${state.questions[id].question}\n${options.map((option, index) => `${index + 1}. ${option.label}`).join('\n')}` })

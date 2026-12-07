@@ -390,8 +390,15 @@ export function install(rt) {
       tasks[task] = turns
       if (attempt !== undefined) {
         const prior = findings[attempt]
+        const nextDigest = digest(text)
+        const history = Array.isArray(prior?.history)
+          ? [...prior.history]
+          : (prior !== undefined && (prior.count ?? 0) > 0
+              ? Array.from({ length: prior.count }, () => ({ digest: prior.digest }))
+              : [])
+        history.push({ key, digest: nextDigest })
         delete findings[attempt]
-        findings[attempt] = { count: (prior?.count ?? 0) + 1, digest: digest(text) }
+        findings[attempt] = { count: (prior?.count ?? 0) + 1, digest: nextDigest, history }
       }
       compactRouting(state)
       await rt.save?.({ required: true })
@@ -481,8 +488,48 @@ export function install(rt) {
     })
   }
 
+  function release(routing, options = {}) {
+    if (routing?.key === undefined) return Promise.resolve(false)
+    const run = writing.then(async () => {
+      const { events, findings, tasks } = safety()
+      const entry = events[routing.key]
+      const status = entry?.status ?? entry
+      if (status !== true && status !== 'dispatched') return false
+      delete events[routing.key]
+      if (routing.task !== undefined && tasks[routing.task] !== undefined) {
+        if (tasks[routing.task] <= 1) delete tasks[routing.task]
+        else tasks[routing.task] -= 1
+      }
+      const attempt = findingKey(options.finding)
+      if (attempt !== undefined && findings[attempt] !== undefined) {
+        const current = findings[attempt]
+        const nextCount = (current.count ?? 0) - 1
+        if (nextCount <= 0) {
+          delete findings[attempt]
+        } else {
+          let nextHistory = Array.isArray(current.history) ? [...current.history] : undefined
+          if (nextHistory !== undefined) {
+            const idx = nextHistory.findLastIndex(item => item?.key === routing.key)
+            if (idx !== -1) nextHistory.splice(idx, 1)
+            else nextHistory.pop()
+          }
+          const last = nextHistory?.at(-1)
+          findings[attempt] = {
+            count: nextCount,
+            digest: last !== undefined ? last.digest : current.digest,
+            ...(nextHistory !== undefined ? { history: nextHistory } : {}),
+          }
+        }
+      }
+      await rt.save?.().catch(() => {})
+      return true
+    })
+    writing = run.catch(() => {})
+    return run
+  }
+
   rt.botResponse = {
-    check: options => check(options), checkGroupRelay, reserve, permitted, decide: decideBotResponse, log: () => [...log],
+    check: options => check(options), checkGroupRelay, reserve, release, permitted, decide: decideBotResponse, log: () => [...log],
     legacyGroupRefusals, stageLegacyGroupRefusal,
     finishLegacyGroupRefusal: key => advance({ key }, LEGACY_REFUSAL, 'taken'),
     claim: routing => advance(routing, true, 'dispatched'),

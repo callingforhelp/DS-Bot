@@ -78,7 +78,7 @@ export const TEAM_TOOLS = [
   'request_secret', 'list_secrets', 'group_relay', 'read_own_chat',
   'read_group_chat', 'bot_remember', 'bot_forget', 'bot_recall', 'read_browser', 'read_document',
   'list_capabilities', 'save_capability', 'delete_capability',
-  'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'list_connectors', 'request_connector',
+  'attach_capability', 'detach_capability', 'use_pack', 'drop_pack', 'group_goal', 'group_task', 'continuous_run', 'list_connectors', 'request_connector',
   'task_start', 'task_send', 'task_stop', 'task_list', 'task_read', 'task_accept', 'task_dismiss',
   'bot_code_search', 'bot_artifact', 'bot_takeover', 'swarm',
 ]
@@ -97,13 +97,29 @@ export const NON_WORK_TOOLS = new Set([
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)
 
+export function normalizeWorkRef(ref) {
+  if (typeof ref !== 'string') return undefined
+  const trimmed = ref.trim()
+  if (trimmed === '') return undefined
+  const match = /^#?(w\d+)$/i.exec(trimmed)
+  if (match !== null) return match[1].toUpperCase()
+  const bare = trimmed.replace(/^#/, '').trim()
+  return bare === '' ? undefined : bare
+}
+
+export const sameWorkRef = (a, b) => {
+  const na = normalizeWorkRef(a)
+  const nb = normalizeWorkRef(b)
+  return na !== undefined && na === nb
+}
+
 // Team-meta mutations that count as substantive work (clearing idle streaks and
 // waking batch callers) but finish instantaneously so they skip the 15s grace timer.
 // Slow team work tools such as read_browser, read_document, and task_start stay out
 // of this set so they still yield to the 15s grace timer like any other work tool.
 export const INSTANT_WORK_TOOLS = new Set([
   'create_bot', 'update_bot', 'create_group', 'update_group', 'delete_group',
-  'group_todo', 'group_goal', 'group_task', 'ask_user', 'show_view',
+  'group_todo', 'group_goal', 'group_task', 'continuous_run', 'ask_user', 'show_view',
   'prepare_ds_bot_issue', 'request_secret', 'request_connector',
   'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
   'use_pack', 'drop_pack', 'task_send', 'task_stop',

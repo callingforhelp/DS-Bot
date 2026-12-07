@@ -1417,8 +1417,12 @@ export class LocalAgentAdapter extends LlmAdapter {
           yield { type: 'reasoning-delta', index: thinkIndex, text }
           break
         }
+        case 'tool-start':
         case 'status':
           report(event)
+          break
+        case 'tool-complete':
+          this.deps.rt?.noteLocalAgentToolComplete?.(live.sessionId, event)
           break
         case 'usage': yield addUsage(event.usage); break
         case 'call': {

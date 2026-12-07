@@ -3,6 +3,8 @@
 //
 // Turn tracking: which turns were triggered by another Bot, and what they said.
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
 import { HANDOFF_ACK, isSilentTurnText, isWorkTool, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPLY_KIND, SOURCE_KIND, STEER_CUT, USER_UI_TOOLS } from './constants.js'
@@ -206,6 +208,16 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     ...(failureRequestId === undefined ? {} : { failureRequestId }),
   }
   void rt.deliver(deliverPayload).then(() => {
+    if (workBeforeClose !== undefined && toId !== undefined) {
+      const stillUnread = (rt.unreadOf?.(targetSessionId) ?? []).some(item => item?.exchangeId === exchangeId)
+      rt.continuousWorkCompleted?.(toId, {
+        exchangeId: source.exchangeId,
+        workRef,
+        toBotId: fromId,
+        unread: stillUnread,
+        replyText: text,
+      })
+    }
     if (obligationId === undefined) return
     try {
       rt.coordination?.markObligation?.(obligationId, 'settled')
@@ -214,6 +226,15 @@ export function answerSender(rt, id, source, text, long, options = {}) {
     }
   }, (error) => {
     rt.warn('ds-bot: reply delivery failed: %s', error)
+    if (workBeforeClose !== undefined && toId !== undefined) {
+      rt.continuousWorkCompleted?.(toId, {
+        exchangeId: source.exchangeId,
+        workRef,
+        toBotId: fromId,
+        unread: true,
+        replyText: text,
+      })
+    }
     // If admission/flush is uncertain or the target task/room permanently closed,
     // never emit a second waking message.
     if (error?.delivered === true || error?.code === 'bot/unresolved-return') return
@@ -395,10 +416,265 @@ export function install(rt) {
   // Member turns of a group round the user stopped: what they end with stays out of the group.
   const stoppedRoomTurns = new Set()
   // Running DSH subagents spawned by each Bot Session: parentSessionId → Map<childId, {childId, label?, since}>.
-  /** @type {Map<string, Map<string, {childId:string, label?:string, since:number}>>} */
+  /** @type {Map<string, Map<string, {childId:string, label?:string, since:number, subagentRunId?:string, continuousOwner?:{runId:string|null, stageId:string|null, settlementId:string, subagentRunId?:string, failed?:boolean}}>>} */
   const subagentsByParent = new Map()
   /** @type {Map<string, string>} childId → parentSessionId */
   const subagentParent = new Map()
+  /** @type {Map<string, {runId:string|null, stageId:string|null, settlementId:string, subagentRunId?:string, failed?:boolean}>} */
+  const subagentContinuousOwners = new Map()
+  const SUBAGENT_OWNERS_MAX = 500
+  // A run-ID-less settlement notice cannot be told from the next one by its content; its
+  // message id can. A replay of the same message (a restored inbox, a repeated event, a
+  // reload) must settle its invocation once, not again against a later one (CM-9DCF-05).
+  // The ids are kept in a small file so a reload does not forget them.
+  const noticeFile = join(rt.home, 'settled-notices.json')
+  const settledNoticeIds = new Set()
+  try {
+    const saved = JSON.parse(readFileSync(noticeFile, 'utf8'))
+    if (Array.isArray(saved)) for (const key of saved) if (typeof key === 'string' && key !== '') settledNoticeIds.add(key)
+  } catch {
+    // No file, or an unreadable one: no notice has been settled yet.
+  }
+  // True only when the ids are on disk; a temp file left by a failed write is removed.
+  const saveNoticeIds = () => {
+    if (rt.readOnly?.() !== undefined) return true
+    const temp = `${noticeFile}.${process.pid}.tmp`
+    try {
+      mkdirSync(rt.home, { recursive: true })
+      writeFileSync(temp, JSON.stringify([...settledNoticeIds]), 'utf8')
+      renameSync(temp, noticeFile)
+      return true
+    } catch (error) {
+      try { unlinkSync(temp) } catch {}
+      rt.warn?.('ds-bot: noting settled notices failed: %s', error)
+      return false
+    }
+  }
+  // 'replayed': this message was settled before. 'unsaved': it could not be recorded, so it
+  // is neither remembered nor settled, and the next delivery of it tries again. 'fresh':
+  // recorded durably, safe to settle (CM-9DCF-05).
+  const noticeReplayed = (parentId, source, messageId) => {
+    if (source?.kind !== 'subagent-settled' || typeof messageId !== 'string' || messageId === '') return 'fresh'
+    if ((typeof source.runId === 'string' && source.runId !== '') || (typeof source.subagentRunId === 'string' && source.subagentRunId !== '')) return 'fresh'
+    const key = `${parentId}\u0000${messageId}`
+    if (settledNoticeIds.has(key)) return 'replayed'
+    settledNoticeIds.add(key)
+    const evicted = []
+    while (settledNoticeIds.size > SUBAGENT_OWNERS_MAX) {
+      const oldest = settledNoticeIds.values().next().value
+      settledNoticeIds.delete(oldest)
+      evicted.push(oldest)
+    }
+    if (saveNoticeIds()) return 'fresh'
+    settledNoticeIds.delete(key)
+    for (const old of evicted) settledNoticeIds.add(old)
+    return 'unsaved'
+  }
+  // A run-ID-less notice that could not be recorded is bound to the invocation it settles
+  // now, so a later replacement on the same child id is never settled by it. Persistence is
+  // retried on a timer, on the next notice and on stop; once the id is on disk the bound
+  // invocation, and only it, is settled (CM-9DCF-05).
+  const deferredNotices = new Map()
+  // Only identity is saved with the team snapshot. A restored failure can finish
+  // its original owner's accounting without ending a newly adopted live child.
+  const restoreFailureBindings = () => {
+    for (const [key, binding] of Object.entries(rt.state.pendingSubagentFailures ?? {})) {
+      if (settledNoticeIds.has(key)) forgetBinding(key)
+      else if (!deferredNotices.has(key)) deferredNotices.set(key, { failing: true, binding })
+    }
+  }
+  const forgetBinding = (key) => {
+    const bindings = rt.state.pendingSubagentFailures
+    if (bindings && Object.hasOwn(bindings, key)) {
+      delete bindings[key]
+      if (Object.keys(bindings).length === 0) delete rt.state.pendingSubagentFailures
+    }
+  }
+  let sessionEventHandler
+  let noticeRetryTimer
+  let noticeRetryAttempts = 0
+  const retryDeferredNotices = () => {
+    restoreFailureBindings()
+    for (const [key, entry] of Array.from(deferredNotices)) {
+      if (settledNoticeIds.has(key)) {
+        deferredNotices.delete(key)
+        forgetBinding(key)
+        continue
+      }
+      if (entry.pending !== undefined) continue
+      if (entry.failing === true) {
+        // A failure notice marks its owner failed. The notice is recorded only once that
+        // mark is saved: otherwise a reload would keep the id and lose the failure (W127-03).
+        // The notice file must be writable before anything settles (the ids already held are
+        // written as a probe): an unrecordable notice settles nothing.
+        if (!saveNoticeIds()) continue
+        const bound = { invocation: entry.invocation, continuousOwner: entry.continuousOwner, saves: [] }
+        try {
+          if (entry.event !== undefined) sessionEventHandler?.(entry.session, entry.event, bound)
+          else if (entry.binding?.settlementId) {
+            const { botId, childId, runId, stageId, settlementId } = entry.binding
+            bound.saves.push(rt.continuousMarkSubagentFailed?.(botId, { childId, runId, settlementId, durable: true }))
+            void rt.continuousSettled?.(botId, { subagent: true, worked: false, runId, stageId, settlementId })?.catch(error => rt.warn?.('ds-bot: continuous settle failed: %s', error))
+          }
+        } catch (error) {
+          rt.warn?.('ds-bot: settling a deferred notice failed: %s', error)
+          bound.saves.push(false)
+        }
+        entry.pending = Promise.all(bound.saves).then((saved) => {
+          entry.pending = undefined
+          if (!saved.every(Boolean)) {
+            scheduleNoticeRetry()
+            return
+          }
+          settledNoticeIds.add(key)
+          if (!saveNoticeIds()) {
+            settledNoticeIds.delete(key)
+            scheduleNoticeRetry()
+            return
+          }
+          deferredNotices.delete(key)
+          forgetBinding(key)
+        })
+        continue
+      }
+      settledNoticeIds.add(key)
+      if (!saveNoticeIds()) {
+        settledNoticeIds.delete(key)
+        continue
+      }
+      deferredNotices.delete(key)
+      try {
+        sessionEventHandler?.(entry.session, entry.event, { invocation: entry.invocation, continuousOwner: entry.continuousOwner })
+      } catch (error) {
+        rt.warn?.('ds-bot: settling a deferred notice failed: %s', error)
+      }
+    }
+    if (deferredNotices.size === 0) noticeRetryAttempts = 0
+  }
+  const scheduleNoticeRetry = () => {
+    if (noticeRetryTimer !== undefined || deferredNotices.size === 0) return
+    const delay = Math.min(100 * 2 ** noticeRetryAttempts, 5000)
+    noticeRetryAttempts += 1
+    noticeRetryTimer = setTimeout(() => {
+      noticeRetryTimer = undefined
+      retryDeferredNotices()
+      scheduleNoticeRetry()
+    }, delay)
+    noticeRetryTimer?.unref?.()
+  }
+  // A state snapshot is a point a reload can come back to: ids that could not be written
+  // earlier are written before state.json is published, not left to the timer, the stop hook
+  // or a listener that runs after the rename (CM-9DCF-05).
+  const offSaved = rt.onBeforeSave?.(retryDeferredNotices)
+  const offAdoptedNotices = rt.onAdopted?.(() => { restoreFailureBindings(); scheduleNoticeRetry() })
+  ctx.effect(() => () => {
+    offSaved?.()
+    offAdoptedNotices?.()
+    if (noticeRetryTimer !== undefined) clearTimeout(noticeRetryTimer)
+    noticeRetryTimer = undefined
+    retryDeferredNotices()
+  }, 'ds-bot: deferred settled notices')
+  const seenSubagentChildren = new Set()
+  const reusedSubagentChildren = new Set()
+  const subagentInvocations = new Map()
+  const rememberBoundedSet = (set, value) => {
+    if (typeof value !== 'string' || value === '') return
+    set.delete(value)
+    set.add(value)
+    while (set.size > SUBAGENT_OWNERS_MAX) set.delete(set.values().next().value)
+  }
+  const subagentHistoryOf = (parentId, childId) => {
+    if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return undefined
+    return subagentInvocations.get(`${parentId}\0${childId}`)
+  }
+  const recordSubagentInvocationStart = (parentId, childId, { subagentRunId, label, isNewRun, adopted = false }) => {
+    if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return
+    const key = `${parentId}\0${childId}`
+    let list = subagentInvocations.get(key)
+    if (list === undefined) {
+      list = []
+      subagentInvocations.set(key, list)
+      while (subagentInvocations.size > SUBAGENT_OWNERS_MAX) subagentInvocations.delete(subagentInvocations.keys().next().value)
+    } else {
+      // Refresh LRU order
+      subagentInvocations.delete(key)
+      subagentInvocations.set(key, list)
+    }
+    if (isNewRun) {
+      // A runId-less settlement notice stays unambiguous for a sequential rerun
+      // when every earlier invocation already settled its notice; once two
+      // invocations overlap unsettled notice windows, runId-less notices cannot
+      // safely distinguish them.
+      const hasUnsettledPredecessor = list.some(item => !item.noticeSettled)
+        || (adopted && isSubagentChildReused(parentId, childId))
+      if (hasUnsettledPredecessor) {
+        for (const item of list) {
+          if (!item.noticeSettled) item.ambiguousNotice = true
+        }
+      }
+      for (const item of list) item.active = false
+      list.push({
+        parentId,
+        childId,
+        ...(subagentRunId !== undefined ? { subagentRunId } : {}),
+        ...(typeof label === 'string' && label !== '' ? { label } : {}),
+        active: true,
+        failureNoted: false,
+        noticeSettled: false,
+        ambiguousNotice: hasUnsettledPredecessor,
+      })
+      if (list.length > 20) list.splice(0, list.length - 20)
+    } else {
+      const current = list.findLast(item => item.active) ?? list.at(-1)
+      if (current !== undefined) {
+        if (subagentRunId !== undefined && current.subagentRunId === undefined) current.subagentRunId = subagentRunId
+        if (typeof label === 'string' && label !== '' && (current.label === undefined || current.label === '')) current.label = label
+      }
+    }
+  }
+  const findSubagentInvocationForEnd = (parentId, childId, subagentRunId) => {
+    const list = subagentHistoryOf(parentId, childId)
+    if (!list || list.length === 0) return undefined
+    const reused = isSubagentChildReused(parentId, childId)
+    if (subagentRunId !== undefined) {
+      return list.findLast(item => item.subagentRunId === subagentRunId)
+        ?? (reused ? undefined : list.findLast(item => item.subagentRunId === undefined))
+    }
+    if (reused) return undefined
+    return list.findLast(item => item.active) ?? list.at(-1)
+  }
+  const findSubagentInvocationForNotice = (parentId, childId, subagentRunId) => {
+    const list = subagentHistoryOf(parentId, childId)
+    if (!list || list.length === 0) return undefined
+    const reused = isSubagentChildReused(parentId, childId)
+    if (subagentRunId !== undefined) {
+      return list.findLast(item => item.subagentRunId === subagentRunId)
+        ?? (reused ? undefined : list.find(item => !item.noticeSettled && item.subagentRunId === undefined))
+    }
+    const unsettled = list.filter(item => !item.noticeSettled)
+    if (unsettled.length === 0) return undefined
+    if (!reused) return unsettled[0]
+    if (unsettled.length === 1 && unsettled[0].ambiguousNotice !== true) return unsettled[0]
+    return undefined
+  }
+  const isSubagentChildReused = (parentId, childId) => {
+    if (typeof childId !== 'string' || childId === '') return false
+    if (reusedSubagentChildren.has(childId)) return true
+    const history = subagentHistoryOf(parentId, childId)
+    if (history !== undefined && history.length > 1) return true
+    const botId = parentId !== undefined && !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId)
+      ? rt.selfOf(parentId)
+      : undefined
+    return botId !== undefined && rt.continuousIsSubagentReused?.(botId, childId) === true
+  }
+  const rememberSubagentOwner = (key, owner) => {
+    if (typeof key !== 'string' || key === '' || owner === undefined) return
+    subagentContinuousOwners.delete(key)
+    subagentContinuousOwners.set(key, owner)
+    while (subagentContinuousOwners.size > SUBAGENT_OWNERS_MAX) {
+      subagentContinuousOwners.delete(subagentContinuousOwners.keys().next().value)
+    }
+  }
   // Subagent child IDs and parent Sessions whose subagents were stopped by the user;
   // late settlement notices from these stopped children must not wake the parent (#701).
   const stoppedSubagents = new Set()
@@ -425,17 +701,80 @@ export function install(rt) {
     }
   }
 
-  const noteSubagentStart = (parentId, childId, label, since = Date.now()) => {
+  const resolveSubagentContinuousOwner = (parentId, childId, subagentRunId) => {
+    const activeChild = parentId !== undefined && childId !== undefined ? subagentsByParent.get(parentId)?.get(childId) : undefined
+    const reused = isSubagentChildReused(parentId, childId)
+    const activeMatchesRun = activeChild !== undefined && (
+      subagentRunId === undefined
+        ? !reused
+        : (activeChild.subagentRunId === subagentRunId || (!reused && activeChild.subagentRunId === undefined))
+    )
+    const botId = parentId !== undefined && !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId)
+      ? rt.selfOf(parentId)
+      : undefined
+    const persisted = botId !== undefined
+      ? rt.continuousLookupSubagent?.(botId, { childId, subagentRunId })
+      : undefined
+    if (subagentRunId !== undefined) {
+      const continuousOwner = persisted
+        ?? subagentContinuousOwners.get(`run:${subagentRunId}`)
+        ?? (activeMatchesRun ? activeChild.continuousOwner : undefined)
+      return { activeChild, activeMatchesRun, continuousOwner }
+    }
+    const continuousOwner = activeChild?.continuousOwner
+      ?? persisted
+      ?? (childId !== undefined ? subagentContinuousOwners.get(childId) : undefined)
+    return { activeChild, activeMatchesRun, continuousOwner }
+  }
+
+  const noteSubagentStart = (parentId, childId, label, since = Date.now(), { subagentRunId, adopted = false } = {}) => {
     if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return
     if (stoppedSubagents.has(childId) || (!rt.isBotSession(parentId) && !rt.roomOf(parentId))) return
     subagentParent.set(childId, parentId)
     let map = subagentsByParent.get(parentId)
     if (map === undefined) subagentsByParent.set(parentId, map = new Map())
     const existing = map.get(childId)
+    const runKey = typeof subagentRunId === 'string' && subagentRunId !== '' ? subagentRunId : undefined
+    const isNewRun = existing === undefined || (runKey !== undefined && existing.subagentRunId !== undefined && existing.subagentRunId !== runKey)
+    if (isNewRun) {
+      if (!adopted && seenSubagentChildren.has(childId)) rememberBoundedSet(reusedSubagentChildren, childId)
+      rememberBoundedSet(seenSubagentChildren, childId)
+    }
+    let continuousOwner = isNewRun ? undefined : existing?.continuousOwner
+    const ownBotId = !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId) ? rt.selfOf(parentId) : undefined
+    if (isNewRun && ownBotId !== undefined) {
+      const registered = rt.continuousRegisterSubagent?.(ownBotId, { childId, subagentRunId: runKey, adopted })
+      if (registered !== undefined) {
+        continuousOwner = registered
+      } else {
+        const captured = adopted ? { runId: null, stageId: null } : (rt.continuousCaptureToolContext?.(ownBotId) ?? { runId: null, stageId: null })
+        const settlementId = runKey !== undefined ? `subagent:${childId}:${runKey}` : `subagent:${childId}:${randomUUID()}`
+        continuousOwner = {
+          runId: captured.runId ?? null,
+          stageId: captured.stageId ?? null,
+          settlementId,
+          ...(runKey !== undefined ? { subagentRunId: runKey } : {}),
+          failed: false,
+        }
+      }
+      rememberSubagentOwner(childId, continuousOwner)
+      if (continuousOwner.subagentRunId !== undefined) rememberSubagentOwner(`run:${continuousOwner.subagentRunId}`, continuousOwner)
+    } else if (continuousOwner !== undefined && runKey !== undefined && continuousOwner.subagentRunId === undefined) {
+      if (ownBotId !== undefined) {
+        continuousOwner = rt.continuousRegisterSubagent?.(ownBotId, { childId, subagentRunId: runKey, adopted: true }) ?? continuousOwner
+      }
+      continuousOwner.subagentRunId = runKey
+      rememberSubagentOwner(`run:${runKey}`, continuousOwner)
+    }
+    const effectiveRunKey = runKey ?? existing?.subagentRunId ?? continuousOwner?.subagentRunId
+    const resolvedLabel = label || existing?.label || subagentLabelFromCall(live.get(parentId))
+    recordSubagentInvocationStart(parentId, childId, { subagentRunId: effectiveRunKey, label: resolvedLabel, isNewRun, adopted })
     map.set(childId, {
       childId,
-      label: label || existing?.label || subagentLabelFromCall(live.get(parentId)),
-      since: existing?.since ?? since,
+      label: resolvedLabel,
+      since: isNewRun ? since : (existing?.since ?? since),
+      ...(effectiveRunKey !== undefined ? { subagentRunId: effectiveRunKey } : {}),
+      ...(continuousOwner !== undefined ? { continuousOwner } : {}),
     })
     if (rt.groupOwners.has(parentId)) {
       rt.workRoomTurn?.(parentId, 'subagent')
@@ -468,10 +807,17 @@ export function install(rt) {
   // The group sees one row for a failed helper: whichever ending names it first posts
   // it, and the other one adds nothing (#973).
   const notedSubagentFailures = new Set()
-  const noteSubagentFailure = (parentId, childId, { stopReason, helper, closing }) => {
-    if (typeof childId !== 'string' || childId === '' || notedSubagentFailures.has(childId)) return
-    rememberStopped(notedSubagentFailures, childId)
-    void rt.subagentFailureNotice(parentId, { stopReason, helper, closing })
+  const noteSubagentFailure = (parentId, childId, { stopReason, helper, closing, invocation } = {}) => {
+    if (typeof childId !== 'string' || childId === '') return
+    const key = invocation?.subagentRunId ? `${childId}:${invocation.subagentRunId}` : childId
+    if (invocation !== undefined) {
+      if (invocation.failureNoted === true) return
+      invocation.failureNoted = true
+    }
+    if (notedSubagentFailures.has(key)) return
+    rememberStopped(notedSubagentFailures, key)
+    if (!invocation?.subagentRunId) rememberStopped(notedSubagentFailures, childId)
+    void rt.subagentFailureNotice(parentId, { stopReason, helper: helper ?? invocation?.label, closing })
       .catch(error => rt.warn('ds-bot: background helper failure not posted: %s', error))
   }
 
@@ -496,7 +842,11 @@ export function install(rt) {
     if (childIds.length === 0) return false
     subagentsByParent.delete(sessionId)
     stoppedSubagentParents.add(sessionId)
+    const ownBotId = !rt.groupOwners.has(sessionId) && !rt.taskOwners?.has(sessionId) ? rt.selfOf(sessionId) : undefined
     for (const childId of childIds) {
+      const trackedOwner = map?.get(childId)?.continuousOwner ?? subagentContinuousOwners.get(childId)
+      if (trackedOwner !== undefined) trackedOwner.failed = true
+      if (ownBotId !== undefined) rt.continuousMarkSubagentFailed?.(ownBotId, { childId, subagentRunId: map?.get(childId)?.subagentRunId })
       subagentParent.delete(childId)
       rememberStopped(stoppedSubagents, childId)
       // Not in the plugin's inject list, where ctx.subagents throws; interrupt can throw too.
@@ -532,7 +882,8 @@ export function install(rt) {
       const header = agent?.session?.header
       const parentId = header?.parentSession
       if (typeof parentId === 'string' && header?.origin === 'subagent' && known(parentId)) {
-        noteSubagentStart(parentId, sessionId, undefined, Date.now())
+        const adoptedRunId = typeof agent?.runId === 'string' && agent.runId !== '' ? agent.runId : undefined
+        noteSubagentStart(parentId, sessionId, undefined, Date.now(), { ...(adoptedRunId !== undefined ? { subagentRunId: adoptedRunId } : {}), adopted: true })
         continue
       }
       if (typeof sessionId !== 'string' || !known(sessionId)) continue
@@ -674,6 +1025,19 @@ export function install(rt) {
     if (name !== undefined) setActivity(id, name === 'ask_user' || name === 'show_view' ? undefined : activityOf(name))
     else if (entry.turn !== undefined) setActivity(id, 'thinking')
   }
+  const captureContinuousCallContext = (id, entry, callId) => {
+    if (rt.groupOwners.has(id) || rt.taskOwners?.has(id)) return
+    if (typeof callId !== 'string' || callId === '') return
+    if (entry.continuousCallContexts?.has(callId)) return
+    const ctx = rt.continuousCaptureToolContext?.(rt.selfOf(id))
+    if (ctx !== undefined) (entry.continuousCallContexts ??= new Map()).set(callId, ctx)
+  }
+  const takeContinuousCallContext = (entry, callId) => {
+    if (typeof callId !== 'string' || callId === '') return undefined
+    const ctx = entry.continuousCallContexts?.get(callId)
+    entry.continuousCallContexts?.delete(callId)
+    return ctx
+  }
   const startCall = (id, entry, callId, name, args, seq) => {
     if (typeof callId === 'string') {
       (entry.calls ??= new Map()).set(callId, {
@@ -681,12 +1045,35 @@ export function install(rt) {
         args,
         ...(typeof seq === 'number' && Number.isInteger(seq) ? { seq } : {}),
       })
+      if (name !== 'continuous_run' && name !== PROGRAM_TOOL && isWorkTool(name)) {
+        captureContinuousCallContext(id, entry, callId)
+      }
     }
     showCall(id, entry)
   }
   const endCall = (id, entry, callId) => {
     entry.calls?.delete(callId)
     showCall(id, entry)
+  }
+  const noteContinuousTool = (id, entry, name, callId, capturedContext) => {
+    if (rt.groupOwners.has(id) || rt.taskOwners?.has(id) || name === 'continuous_run') return
+    const context = capturedContext !== undefined ? capturedContext : takeContinuousCallContext(entry, callId)
+    if (typeof callId === 'string' && callId !== '') {
+      if (entry.continuousCallIds?.has(callId)) return
+      ;(entry.continuousCallIds ??= new Set()).add(callId)
+    }
+    const res = rt.continuousNoteToolProgress?.(rt.selfOf(id), name, context)
+    if (res?.counted && res.creditedCurrentStage !== false) {
+      entry.continuousWorkCount = (entry.continuousWorkCount ?? 0) + 1
+      entry.continuousWorkContext = {
+        runId: res.run?.id ?? context?.runId ?? null,
+        stageId: res.stageId ?? context?.stageId ?? null,
+      }
+    }
+  }
+  const touchContinuousTool = (id, name, context) => {
+    if (rt.groupOwners.has(id) || rt.taskOwners?.has(id) || name === 'continuous_run') return
+    rt.continuousTouchProgress?.(rt.selfOf(id), name, context)
   }
 
   // A local agent CLI streams its thoughts and tool runs inside one LLM call, without
@@ -702,7 +1089,22 @@ export function install(rt) {
       }
       return
     }
+    if (event.type === 'tool-start') {
+      if (event.team !== true) captureContinuousCallContext(id, entry, event.callId)
+      return
+    }
     if (rt.groupOwners.has(id)) rt.touchRoomTurn?.(id)
+    if (event.type === 'tool-complete') {
+      const rawTool = String(event.tool ?? event.text ?? '').replace(/^\s*▸\s*/, '').trim()
+      const capturedContext = takeContinuousCallContext(entry, event.callId)
+      if (event.team === true) return
+      if (event.team !== false && localTeamCall(rawTool)) return
+      if (event.failed !== true && event.isError !== true && event.error === undefined) {
+        const tool = localActivityOf(rawTool)?.tool ?? 'cli'
+        noteContinuousTool(id, entry, tool, event.callId, capturedContext)
+      }
+      return
+    }
     if (event.type !== 'activity' && event.type !== 'status') return
     const text = String(event.text ?? '').replace(/^\s*▸\s*/, '').trim()
     // A call to DS Bot's own MCP server is dispatched by DSH and counted there. An
@@ -715,19 +1117,28 @@ export function install(rt) {
     if (doing === undefined) return
     entry.localDoing = doing
     showCall(id, entry)
-    if (event.type === 'activity' && event.failed !== true) {
-      entry.toolCount = (entry.toolCount ?? 0) + 1
-      entry.workToolCount = (entry.workToolCount ?? 0) + 1
-      const activeWork = rt.workOf?.(entry.info)
-      if (activeWork !== undefined && rt.ownsWork?.(rt.selfOf(id), activeWork)) rt.markWorkWorked?.(activeWork)
-      const taskWork = rt.taskBySession?.(id)?.task?.workId
-      if (taskWork !== undefined) rt.markWorkWorked?.(taskWork)
-      if (rt.groupOwners.has(id)) {
-        rt.workRoomTurn?.(id, doing.tool)
-        rt.markRoomReportsWorked?.(rt.groupOwners.get(id).roomId, rt.selfOf(id))
+    if (event.type === 'activity' && event.failed !== true && event.isError !== true && event.error === undefined) {
+      if (event.workTool !== false) {
+        entry.toolCount = (entry.toolCount ?? 0) + 1
+        entry.workToolCount = (entry.workToolCount ?? 0) + 1
+        const activeWork = rt.workOf?.(entry.info)
+        if (activeWork !== undefined && rt.ownsWork?.(rt.selfOf(id), activeWork)) rt.markWorkWorked?.(activeWork)
+        const taskWork = rt.taskBySession?.(id)?.task?.workId
+        if (taskWork !== undefined) rt.markWorkWorked?.(taskWork)
+        if (rt.groupOwners.has(id)) {
+          rt.workRoomTurn?.(id, doing.tool)
+          rt.markRoomReportsWorked?.(rt.groupOwners.get(id).roomId, rt.selfOf(id))
+        }
+        const taskOwner = rt.taskOwners?.get(id)
+        if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
+        captureContinuousCallContext(id, entry, event.callId)
+        const capturedContext = typeof event.callId === 'string' && event.callId !== ''
+          ? entry.continuousCallContexts?.get(event.callId)
+          : undefined
+        touchContinuousTool(id, doing.tool, capturedContext)
       }
-      const taskOwner = rt.taskOwners?.get(id)
-      if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
+    } else if (event.type === 'activity' && (event.failed === true || event.isError === true || event.error !== undefined)) {
+      takeContinuousCallContext(entry, event.callId)
     }
   }
 
@@ -1109,18 +1520,72 @@ export function install(rt) {
     if (parentId === undefined) return
     // A child can run again after it settled; its next ending gets its own row.
     notedSubagentFailures.delete(childId)
-    noteSubagentStart(parentId, childId, undefined)
+    const subagentRunId = typeof info?.runId === 'string' && info.runId !== '' ? info.runId : undefined
+    noteSubagentStart(parentId, childId, undefined, Date.now(), { subagentRunId })
   })
   ctx.on?.('subagent/end', function (info) {
-    const parentId = carrierKeyOf(this)?.session?.id ?? subagentParent.get(info?.id)
-    const helper = subagentsByParent.get(parentId)?.get(info?.id)?.label ?? endedSubagentLabels.get(info?.id)
-    noteSubagentEnd(info?.id)
-    endedSubagentLabels.delete(info?.id)
+    const childId = typeof info?.id === 'string' && info.id !== '' ? info.id : undefined
+    const subagentRunId = typeof info?.runId === 'string' && info.runId !== '' ? info.runId : undefined
+    const parentId = carrierKeyOf(this)?.session?.id
+      ?? subagentParent.get(info?.id)
+      ?? (childId !== undefined ? ctx.get?.('agents')?.get?.(childId)?.session?.header?.parentSession : undefined)
+    const reused = isSubagentChildReused(parentId, childId)
+    if (reused && subagentRunId === undefined) {
+      if (parentId !== undefined && !rt.groupOwners.has(parentId) && !rt.taskOwners?.has(parentId) && rt.selfOf(parentId) !== undefined) {
+        void rt.continuousSettled?.(rt.selfOf(parentId), {
+          sessionId: parentId,
+          worked: false,
+          subagent: true,
+          runId: null,
+          stageId: null,
+        })?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
+      }
+      return
+    }
+    const inv = parentId !== undefined && childId !== undefined ? findSubagentInvocationForEnd(parentId, childId, subagentRunId) : undefined
+    if (inv !== undefined) {
+      inv.active = false
+      if (subagentRunId !== undefined && inv.subagentRunId === undefined) inv.subagentRunId = subagentRunId
+    }
+    const { activeChild, activeMatchesRun, continuousOwner } = resolveSubagentContinuousOwner(parentId, childId, subagentRunId)
+    const history = parentId !== undefined && childId !== undefined ? subagentHistoryOf(parentId, childId) : undefined
+    const helper = inv?.label ?? (activeMatchesRun ? activeChild?.label : undefined) ?? endedSubagentLabels.get(info?.id)
+    if (activeChild !== undefined ? activeMatchesRun : (!reused || inv === history?.at(-1))) {
+      noteSubagentEnd(info?.id)
+      endedSubagentLabels.delete(info?.id)
+    }
     const owner = rt.groupOwners.get(parentId)
-    if (owner === undefined) return
+    if (owner === undefined) {
+      if (parentId !== undefined && !rt.taskOwners?.has(parentId) && rt.selfOf(parentId) !== undefined) {
+        const botId = rt.selfOf(parentId)
+        if (childId !== undefined) rt.continuousMarkSubagentEnded?.(botId, { childId, subagentRunId })
+        const subagentWorked = !(typeof info?.stopReason === 'string' && info.stopReason !== 'completed')
+          && !stoppedSubagentParents.has(parentId)
+          && !stoppedSubagents.has(info?.id)
+          && continuousOwner?.failed !== true
+        if (!subagentWorked) {
+          if (continuousOwner !== undefined) continuousOwner.failed = true
+          rt.continuousMarkSubagentFailed?.(botId, { childId, subagentRunId })
+        }
+        void rt.continuousSettled?.(botId, {
+          sessionId: parentId,
+          worked: subagentWorked,
+          subagent: true,
+          runId: continuousOwner ? continuousOwner.runId : null,
+          stageId: continuousOwner ? continuousOwner.stageId : null,
+          ...(continuousOwner?.settlementId !== undefined
+            ? { settlementId: continuousOwner.settlementId }
+            : childId !== undefined
+              ? { settlementId: `subagent-untracked:${subagentRunId ?? childId}` }
+              : {}),
+        })?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
+      }
+      return
+    }
     if (typeof info?.stopReason === 'string' && info.stopReason !== 'completed'
-      && !stoppedSubagentParents.has(parentId) && !stoppedSubagents.has(info.id)) {
-      noteSubagentFailure(parentId, info.id, { stopReason: info.stopReason, helper, closing: textOf(info?.lastAssistantMessage) })
+      && !stoppedSubagentParents.has(parentId) && !stoppedSubagents.has(info.id)
+      && !(reused && inv === undefined)) {
+      noteSubagentFailure(parentId, info.id, { stopReason: info.stopReason, helper, closing: textOf(info?.lastAssistantMessage), invocation: inv })
     }
     void rt.goalSettled?.(rt.roomOf(owner.roomId)).catch(error => rt.warn('ds-bot: goal settle failed: %s', error))
     void rt.settleRoomReports?.(owner.roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
@@ -1153,7 +1618,7 @@ export function install(rt) {
     list.push(source)
   })
 
-  ctx.on('session/event', (session, event) => {
+  sessionEventHandler = (session, event, bound) => {
     const id = session?.id
     if (id === undefined) return
     const reroutedRefusal = event.type === 'turn/end' ? rt.takeReroutedRefusal?.(id) : undefined
@@ -1197,6 +1662,7 @@ export function install(rt) {
             }
             const taskOwner = rt.taskOwners?.get(id)
             if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
+            touchContinuousTool(id, name)
           }
         }
         break
@@ -1218,15 +1684,34 @@ export function install(rt) {
           }
           const taskOwner = rt.taskOwners?.get(id)
           if (taskOwner?.roomId !== undefined) rt.markRoomReportsWorked?.(taskOwner.roomId, taskOwner.botId)
+          touchContinuousTool(id, name)
         }
         break
       }
-      case 'tool/ptc-dispatch':
-        endCall(id, entry, event.data?.subCallId)
+      case 'tool/ptc-dispatch': {
+        const callId = event.data?.subCallId
+        const pendingCall = typeof callId === 'string' ? entry.calls?.get(callId) : undefined
+        const name = String(pendingCall?.name ?? event.data?.name ?? '')
+        const failed = event.data?.isError === true || event.data?.message?.isError === true || event.data?.message?.ok === false || event.data?.error !== undefined
+        const capturedContext = takeContinuousCallContext(entry, callId)
+        endCall(id, entry, callId)
+        if (!failed && name !== '' && isWorkTool(name)) {
+          noteContinuousTool(id, entry, name, callId, capturedContext)
+        }
         break
-      case 'tool/result':
-        endCall(id, entry, event.data?.callId)
+      }
+      case 'tool/result': {
+        const callId = event.data?.callId ?? event.data?.message?.toolCallId
+        const pendingCall = typeof callId === 'string' ? entry.calls?.get(callId) : undefined
+        const name = String(pendingCall?.name ?? event.data?.name ?? '')
+        const failed = event.data?.isError === true || event.data?.message?.isError === true || event.data?.message?.ok === false || event.data?.error !== undefined
+        const capturedContext = takeContinuousCallContext(entry, callId)
+        endCall(id, entry, callId)
+        if (!failed && name !== '' && name !== PROGRAM_TOOL && isWorkTool(name)) {
+          noteContinuousTool(id, entry, name, callId, capturedContext)
+        }
         break
+      }
       case 'turn/start':
         // A model that could not be applied before is tried again now that a turn has
         // proved its Session can be reached; the first try may have come too early (#1937).
@@ -1242,6 +1727,10 @@ export function install(rt) {
         entry.info = undefined
         entry.toolCount = 0
         entry.workToolCount = 0
+        entry.continuousWorkCount = 0
+        entry.continuousWorkContext = undefined
+        entry.continuousCallIds = undefined
+        entry.continuousCallContexts = undefined
         entry.uiToolCount = 0
         entry.localDoing = undefined
         entry.usage = undefined
@@ -1286,6 +1775,10 @@ export function install(rt) {
           entry.later = carry.later
           entry.toolCount = carry.toolCount ?? 0
           entry.workToolCount = carry.workToolCount ?? 0
+          entry.continuousWorkCount = carry.continuousWorkCount ?? 0
+          entry.continuousWorkContext = carry.continuousWorkContext
+          entry.continuousCallIds = carry.continuousCallIds
+          entry.continuousCallContexts = carry.continuousCallContexts
           entry.uiToolCount = carry.uiToolCount ?? 0
           entry.opened = true
           entry.carried = true
@@ -1320,19 +1813,127 @@ export function install(rt) {
         // Pure context notices (foreground handoff, silent notes, cancellations, stop
         // notices) inform the model without opening/claiming a turn or expecting a reply.
         if (source?.kind === SOURCE_KIND && (source.role === 'task-handoff' || source.silent === true || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped')) break
-        if (source?.kind === 'subagent-settled' || source?.kind === 'agent-message') {
-          const childId = typeof source.senderSessionId === 'string' ? source.senderSessionId : undefined
-          // Only settlement ends a child's turn; an intermediate `agent-message` keeps the
-          // child active and preserves its label until it actually settles.
-          if (source.kind === 'subagent-settled' && childId !== undefined) {
-            noteSubagentEnd(childId)
-            if (rt.groupOwners.has(id)) {
-              const roomId = rt.groupOwners.get(id).roomId
-              void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle failed: %s', error))
-              void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
+        const noticeMessageId = event.data?.id ?? event.data?.messageId
+        const unkeyedRun = source?.kind === 'subagent-settled' && !source.runId && !source.subagentRunId
+          && typeof noticeMessageId === 'string' && noticeMessageId !== ''
+        const deferKey = unkeyedRun ? `${id}\u0000${noticeMessageId}` : undefined
+        if (bound === undefined && (deferredNotices.size || rt.state.pendingSubagentFailures)) retryDeferredNotices()
+        let noticeState = 'fresh'
+        if (bound === undefined) {
+          if (deferredNotices.has(deferKey) || settledNoticeIds.has(deferKey)) noticeState = 'replayed'
+          else {
+            const deferredStop = unkeyedRun && ((source.stopReason && source.stopReason !== 'completed')
+              || noticeStopReason(source, event.data?.content))
+            const invocation = unkeyedRun ? findSubagentInvocationForNotice(id, source.senderSessionId, undefined) : undefined
+            // Failure and its notice id are published in that order, even when
+            // the journal is writable on first receipt.
+            noticeState = deferredStop && invocation ? 'unsaved' : noticeReplayed(id, source, noticeMessageId)
+            if (noticeState === 'unsaved' && invocation) {
+              const { continuousOwner } = resolveSubagentContinuousOwner(id, source.senderSessionId, invocation.subagentRunId)
+              const failing = Boolean(deferredStop)
+              if (failing) {
+                const bindings = rt.state.pendingSubagentFailures ??= {}
+                bindings[deferKey] = { botId: rt.selfOf(id), childId: source.senderSessionId,
+                  runId: continuousOwner?.runId, stageId: continuousOwner?.stageId, settlementId: continuousOwner?.settlementId }
+              }
+              deferredNotices.set(deferKey, { session, event, invocation, continuousOwner, failing })
+              if (failing) {
+                retryDeferredNotices()
+                void rt.save?.().catch(() => {})
+              }
+              scheduleNoticeRetry()
             }
           }
-          if (stoppedSubagentParents.has(id) || (childId !== undefined && stoppedSubagents.has(childId))) {
+        }
+        if ((source?.kind === 'subagent-settled' || source?.kind === 'agent-message') && noticeState === 'fresh') {
+          const childId = typeof source.senderSessionId === 'string' ? source.senderSessionId : undefined
+          const suppressed = stoppedSubagentParents.has(id) || (childId !== undefined && stoppedSubagents.has(childId))
+          let stopReason
+          // Only settlement ends a child's turn; an intermediate `agent-message` keeps the
+          // child active and preserves its label until it actually settles.
+          let settledInvocation
+          let settledReused = false
+          let settledSubagentRunId
+          let unmatchedSettledRun = false
+          if (source.kind === 'subagent-settled' && childId !== undefined) {
+            stopReason = (typeof source.stopReason === 'string' && source.stopReason !== '' && source.stopReason !== 'completed')
+              ? source.stopReason
+              : noticeStopReason(source, event.data?.content)
+            settledSubagentRunId = typeof source.runId === 'string' && source.runId !== ''
+              ? source.runId
+              : (typeof source.subagentRunId === 'string' && source.subagentRunId !== '' ? source.subagentRunId : undefined)
+            settledReused = isSubagentChildReused(id, childId)
+            settledInvocation = bound?.invocation ?? findSubagentInvocationForNotice(id, childId, settledSubagentRunId)
+            const ambiguousReused = settledReused && settledSubagentRunId === undefined && settledInvocation === undefined
+            unmatchedSettledRun = settledReused && settledSubagentRunId !== undefined && settledInvocation === undefined
+            if (ambiguousReused) {
+              if (!rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
+                void rt.continuousSettled?.(rt.selfOf(id), {
+                  sessionId: id,
+                  worked: false,
+                  subagent: true,
+                  runId: null,
+                  stageId: null,
+                })?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
+              }
+            } else {
+              const effectiveSettledRunId = settledSubagentRunId ?? settledInvocation?.subagentRunId
+              const resolvedOwner = resolveSubagentContinuousOwner(id, childId, effectiveSettledRunId)
+              const { activeChild, activeMatchesRun } = resolvedOwner
+              // A retried notice keeps the owner it was deferred with (W118-01).
+              const continuousOwner = bound !== undefined && 'continuousOwner' in bound ? bound.continuousOwner : resolvedOwner.continuousOwner
+              const history = subagentHistoryOf(id, childId)
+              const matchesActive = unmatchedSettledRun ? false : (settledInvocation !== undefined
+                ? (activeChild === undefined || settledInvocation === history?.at(-1) || (settledInvocation.subagentRunId !== undefined && settledInvocation.subagentRunId === activeChild.subagentRunId))
+                : (!ambiguousReused && (activeChild === undefined || activeMatchesRun)))
+              if (settledInvocation !== undefined) {
+                settledInvocation.noticeSettled = true
+                if (matchesActive) settledInvocation.active = false
+              }
+              if (matchesActive) {
+                noteSubagentEnd(childId)
+              }
+              if (rt.groupOwners.has(id)) {
+                const roomId = rt.groupOwners.get(id).roomId
+                void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle failed: %s', error))
+                void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
+              } else if (!rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
+                const botId = rt.selfOf(id)
+                const subagentWorked = stopReason === undefined && !suppressed && continuousOwner?.failed !== true
+                if (!subagentWorked) {
+                  // The Continuous Mode record is marked (and saved) first: setting the flag on
+                  // the owner beforehand would make that call see nothing to change and skip the
+                  // save (W127-03). A retried notice whose owner was never known marks nothing:
+                  // whatever child now holds this id is not its (W118-01).
+                  let marked = false
+                  if (!(bound !== undefined && continuousOwner === undefined)) {
+                    const result = rt.continuousMarkSubagentFailed?.(botId, {
+                      childId,
+                      subagentRunId: effectiveSettledRunId,
+                      ...(bound !== undefined ? { runId: continuousOwner.runId, settlementId: continuousOwner.settlementId, durable: true } : {}),
+                    })
+                    if (typeof result?.then === 'function') {
+                      bound?.saves?.push(result)
+                      marked = true
+                    } else {
+                      if (bound?.saves && continuousOwner) bound.saves.push(result === true)
+                      marked = result === true
+                    }
+                  }
+                  if (!marked && continuousOwner !== undefined) continuousOwner.failed = true
+                }
+                void rt.continuousSettled?.(botId, {
+                  sessionId: id,
+                  worked: subagentWorked,
+                  subagent: true,
+                  runId: continuousOwner ? continuousOwner.runId : null,
+                  stageId: continuousOwner ? continuousOwner.stageId : null,
+                  settlementId: continuousOwner?.settlementId ?? `subagent-untracked:${effectiveSettledRunId ?? childId}`,
+                })?.catch(error => rt.warn('ds-bot: continuous settle failed: %s', error))
+              }
+            }
+          }
+          if (suppressed) {
             entry.suppressedSubagent = true
             void rt.resolveAgent(id).then(agent => agent?.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })).catch(() => {})
             break
@@ -1340,10 +1941,18 @@ export function install(rt) {
           // An ending the lifecycle event never brought here (a reload lost it) still
           // says why the child stopped: the notice names it, so the group's row appears.
           if (source.kind === 'subagent-settled' && childId !== undefined) {
-            const stopReason = noticeStopReason(source, event.data?.content)
-            const label = endedSubagentLabels.get(childId)
-            endedSubagentLabels.delete(childId)
-            if (stopReason !== undefined && rt.groupOwners.has(id)) noteSubagentFailure(id, childId, { stopReason, helper: label })
+            const history = subagentHistoryOf(id, childId)
+            if (settledInvocation !== undefined) {
+              const label = settledInvocation.label ?? endedSubagentLabels.get(childId)
+              if (settledInvocation === history?.at(-1)) endedSubagentLabels.delete(childId)
+              if (stopReason !== undefined && rt.groupOwners.has(id)) {
+                noteSubagentFailure(id, childId, { stopReason, helper: label, invocation: settledInvocation })
+              }
+            } else if (!unmatchedSettledRun && !(history !== undefined && history.length > 0 && settledSubagentRunId === undefined) && !(settledReused && settledSubagentRunId === undefined)) {
+              const label = subagentsByParent.get(id)?.get(childId)?.label ?? endedSubagentLabels.get(childId)
+              endedSubagentLabels.delete(childId)
+              if (stopReason !== undefined && rt.groupOwners.has(id)) noteSubagentFailure(id, childId, { stopReason, helper: label })
+            }
           }
         } else if (source?.kind === 'user' || source?.kind === SOURCE_KIND) {
           stoppedSubagentParents.delete(id)
@@ -1450,6 +2059,9 @@ export function install(rt) {
           })
           rt.roomRelayTaken?.(roomId, source.exchangeId)
         } else if (source?.kind === SOURCE_KIND) {
+          if (source.role === 'reply' && (source.replyTo !== undefined || source.workRef !== undefined || source.work !== undefined) && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)) {
+            rt.continuousWorkDelivered?.(rt.selfOf(id), { exchangeId: source.replyTo ?? source.work, workRef: source.workRef })
+          }
           const markTaken = () => {
             if (source.work !== undefined && source.replyTo !== undefined) rt.takenWork?.(source.work, source.replyTo)
           }
@@ -1530,6 +2142,12 @@ export function install(rt) {
             entry.taskContext = newTaskContext()
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
+            rt.continuousUserMessage?.(own, {
+              text: textOf(event.data.content),
+              sourceKind: source.kind,
+              ...(source.callId !== undefined ? { callId: source.callId } : {}),
+              ...(source.continuousGateId !== undefined ? { continuousGateId: source.continuousGateId } : {}),
+            })
           }
           // Any user message answers or supersedes the open question card and view card.
           let dropped = false
@@ -1589,7 +2207,7 @@ export function install(rt) {
         const steerCut = cut !== undefined && event.data?.reason?.kind === 'aborted'
           && event.data.reason.reason?.kind === 'hook' && event.data.reason.reason.reason === STEER_CUT
         if (steerCut) {
-          entry.carry = { info: entry.info, taskContext: entry.taskContext, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
+          entry.carry = { info: entry.info, taskContext: entry.taskContext, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, workToolCount: entry.workToolCount ?? 0, continuousWorkCount: entry.continuousWorkCount ?? 0, continuousWorkContext: entry.continuousWorkContext, continuousCallIds: entry.continuousCallIds, continuousCallContexts: entry.continuousCallContexts, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
         }
         const info = entry.info
         const joined = entry.joined ?? []
@@ -1604,6 +2222,8 @@ export function install(rt) {
         const usage = entry.usage
         const toolCount = entry.toolCount ?? 0
         const workToolCount = entry.workToolCount ?? 0
+        const continuousWorkCount = entry.continuousWorkCount ?? 0
+        const continuousWorkContext = entry.continuousWorkContext
         const uiToolCount = entry.uiToolCount ?? 0
         const suppressedSubagent = entry.suppressedSubagent === true
         // A turn stopped for a switch goes on in the next part, which answers instead.
@@ -1621,6 +2241,10 @@ export function install(rt) {
         entry.step = undefined
         entry.toolCount = 0
         entry.workToolCount = 0
+        entry.continuousWorkCount = 0
+        entry.continuousWorkContext = undefined
+        entry.continuousCallIds = undefined
+        entry.continuousCallContexts = undefined
         entry.uiToolCount = 0
         entry.suppressedSubagent = false
         entry.switched = false
@@ -2043,11 +2667,24 @@ export function install(rt) {
           const roomId = rt.groupOwners.get(id).roomId
           void rt.goalSettled?.(rt.roomOf(roomId)).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))
           void rt.settleRoomReports?.(roomId).catch(error => rt.warn('ds-bot: group report settle in %s failed: %s', id, error))
+        } else if (!rt.taskOwners?.has(id) && rt.selfOf(id) !== undefined) {
+          void rt.continuousSettled?.(rt.selfOf(id), {
+            sessionId: id,
+            worked: continuousWorkCount > 0,
+            ...(continuousWorkCount > 0 && continuousWorkContext !== undefined
+              ? { runId: continuousWorkContext.runId, stageId: continuousWorkContext.stageId }
+              : {}),
+            ...(turn !== undefined ? { settlementId: `turn:${id}:${turn}` } : {}),
+            turn,
+            failed: failure !== undefined,
+            aborted: reason?.kind === 'aborted',
+          })?.catch(error => rt.warn('ds-bot: continuous settle in %s failed: %s', id, error))
         }
         break
       }
     }
-  })
+  }
+  ctx.on('session/event', sessionEventHandler)
 
   // A subagent a Bot's turn delegates to is work handed on, like message_bot: each
   // run of the child hangs under the work the turn answers until its settlement
@@ -2142,6 +2779,9 @@ export function install(rt) {
   })
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
+  const claimedOf = sessionId => [...(live.get(sessionId)?.claimed ?? [])]
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, stopSubagents, adoptLiveWork, isHiddenBotWorkTurn })
+  const noteLocalAgentToolComplete = (id, event) => noteLocalAgentEvent(id, event)
+
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), claimedOf, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, noteLocalAgentToolComplete, stopRoomTurn, stopChat, stopAgent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, stopSubagents, adoptLiveWork, isHiddenBotWorkTurn })
 }

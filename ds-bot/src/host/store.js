@@ -986,10 +986,14 @@ export function install(rt) {
         warnReadOnly()
         return readOnly()
       }
+      // Before the snapshot is taken, so what these write is on disk before state.json is
+      // published: a copy of the files taken right after the rename already holds it.
+      runBeforeSave()
       // The snapshot is taken here, so a save made while an adopt was pending
       // writes the adopted state, not the stale one it had.
       const epoch = lockEpoch
       state.revision += 1
+      const savedRevision = state.revision
       if (state.exchanges.length > MAX_EXCHANGES) state.exchanges = state.exchanges.slice(-MAX_EXCHANGES)
       const snapshot = JSON.stringify(state)
       const temp = `${statePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
@@ -1020,7 +1024,7 @@ export function install(rt) {
         seen = stamp()
         rt.capabilitiesStateSaved?.()
         for (const listener of savedListeners) {
-          try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+          try { listener(savedRevision, { full: true }) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
       } catch (error) {
         await unlink(temp).catch(() => {})
@@ -1132,6 +1136,7 @@ export function install(rt) {
             receipt = { resultNotice: acceptance.resultNotice, evidence: acceptance.evidence, acceptedAt: Date.now() }
           }
         }
+        runBeforeSave()
         const before = JSON.stringify(state)
         const revision = state.revision + 1
         // Only this queued write sees the receipt until replacement succeeds. Other
@@ -1182,8 +1187,9 @@ export function install(rt) {
           seen = stamp()
         }
         rt.capabilitiesStateSaved?.()
+        const savedRevision = state.revision
         for (const listener of savedListeners) {
-          try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+          try { listener(savedRevision, { full: false }) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
         }
         if (task !== undefined) return dismiss ? 'dismissed' : 'accepted'
       } catch (error) {
@@ -1212,6 +1218,7 @@ export function install(rt) {
         await mkdir(home, { recursive: true })
         for (let attempt = 0; attempt < 20; attempt += 1) {
           check()
+          runBeforeSave()
           const before = JSON.stringify(state)
           const copy = JSON.parse(before)
           const savedRoom = copy.rooms[room.id]
@@ -1220,6 +1227,9 @@ export function install(rt) {
           copy.revision += 1
           await writeFile(temp, JSON.stringify(copy), { encoding: 'utf8', flush: true })
           check()
+          // Anything deferred while the snapshot was being written is flushed now, in the
+          // same synchronous step as the comparison and the rename (CM-9DCF-05).
+          runBeforeSave()
           // No asynchronous operation may separate the final comparison, rename,
           // and in-memory publication. Otherwise a concurrent save can be lost.
           if (JSON.stringify(state) !== before) continue
@@ -1235,9 +1245,10 @@ export function install(rt) {
           state.revision = copy.revision
           seen = stamp()
           try { indexSessions() } catch (error) { warn('ds-bot: indexing the saved room switch failed: %s', error) }
+          const savedRevision = state.revision
           try { rt.capabilitiesStateSaved?.() } catch (error) { warn('ds-bot: saved capability notification failed: %s', error) }
           for (const listener of savedListeners) {
-            try { listener() } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
+            try { listener(savedRevision, { full: false }) } catch (error) { warn('ds-bot: saved listener failed: %s', error) }
           }
           return
         }
@@ -1463,6 +1474,16 @@ export function install(rt) {
   }
   const isAdminOf = (room, id) => id !== undefined && room.admin === id
 
+  const beforeSaveListeners = new Set()
+  const runBeforeSave = () => {
+    for (const listener of beforeSaveListeners) {
+      try { listener() } catch (error) { warn('ds-bot: before-save listener failed: %s', error) }
+    }
+  }
+  const onBeforeSave = (listener) => {
+    beforeSaveListeners.add(listener)
+    return () => beforeSaveListeners.delete(listener)
+  }
   const savedListeners = new Set()
   const onSaved = (listener) => {
     savedListeners.add(listener)
@@ -1484,7 +1505,7 @@ export function install(rt) {
   }
 
   Object.assign(rt, {
-    state, load, save, commitRoomPart, acceptTaskResult, dismissTaskFollowUp, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onAdopted, closeCard,
+    state, load, save, commitRoomPart, acceptTaskResult, dismissTaskFollowUp, refresh, readOnly, hasLoaded, hasExistingTeamData, retireParts, isRetiring, syncReadOnly, own, onSaved, onBeforeSave, onAdopted, closeCard,
     readSegmentNote, writeSegmentNote, deleteSegmentNotes,
     teamWriteAccess,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,

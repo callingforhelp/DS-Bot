@@ -13,7 +13,7 @@
 export const INBOX_GROUPS = ['decide', 'fix', 'suggest']
 const GROUP_OF = {
   approval: 'decide', question: 'decide', view: 'decide', secret: 'decide', connector: 'decide', mail: 'decide',
-  computer: 'decide', handoff: 'decide', goal: 'decide',
+  computer: 'decide', handoff: 'decide', goal: 'decide', 'continuous-gate': 'decide',
   blocked: 'fix', model: 'fix', paused: 'fix', 'room-paused': 'fix',
   learning: 'suggest',
 }
@@ -165,6 +165,13 @@ export function install(rt) {
         })
       } else if (bot.kickoff != null && catalogKnown && rt.isUsable?.(bot.model) === false) {
         add('model', bot.id, bot.createdAt, { botId: bot.id, sessionId: rt.chatOf?.(bot.id) })
+      }
+      if (bot.continuous?.status === 'waiting_gate' && bot.continuous?.pendingGate != null) {
+        const gate = bot.continuous.pendingGate
+        add('continuous-gate', gate.id ?? bot.continuous.id, gate.at ?? bot.continuous.updatedAt, { botId: bot.id, sessionId: rt.chatOf?.(bot.id) }, {
+          text: clip(gate.reason || `${bot.continuous.title || 'Continuous run'} (${gate.kind ?? 'gate'})`),
+          ...(gate.kind ? { gate: String(gate.kind) } : {}),
+        })
       }
     }
 
