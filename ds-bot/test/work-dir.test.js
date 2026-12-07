@@ -525,7 +525,9 @@ test('a model the user picks while the fresh part is made reaches the fresh part
     if (request.sessionId !== 's1' || selected.length > 1) return
     // The user switches models after the fresh part got the old one, before it is the Bot's.
     void env.call('update-bot', { id: 'b', model: 'deepseek/v4-pro' })
-    await until(() => env.state().bots.b.model === 'deepseek/v4-pro')
+    // A request made during part construction must be staged, not applied under
+    // the old selection lock. Release the fixture once the pending pick is saved.
+    await until(() => env.state().bots.b.pendingModelChange?.patch?.model === 'deepseek/v4-pro')
   }
   assert.equal((await env.call('update-bot', { id: 'b', workDir: env.project })).ok, true)
   await until(() => env.state().bots.b.sessionId === 's1')
@@ -536,6 +538,7 @@ test('a model the user picks while the fresh part is made reaches the fresh part
   const fresh = selected.filter(([sessionId]) => sessionId === 's1').map(([, model]) => model)
   assert.equal(fresh[0], 'flash')
   assert.equal(fresh.at(-1), 'v4-pro')
+  await until(() => env.state().bots.b.appliedModel === 'deepseek/v4-pro' && env.state().bots.b.pendingModelChange === undefined)
 })
 
 test('a Bot without a model of its own goes on with the earlier part\'s route', async (t) => {

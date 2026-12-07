@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { Session } from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
@@ -351,11 +351,17 @@ test('stop_bot belongs to a Main Bot', async (t) => {
   await assert.rejects(tool('stop_bot', { bot: 'Writer' }, 'a'), { message: 'Writer is not running right now, so there is nothing to stop. Use delegate_work to assign work.' })
 })
 
+const turnsHomes = []
+after(() => { for (const home of turnsHomes) rmSync(home, { recursive: true, force: true }) })
+
 function turnsHost() {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-turns-fixture-'))
+  turnsHomes.push(home)
   let listener
   const delivered = []
   const rt = {
-    ctx: { on: (name, fn) => { if (name === 'session/event') listener = fn } },
+    home,
+    ctx: { on: (name, fn) => { if (name === 'session/event') listener = fn }, effect() {} },
     state: { exchangeTurns: {}, questions: {} },
     bots: { a: { id: 'a', name: 'Chief' }, b: { id: 'b', name: 'Writer' } },
     isBotSession: () => true,

@@ -27,6 +27,7 @@ function setup(t) {
         registerAdapter(routes, value) { adapter = value; return Object.assign(() => {}, { replace() {} }) },
       },
       effect() {},
+      on() {},
       // serviceOf prefers get(). The llm must be the real adapter registrar;
       // other lookups stay present so approval requests are not refused.
       get(name) { return name === 'llm' ? this.llm : {} },
@@ -196,6 +197,7 @@ test('ACP permission cwd follows host session/new and session/load, not rawInput
   assert.equal((await ask()).cwd, otherCwd)
   engine.onNotice('session/update', { sessionId: session.acpSessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'changed', kind: 'execute', status: 'completed' } })
   assert.equal((await session.next()).type, 'activity')
+  assert.equal((await session.next()).type, 'tool-complete')
   assert.equal((await ask()).cwd, undefined)
 })
 

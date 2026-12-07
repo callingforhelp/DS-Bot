@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { cleanText, install as installDiagnostics, reportMarkdown } from '../src/host/diagnostics.js'
 import { BLOCKING_CODES, failureLine, install as installTurns, turnFailure } from '../src/host/turns.js'
 import { errorCode } from '../src/host/channel.js'
@@ -222,12 +222,18 @@ test('a 403 content audit is not an AUTH failure, and keeps its body and request
   assert.equal(turnFailure({ code: 'AUTH', status: 403, message: body, requestId: 'r1' }).requestId, 'r1')
 })
 
+const turnsHomes = []
+after(() => { for (const home of turnsHomes) rmSync(home, { recursive: true, force: true }) })
+
 function turnsHost() {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-turns-fixture-'))
+  turnsHomes.push(home)
   let listener
   const delivered = []
   const noted = []
   const rt = {
-    ctx: { on: (name, fn) => { if (name === 'session/event') listener = fn } },
+    home,
+    ctx: { on: (name, fn) => { if (name === 'session/event') listener = fn }, effect() {} },
     state: { exchangeTurns: {}, questions: {} },
     bots: { a: { id: 'a', name: 'Chief' }, b: { id: 'b', name: 'Writer' } },
     isBotSession: () => true,

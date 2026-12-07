@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context, Service, symbols as cordisSymbols } from '@deepseek-ai/cordis'
 import { install as installSteer } from '../src/host/steer.js'
 import { install as installTurns } from '../src/host/turns.js'
@@ -31,8 +34,10 @@ test('real Cordis Service proxy: turns.js prompt wrapper unwraps target and rest
   assert.equal(Object.hasOwn(rawTarget, 'prompt'), false)
 
   const failures = []
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-prompt-wrapper-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
   const makeRt = ctx => ({
-    ctx,
+    ctx, home,
     state: { bots: {}, rooms: {}, exchanges: [], exchangeTurns: {}, questions: {}, views: {}, prefs: {} },
     chatOwners: new Map([['dm-a', 'a']]),
     groupOwners: new Map(),
@@ -100,8 +105,10 @@ test('real Cordis Service proxy: turns.js + steer.js installed in one plugin fib
   assert.equal(Object.hasOwn(rawTarget, 'prompt'), false)
   assert.equal(Object.hasOwn(rawTarget, 'updateQueue'), false)
 
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-prompt-wrapper-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
   const makeRt = ctx => ({
-    ctx,
+    ctx, home,
     state: { bots: {}, rooms: {}, exchanges: [], exchangeTurns: {}, questions: {}, views: {}, prefs: {} },
     chatOwners: new Map([['dm-a', 'a']]),
     groupOwners: new Map(),

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 import { install as installChannel } from '../src/host/channel.js'
 import { install as installEngineSettings } from '../src/host/engine-settings.js'
@@ -447,7 +450,9 @@ test('archived-list excludes Bot/group segments and archived-unarchive refuses r
   assert.deepEqual(unarchived, [], 'refused restore must not call workspaceRegistry.unarchiveSession')
 })
 
-test('Classic Agent approvals bridge into approvalsView without botId, and session-scoped stop-agent cancels only the targeted session', async () => {
+test('Classic Agent approvals bridge into approvalsView without botId, and session-scoped stop-agent cancels only the targeted session', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-classic-turns-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
   const { install: installApprovals } = await import('../src/host/approvals.js')
   const { install: installInbox } = await import('../src/host/inbox.js')
   const { install: installTurns } = await import('../src/host/turns.js')
@@ -456,6 +461,7 @@ test('Classic Agent approvals bridge into approvalsView without botId, and sessi
   const cancelled = []
   const rt = {
     ctx,
+    home,
     state: { bots: {}, rooms: {}, agents: { a1: { id: 'a1', sessions: ['cs-1', 'cs-2'] } } },
     load: async () => {},
     warn: () => {},

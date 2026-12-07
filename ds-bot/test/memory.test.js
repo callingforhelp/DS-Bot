@@ -156,7 +156,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-')), replies =
       },
     },
     sessionController: {
-      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId, seq: (history[sessionId] ?? ownChat).at(-1).event.seq + 1 } } }),
+      resolveAgent: async sessionId => ({ agent: { status: 'idle', runMaintenance: async fn => fn(AbortSignal.timeout(5000)), session: { id: sessionId, seq: (history[sessionId] ?? ownChat).at(-1).event.seq + 1 } } }),
       selectModel: async () => {},
       page: async ({ address, beforeSeq, maxMessages }) => {
         const all = (history[address.sessionId] ?? ownChat).filter(record => beforeSeq === undefined || record.event.seq < beforeSeq)
@@ -1466,6 +1466,7 @@ test('a summary that failed on both models is tried again once the Bot has anoth
   assert.deepEqual(routes(requests), ['deepseek/v4@16384', 'deepseek/flash@16384'])
 
   assert.equal((await call('update-bot', { id: 'b2', model: 'deepseek/flash' })).ok, true)
+  await until(() => rt.botOf('b2').appliedModel === 'deepseek/flash' && rt.botOf('b2').pendingModelChange === undefined)
   replies.push('## Overview\nYou like tea.')
   const retried = (await call('memory-view', { botId: 'b2', summarize: true })).value
   assert.deepEqual([retried.summarizing, retried.error], [true, null])
@@ -3089,7 +3090,8 @@ test('public customer threads cannot enter memory review or persist entries shar
 test('config.memoryReview false leaves memory to the Bots\' own bot_remember calls', async (t) => {
   const { ctx, call, section, requests, stop } = start({ config: { memoryReview: false, memoryReviewDelayMs: 0 } })
   t.after(() => stop())
-  assert.equal(ctx.calls.filter(entry => entry === 'on agent/status').length, 5)
+  // The always-on model boundary adds an independent status observer.
+  assert.equal(ctx.calls.filter(entry => entry === 'on agent/status').length, 6)
   await call('state', {})
   assert.match(section('b2'), /Call it in that same turn, before you reply/)
   ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
