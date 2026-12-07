@@ -850,6 +850,7 @@ test('8. Deduplicates tool/call vs ptc-dispatch-start, isolates unread flush by 
   h.emit('driver', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
 
   // Unread flush matches exact work identity rather than any reply from the same peer.
+  // These are newly queued, bound replies, not an identityless legacy migration.
   h.rt.restoreDelivery('driver', {
     fromId: 'planner',
     fromName: 'Planner',
@@ -858,6 +859,7 @@ test('8. Deduplicates tool/call vs ptc-dispatch-start, isolates unread flush by 
     replyTo: 'ex-other',
     workRef: 'W99',
     exchangeId: 'reply:ex-other',
+    transferId: 'test-bound-other', address: { foreground: true }, sessionId: 'driver',
     text: 'Wrong work reply',
   })
   const missingTarget = await h.rt.flushContinuousUnread('driver', 'W1', { exchangeId: 'ex-1', toBotId: 'planner' })
@@ -871,6 +873,7 @@ test('8. Deduplicates tool/call vs ptc-dispatch-start, isolates unread flush by 
     replyTo: 'ex-1',
     workRef: 'W1',
     exchangeId: 'reply:ex-1',
+    transferId: 'test-bound-ex-1', address: { foreground: true }, sessionId: 'driver',
     text: 'Exact work reply',
   })
   const flushTarget = await h.rt.flushContinuousUnread('driver', 'W1', { exchangeId: 'ex-1', toBotId: 'planner' })
@@ -1272,6 +1275,7 @@ test('14. W53-03, W53-04, W53-05: explicit gate approval only, claimed live-inbo
   h.emit('driver', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
 
   // W53-05 Repro A: child reply with work=parentId ahead of replyTo=parentId must NOT hijack parent flush.
+  // Model current bound rows here; the separate opaque legacy case below is unchanged.
   h.rt.restoreDelivery('driver', {
     fromId: 'planner',
     fromName: 'Planner',
@@ -1281,6 +1285,7 @@ test('14. W53-03, W53-04, W53-05: explicit gate approval only, claimed live-inbo
     work: 'ex-parent-second',
     workRef: 'W_CHILD',
     exchangeId: 'reply:ex-child-first',
+    transferId: 'test-bound-child', address: { foreground: true }, sessionId: 'driver',
     text: 'Child reply ahead of parent',
   })
   h.rt.restoreDelivery('driver', {
@@ -1291,6 +1296,7 @@ test('14. W53-03, W53-04, W53-05: explicit gate approval only, claimed live-inbo
     replyTo: 'ex-parent-second',
     workRef: 'W_PARENT',
     exchangeId: 'reply:ex-parent-second',
+    transferId: 'test-bound-parent', address: { foreground: true }, sessionId: 'driver',
     text: 'True parent reply',
   })
   const parentFlush = await h.rt.flushContinuousUnread('driver', 'W_PARENT', { exchangeId: 'ex-parent-second', toBotId: 'planner' })

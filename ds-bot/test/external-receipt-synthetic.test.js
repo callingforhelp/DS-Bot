@@ -2281,7 +2281,7 @@ for (const foreign of [false, true]) {
       assert.equal(legacyCharges(r), 0)
       assert.ok(r.rt.unreadOf('driver').some(item => item.exchangeId === args.exchangeId))
     } else {
-      assert.ok(row.args.transferId, JSON.stringify({ row, owner: r.rt.closedWorkOf(args.replyTo), unread: r.rt.unreadOf('driver'), reader: r.rt.selfOf('driver') }))
+      assert.ok(row.args.transferId, 'the original imported row is bound before recovery admits it')
       assert.equal(byExchange(r, 'driver', args.exchangeId).length, 1)
       assert.equal(byExchange(r, 'driver', args.exchangeId)[0].source.transferId, row.args.transferId)
       assert.equal(legacyCharges(r), 1)
@@ -2289,13 +2289,14 @@ for (const foreign of [false, true]) {
   })
 }
 
-for (const foreign of [false, true]) {
-  test(`legacy unbound reply: direct unread flush ${foreign ? 'holds foreign ownership' : 'adopts the original row'}`, async t => {
+for (const ownership of ['healthy', 'foreign', 'missing']) {
+  test(`legacy unbound reply: direct unread flush ${ownership === 'healthy' ? 'adopts the original row' : `holds ${ownership} ownership`}`, async t => {
     const h = await startHost(t, { captureResume: true, sessionEvents: () => [] })
     const args = restoreLegacyReply(h), db = h.rt.coordination
-    if (foreign) h.rt.state.closedWorks[args.replyTo].to = 'reviewer'
+    if (ownership === 'foreign') h.rt.state.closedWorks[args.replyTo].to = 'reviewer'
+    if (ownership === 'missing') delete h.rt.state.closedWorks[args.replyTo]
     const flush = () => h.rt.flushContinuousUnread('driver', args.workRef, { exchangeId: args.replyTo, toBotId: 'planner' })
-    if (foreign) {
+    if (ownership !== 'healthy') {
       await assert.rejects(flush(), /lookup unavailable/)
       assert.deepEqual(db.lookupDelivery(args.exchangeId).row.args, args)
       assert.equal(legacyCharges(h), 0)
@@ -2310,6 +2311,25 @@ for (const foreign of [false, true]) {
     }
   })
 }
+
+test('legacy unbound reply: direct retry after binding reuses the exact saved transfer', async t => {
+  const h = await startHost(t, { captureResume: true, sessionEvents: () => [] })
+  const args = restoreLegacyReply(h), db = h.rt.coordination
+  const authorize = h.rt.authorizeDelivery
+  h.rt.authorizeDelivery = async () => { throw new Error('synthetic pre-admission stop') }
+  try { await assert.rejects(h.rt.deliver(args), /lookup unavailable/) } finally { h.rt.authorizeDelivery = authorize }
+  const bound = db.lookupDelivery(args.exchangeId).row.args.transferId
+  assert.ok(bound)
+  assert.equal(legacyCharges(h), 0)
+  // An identityless repeat cannot take a bound transfer. The direct recovery
+  // owner reads the exact saved row instead of inventing a second identity.
+  await assert.rejects(h.rt.deliver(args), /lookup unavailable/)
+  assert.equal((await h.rt.flushContinuousUnread('driver', args.workRef, { exchangeId: args.replyTo, toBotId: 'planner' })).flushed, true)
+  assert.equal(db.lookupDelivery(args.exchangeId).row.args.transferId, bound)
+  assert.equal(byExchange(h, 'driver', args.exchangeId).length, 1)
+  assert.equal(byExchange(h, 'driver', args.exchangeId)[0].source.transferId, bound)
+  assert.equal(legacyCharges(h), 1)
+})
 
 test('legacy unbound reply: conflicting concurrent caller cannot borrow the healthy adoption', async t => {
   const h = await startHost(t, { captureResume: true, sessionEvents: () => [] })
