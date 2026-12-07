@@ -33,10 +33,16 @@ function makeNodeScript(dir, name, body) {
 function isPidAlive(pid) {
   try {
     process.kill(pid, 0)
-    return true
   } catch (error) {
     return error?.code === 'EPERM'
   }
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      if (['X', 'Z'].includes(stat.slice(stat.lastIndexOf(')') + 2).split(' ', 1)[0])) return false
+    } catch {}
+  }
+  return true
 }
 
 async function waitForFile(file, timeoutMs = 2_000) {
