@@ -472,6 +472,91 @@ test('a turn refused for a Session with no adapter applies the Bot model again',
   assert.deepEqual(roomCalls, [['r1', 'r1', true]])
 })
 
+const effortFailure = { kind: 'error', error: { code: 'UNSUPPORTED_REASONING_EFFORT', message: 'unsupported thinking level' } }
+const effortSession = { id: 'b', requestHeader: () => ({ config: { provider: 'mock', model: 'test', reasoningEffort: 'high' } }) }
+const effortFlush = () => new Promise(resolve => setImmediate(resolve))
+
+test('#3391 held or unconfirmed repair does not claim success or start another turn', async () => {
+  const { rt, emit, delivered, noted } = turnsHost()
+  rt.bots.b.pendingModelChange = { status: 'waiting', patch: { model: 'mock/next' } }
+  const calls = []
+  rt.repairUnsupportedEffort = async (bot, sid, current) => { calls.push([bot.id, sid, current()]); return false }
+  emit('b', 'turn/start', { turn: 1 }, effortSession)
+  emit('b', 'turn/end', { turn: 1, reason: effortFailure }, effortSession)
+  await effortFlush()
+  assert.deepEqual(calls, [['b', 'b', true]])
+  assert.equal(delivered.length, 0)
+  assert.equal(noted.some(row => row.code === 'REASONING_EFFORT_REPAIRED'), false)
+  assert.equal(rt.bots.b.failures.b.code, 'UNSUPPORTED_REASONING_EFFORT')
+})
+
+test('#3391 verified settings repair preserves the delegated failure settlement', async () => {
+  const { rt, emit, delivered, noted } = turnsHost()
+  rt.chatOf = id => id
+  rt.repairUnsupportedEffort = async () => true
+  emit('b', 'turn/start', { turn: 1 }, effortSession)
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'Prepare a routine report' }], source: { kind: SOURCE_KIND, role: 'request', senderSessionId: 'a', exchangeId: 'original-request' } }, effortSession)
+  emit('b', 'turn/end', { turn: 1, reason: effortFailure }, effortSession)
+  await effortFlush()
+  assert.equal(delivered.filter(row => row.role === 'reply' && row.replyTo === 'original-request').length, 1)
+  assert.equal(delivered.filter(row => row.role === 'continue').length, 0)
+  assert.equal(noted.filter(row => row.code === 'REASONING_EFFORT_REPAIRED').length, 1)
+  assert.equal(rt.bots.b.failures.b.code, 'UNSUPPORTED_REASONING_EFFORT', 'repair is not a completed turn')
+})
+
+test('#3391 delayed repair cannot continue or claim success after a newer turn completed', async () => {
+  const { rt, emit, delivered, noted } = turnsHost()
+  let release, captured
+  rt.repairUnsupportedEffort = (_bot, _sid, current) => new Promise(resolve => { captured = current; release = resolve })
+  emit('b', 'turn/start', { turn: 1 }, effortSession)
+  emit('b', 'turn/end', { turn: 1, reason: effortFailure }, effortSession)
+  await effortFlush()
+  assert.equal(typeof captured, 'function')
+  assert.equal(captured(), true)
+  emit('b', 'turn/start', { turn: 2 }, effortSession)
+  emit('b', 'user/message', { content: [{ type: 'text', text: 'A newer question' }], source: { kind: 'user' } }, effortSession)
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } }, effortSession)
+  assert.equal(captured(), false)
+  release(true)
+  await effortFlush()
+  assert.equal(delivered.length, 0)
+  assert.equal(noted.some(row => row.code === 'REASONING_EFFORT_REPAIRED'), false)
+})
+
+test('#3391 explicit stop cancels an outstanding settings repair without a new turn', async () => {
+  const { rt, emit, delivered, noted } = turnsHost()
+  rt.load = async () => {}
+  rt.chatOf = id => id
+  let release, captured
+  rt.repairUnsupportedEffort = (_bot, _sid, current) => new Promise(resolve => { captured = current; release = resolve })
+  emit('b', 'turn/start', { turn: 1 })
+  // DSH may fail request preparation without writing any request header.
+  emit('b', 'turn/end', { turn: 1, reason: effortFailure })
+  await effortFlush()
+  assert.equal(typeof captured, 'function')
+  assert.equal(captured(), true)
+  await rt.stopChat('b')
+  assert.equal(captured(), false)
+  release(true)
+  await effortFlush()
+  assert.equal(delivered.length, 0)
+  assert.equal(noted.some(row => row.code === 'REASONING_EFFORT_REPAIRED'), false)
+})
+
+test('#3391 recovered historical end and read-only failure never schedule a repair', async () => {
+  const { rt, emit, delivered } = turnsHost()
+  let calls = 0
+  rt.repairUnsupportedEffort = async () => { calls += 1; return true }
+  emit('b', 'turn/end', { turn: 1, reason: effortFailure }, effortSession)
+  await effortFlush()
+  rt.readOnly = () => 'read only'
+  emit('b', 'turn/start', { turn: 2 }, effortSession)
+  emit('b', 'turn/end', { turn: 2, reason: effortFailure }, effortSession)
+  await effortFlush()
+  assert.equal(calls, 0)
+  assert.equal(delivered.length, 0)
+})
+
 test('a turn start retries a model that failed to apply before it', () => {
   const { rt, emit } = turnsHost()
   const calls = []

@@ -59,9 +59,9 @@ export function pendingModelChanges(rt, apply, apiActor) {
   // The Agent phase's maintenance lock holds normal queued wakes until it exits;
   // it refuses busy agents rather than cancelling them. Lock every current part
   // before changing the shared Bot destination, or change none of them.
-  async function atBoundary(bot, commit) {
-    const sessions = sessionsOf(bot)
-    if (sessions.some(blocked)) return false
+  async function atBoundary(bot, commit, { target, wanted = () => true } = {}) {
+    const sessions = target === undefined ? sessionsOf(bot) : [target]
+    if (!wanted() || (target !== undefined && !sessionsOf(bot).includes(target)) || sessions.some(blocked)) return false
     const agents = []
     for (const sid of sessions) {
       if (!writable()) return false
@@ -75,11 +75,14 @@ export function pendingModelChanges(rt, apply, apiActor) {
     }
     const unchanged = () => {
       const now = sessionsOf(bot)
-      return writable() && rt.botOf(bot.id) === bot && now.length === sessions.length && now.every(id => sessions.includes(id)) && !sessions.some(blocked)
+      const sameParts = target === undefined
+        ? now.length === sessions.length && now.every(id => sessions.includes(id))
+        : now.includes(target) && agents.length === 1
+      return writable() && wanted() && rt.botOf(bot.id) === bot && sameParts && !sessions.some(blocked)
     }
     const lock = async (index, signals = []) => {
       if (!unchanged() || signals.some(signal => signal.aborted)) return false
-      if (index === agents.length) { await commit(signals, unchanged); return true }
+      if (index === agents.length) { await commit(signals, unchanged, agents); return true }
       const agent = agents[index]
       if (agent.status !== 'idle' || typeof agent.runMaintenance !== 'function') return false
       let entered = false
@@ -202,6 +205,41 @@ export function pendingModelChanges(rt, apply, apiActor) {
     await tryApply(bot, pending)
     schedule()
     return bot
+  }
+
+  // #3391: repair only the failed physical selection, using the same owner and
+  // maintenance lock as settings changes. A failed turn still settles normally;
+  // a configuration repair is not authority to start another turn.
+  rt.repairUnsupportedEffort = async (bot, sid, currentFailure) => {
+    const profile = [bot.model, bot.effort, bot.appliedModel, bot.appliedEffort]
+    const wanted = () => writable() && rt.botOf(bot.id) === bot && !modelChangeHeld(bot, rt.engineOf)
+      && sessionsOf(bot).includes(sid) && rt.selfOf(sid) === bot.id && currentFailure()
+      && profile.every((value, index) => value === [bot.model, bot.effort, bot.appliedModel, bot.appliedEffort][index])
+    if (!wanted() || blocked(sid)) return false
+    const agent = await rt.resolveAgent(sid)
+    const selection = agent.model?.current?.()
+    if (!selection?.provider || !selection?.model || typeof selection.reasoningEffort !== 'string') return false
+    const failed = { ...selection }
+    // The turn/end event may precede the Agent's idle status. Wait briefly outside
+    // the settings mutex; a user selection or a newer turn may supersede this repair.
+    if (agent.status !== 'idle' && typeof agent.whenIdle === 'function') {
+      await new Promise(resolve => {
+        const done = () => { clearTimeout(timer); resolve() }
+        const timer = setTimeout(done, 2000)
+        timer.unref?.()
+        Promise.resolve().then(() => agent.whenIdle()).then(done, done)
+      })
+    }
+    return serialize(bot.id, async () => {
+      if (!wanted() || agent.status !== 'idle' || blocked(sid)) return false
+      let repaired = false
+      await atBoundary(bot, async (signals, valid, agents) => {
+        const held = () => valid() && !signals.some(signal => signal.aborted)
+        if (agents[0] !== agent || !held()) return
+        repaired = await rt.sanitizeFailedEffort?.(bot, agent, failed, held) === true && held()
+      }, { target: sid, wanted })
+      return repaired
+    })
   }
 
   // Called inside the old stream. Persist an intent only: waiting for idle or

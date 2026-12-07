@@ -919,6 +919,8 @@ export function install(rt) {
   // delivery still waiting for the member's Session. An earlier turn there keeps going.
   // An exchange whose turn already ended stays in the set, so it is bounded.
   async function stopRoomTurn(sessionId, exchangeId) {
+    const pending = live.get(sessionId)
+    if (pending !== undefined) pending.effortRepair = undefined
     rememberStopped(stoppedRoomTurns, exchangeId)
     await stopSubagents(sessionId)
     const groupOwner = rt.groupOwners.get(sessionId)
@@ -955,6 +957,10 @@ export function install(rt) {
     const scope = typeof sessionId === 'string' && sessionId !== ''
       ? (owned.includes(sessionId) ? [sessionId] : [])
       : owned
+    for (const sid of scope) {
+      const pending = live.get(sid)
+      if (pending !== undefined) pending.effortRepair = undefined
+    }
     const running = scope.filter(id => live.get(id)?.turn !== undefined)
     for (const sid of running) {
       const agent = await rt.resolveAgent(sid).catch(() => undefined)
@@ -969,7 +975,9 @@ export function install(rt) {
     await rt.load()
     const sessionId = rt.chatOf(botId)
     if (sessionId === undefined) return false
-    const turnRunning = live.get(sessionId)?.turn !== undefined
+    const pending = live.get(sessionId)
+    if (pending !== undefined) pending.effortRepair = undefined
+    const turnRunning = pending?.turn !== undefined
     const subRunning = hasSubagents?.(sessionId) === true
     if (!turnRunning && !subRunning) return false
     await stopSubagents(sessionId)
@@ -2360,6 +2368,24 @@ export function install(rt) {
         if (cutOff) noteCutOffTurn(id, { session, wroteNothing, ...(premature ? { outputTokens } : {}) })
         if (failure !== undefined) {
           if (watched) rememberFailure(id, turn, failure, session)
+          if (watched && failure.code === 'UNSUPPORTED_REASONING_EFFORT' && rt.readOnly?.() === undefined) {
+            const bot = rt.botOf(rt.selfOf(id))
+            const repair = {}
+            entry.effortRepair = repair
+            const currentFailure = () => bot !== undefined && rt.botOf(rt.selfOf(id)) === bot
+              && rt.readOnly?.() === undefined && live.get(id) === entry && entry.turn === undefined && entry.effortRepair === repair
+              && latestTurns.get(id) === turn && bot.failures?.[id]?.turn === turn
+            // Keep normal failure settlement. The error proves neither that the whole
+            // turn was unsent nor that its original work still authorizes a retry.
+            if (bot !== undefined) {
+              void Promise.resolve().then(() => currentFailure() && rt.repairUnsupportedEffort?.(bot, id, currentFailure))
+                .then(repaired => {
+                  if (repaired === true && currentFailure()) rt.noteFailure({ level: 'info', source: 'turn', code: 'REASONING_EFFORT_REPAIRED', sessionId: id,
+                    text: 'The Session thinking level was corrected. The failed turn was not repeated; use the normal continuation when ready.' })
+                }).catch(error => rt.warn('ds-bot: thinking level for %s not corrected (%s)', bot.name, error?.code ?? error?.name ?? 'error'))
+                .finally(() => { if (entry.effortRepair === repair) entry.effortRepair = undefined })
+            } else entry.effortRepair = undefined
+          }
           if (blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
           rt.swarmHooks?.turnFailure?.(id, failure)

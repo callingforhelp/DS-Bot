@@ -646,7 +646,7 @@ export function install(rt) {
     return differentEngines(physical, target)
   }
 
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, stillWanted = () => true, pendingModelChange } = {}) {
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, stillWanted = () => true, pendingModelChange, confirmSelected } = {}) {
     if (readOnly()) return Promise.resolve()
     const target = `${provider}/${model}`
     const ownerOf = () => rt.botOf?.(rt.selfOf?.(sessionId))
@@ -703,11 +703,15 @@ export function install(rt) {
         ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       })
       const saved = result?.selected ?? route
-      state.sessionModelSelections ??= {}
-      state.sessionModelSelections[sessionId] = { requested: { ...route }, resolved: { ...saved } }
+      const confirmed = confirmSelected === undefined || confirmSelected(result?.selected)
+      if (confirmed) {
+        state.sessionModelSelections ??= {}
+        state.sessionModelSelections[sessionId] = { requested: { ...route }, resolved: { ...saved } }
+      }
       if (llm() !== undefined && before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch(error => rt.warn('ds-bot: the default model was not restored: %s', error))
       }
+      if (!confirmed) return undefined
       await rt.save().catch(error => rt.warn?.('ds-bot: the model selection of %s was not saved: %s', sessionId, error))
       if (llm() === undefined) return result
       sessionSelections.set(sessionId, { provider, model, reasoningEffort })
@@ -1199,6 +1203,41 @@ export function install(rt) {
     await retryBot(bot, { syncGroups: true })
   }
 
+  // Called only by the settings owner while this exact Session holds maintenance.
+  // A request-level override or an already changed selection is not a stale Session
+  // setting; never move the Bot to another route to repair a thinking level.
+  async function sanitizeFailedEffort(bot, agent, failed, held) {
+    const ref = refOf(failed)
+    const current = () => agent.model?.current?.()
+    const valid = () => held() && !readOnly() && llm() !== undefined && !modelChangeHeld(bot, rt.engineOf)
+      && rt.selfOf(agent.id) === bot.id && bot.model === ref && bot.appliedModel === ref
+      && (rt.activeLocalAgentRef?.(agent.id) ?? ref) === ref
+    if (!ref || typeof failed.reasoningEffort !== 'string' || !valid()) return false
+    const before = current()
+    if (refOf(before) !== ref || before.reasoningEffort !== failed.reasoningEffort) return false
+    const previous = { ...before }
+    // Ask the selected model, not a stale catalog summary. An unavailable
+    // description is no evidence that this level is unsupported.
+    const info = await llm().resolveModelInfo?.(failed.provider, failed.model)
+    if (info === undefined || info === null || !valid() || !current() || !sameSelection(current(), previous)) return false
+    const supports = value => info.reasoning?.efforts?.some(effort => effort.id === value) === true
+    if (supports(failed.reasoningEffort)) return false
+    const effort = supports(bot.effort) ? bot.effort : undefined
+    const route = { provider: failed.provider, model: failed.model, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
+    const matches = selection => refOf(selection) === ref && selection.reasoningEffort !== failed.reasoningEffort
+      && (effort === undefined ? selection.reasoningEffort === undefined || supports(selection.reasoningEffort) : selection.reasoningEffort === effort)
+    const confirmed = selected => {
+      const actual = current()
+      return valid() && matches(selected) && matches(actual) && sameSelection(selected, actual)
+    }
+    const result = await selectSessionModel(agent.id, route, {
+      force: true,
+      stillWanted: () => valid() && !!current() && sameSelection(current(), previous),
+      confirmSelected: confirmed,
+    })
+    return result !== undefined && confirmed(result.selected)
+  }
+
   // A turn refused before its request left — no adapter for the Session's provider, or
   // a model DSH no longer serves — names the Session whose own selection is wrong. That
   // Session is rewritten even when the Bot's record already looks applied; the other
@@ -1458,7 +1497,7 @@ export function install(rt) {
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, desiredExecutorModel, reasoningOf, resolveEffort, desiredEffort,
     selectSessionModel, applyModel, modelSelectionMatches, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, takeReroutedRefusal, dropCatalog, assembleLlm, forgetSessionModel,
     noteFreshModelSession: sessionId => freshModelSessions.add(sessionId),
-    conflictingSessionRoute,
+    conflictingSessionRoute, sanitizeFailedEffort,
     quotaModelChangeAllowed: async (bot, from, to) => !!from && !!to && rt.engineOf?.(from) !== rt.engineOf?.(to)
       && (await quotaFallbackRefs(bot, from))?.includes(to) === true,
   })

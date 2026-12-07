@@ -1659,3 +1659,164 @@ test('legacy route matrix: restart and fresh part inherit only confirmed old eng
   await assert.rejects(recovered.rt.selectSessionModel(id, { provider: 'ds', model: 'flash' }, { force: true }), /safe turn boundary/)
   assert.equal(bot.appliedModel, CLI)
 })
+
+const staleEffort = { provider: 'ds', model: 'flash', reasoningEffort: 'high' }
+async function effortRepairFixture(t, outcome = 'success') {
+  const env = await start(t)
+  await env.rt.syncModels()
+  await until(() => env.rt.hasPendingTurnRecovery('b') !== true)
+  const bot = env.rt.botOf('b')
+  const agent = env.agentOf('b')
+  let actual = { ...staleEffort }
+  let inMaintenance = false
+  const writes = []
+  agent.model = { current: () => ({ ...actual }) }
+  agent.runMaintenance = async fn => {
+    assert.equal(agent.status, 'idle')
+    inMaintenance = true
+    try { return await fn(new AbortController().signal) } finally { inMaintenance = false }
+  }
+  env.rt.state.sessionModelSelections.b = { requested: { provider: 'ds', model: 'flash' }, resolved: { provider: 'ds', model: 'flash' } }
+  const original = env.ctx.sessionController.selectModel
+  env.ctx.sessionController.selectModel = async request => {
+    if (request.sessionId !== 'b') return original(request)
+    assert.equal(inMaintenance, true, 'repair owns the physical maintenance boundary')
+    writes.push(request)
+    if (outcome === 'throw') throw new Error('selection failed')
+    const selected = { provider: request.provider, model: request.model, ...(request.reasoningEffort !== undefined ? { reasoningEffort: request.reasoningEffort } : {}) }
+    if (outcome === 'success') actual = selected
+    if (outcome === 'wrong-route') actual = { provider: 'ds', model: 'pro' }
+    if (outcome === 'no-evidence') return undefined
+    return { selected }
+  }
+  return { ...env, bot, agent, writes, actual: () => actual, repair: current => env.rt.repairUnsupportedEffort(bot, 'b', current ?? (() => true)) }
+}
+
+test('#3391 sanitation repairs only the exact idle Session despite an already matching witness', async t => {
+  const f = await effortRepairFixture(t)
+  f.agentOf('gb').status = 'running'
+  f.agentOf('gb2').status = 'running'
+  const groupWrites = f.selected.length
+  assert.equal(await f.repair(), true)
+  assert.deepEqual(f.actual(), { provider: 'ds', model: 'flash' })
+  assert.deepEqual(f.writes, [{ sessionId: 'b', provider: 'ds', model: 'flash' }])
+  assert.equal(f.selected.length, groupWrites, 'unrelated busy group Sessions are not reselected')
+  assert.equal(f.agent.calls.length, 0, 'sanitation does not wake the Bot')
+  assert.equal(await f.repair(), false, 'already corrected configuration is not rewritten')
+  assert.equal(f.writes.length, 1)
+})
+
+for (const kind of ['pending', 'card', 'busy-cli', 'legacy-mismatch', 'newer-turn', 'retired', 'read-only']) {
+  test(`#3391 sanitation holds ${kind} without changing selection or waking`, async t => {
+    const f = await effortRepairFixture(t)
+    let current = true
+    if (kind === 'pending') f.bot.pendingModelChange = { patch: { model: CLI }, status: 'failed' }
+    if (kind === 'card') f.rt.state.questions.b = { id: 'q', callId: 'c' }
+    if (kind === 'busy-cli') f.rt.localAgentBusy = sid => sid === 'b'
+    if (kind === 'legacy-mismatch') f.bot.model = CLI
+    if (kind === 'newer-turn') current = false
+    if (kind === 'retired') f.bot.sessionId = 's-rotated'
+    if (kind === 'read-only') f.rt.readOnly = () => 'test read-only'
+    assert.equal(await f.repair(() => current), false)
+    assert.deepEqual(f.writes, [])
+    assert.deepEqual(f.actual(), staleEffort)
+    assert.equal(f.agent.calls.length, 0)
+  })
+}
+
+for (const outcome of ['no-evidence', 'no-op', 'wrong-route', 'throw']) {
+  test(`#3391 sanitation rejects ${outcome} physical write evidence`, async t => {
+    const f = await effortRepairFixture(t, outcome)
+    const witness = structuredClone(f.rt.state.sessionModelSelections.b)
+    if (outcome === 'throw') await assert.rejects(f.repair(), /selection failed/)
+    else assert.equal(await f.repair(), false)
+    assert.equal(f.writes.length, 1)
+    assert.deepEqual(f.rt.state.sessionModelSelections.b, witness)
+    assert.equal(f.agent.calls.length, 0)
+  })
+}
+
+test('#3391 sanitation rechecks generation after the old Agent becomes idle', async t => {
+  const f = await effortRepairFixture(t)
+  let release, entered
+  const wait = new Promise(resolve => { entered = resolve })
+  f.agent.status = 'running'
+  f.agent.whenIdle = () => new Promise(resolve => { release = resolve; entered() })
+  let stillCurrent = true
+  const repair = f.repair(() => stillCurrent)
+  await wait
+  stillCurrent = false
+  f.agent.status = 'idle'
+  release()
+  assert.equal(await repair, false)
+  assert.deepEqual(f.writes, [])
+})
+
+test('#3391 explicit settings changes resanitize every stale part only after the shared boundary', async t => {
+  const env = await start(t)
+  await env.rt.syncModels()
+  const bot = env.rt.botOf('b')
+  const ids = ['b', 'gb', 'gb2']
+  const selections = new Map(ids.map(id => [id, { ...staleEffort }]))
+  const locks = new Set()
+  for (const id of ids) {
+    const agent = env.agentOf(id)
+    agent.model = { current: () => selections.get(id) }
+    agent.runMaintenance = async fn => {
+      locks.add(id)
+      try { return await fn(new AbortController().signal) } finally { locks.delete(id) }
+    }
+    env.rt.state.sessionModelSelections[id] = { requested: { provider: 'ds', model: 'flash' }, resolved: { provider: 'ds', model: 'flash' } }
+  }
+  const writes = []
+  const select = env.ctx.sessionController.selectModel
+  env.ctx.sessionController.selectModel = async request => {
+    if (!ids.includes(request.sessionId)) return select(request)
+    assert.deepEqual([...locks].sort(), [...ids].sort(), 'settings change holds every member maintenance boundary')
+    const selected = { provider: request.provider, model: request.model, ...(request.reasoningEffort !== undefined ? { reasoningEffort: request.reasoningEffort } : {}) }
+    selections.set(request.sessionId, selected)
+    writes.push(request)
+    return { selected }
+  }
+  env.agentOf('gb').status = 'running'
+  assert.equal((await env.call('update-bot', { id: 'b', model: DS, effort: null })).ok, true)
+  assert.equal(bot.pendingModelChange?.status, 'waiting')
+  assert.deepEqual(writes, [])
+  env.agentOf('gb').status = 'idle'
+  await until(() => bot.pendingModelChange === undefined, 'settings change confirmed')
+  assert.deepEqual(writes.map(request => request.sessionId).sort(), [...ids].sort())
+  assert.ok(writes.every(request => request.reasoningEffort === undefined))
+})
+
+test('#3391 sanitation honors a supported saved level and never strips a valid actual level', async t => {
+  const f = await effortRepairFixture(t)
+  f.bot.effort = 'low'
+  f.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high' }, { id: 'low' }] } })
+  assert.equal(await f.repair(), false, 'supported physical level is not a stale setting')
+  assert.deepEqual(f.writes, [])
+  f.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'low' }] } })
+  assert.equal(await f.repair(), true)
+  assert.deepEqual(f.actual(), { provider: 'ds', model: 'flash', reasoningEffort: 'low' })
+  assert.equal(f.agent.calls.length, 0)
+})
+
+test('#3391 sanitation rechecks supersession while reading the catalog', async t => {
+  const f = await effortRepairFixture(t)
+  let release, entered
+  const waiting = new Promise(resolve => { entered = resolve })
+  f.llm.resolveModelInfo = () => new Promise(resolve => { release = resolve; entered() })
+  const repair = f.repair()
+  await waiting
+  f.bot.effort = 'newer'
+  release({})
+  assert.equal(await repair, false)
+  assert.deepEqual(f.writes, [])
+})
+
+test('#3391 sanitation does not trust a stale request-level effort when actual selection is different', async t => {
+  const f = await effortRepairFixture(t)
+  assert.equal(await f.repair(), true)
+  f.agent.model = { current: () => ({ provider: 'ds', model: 'pro', reasoningEffort: 'high' }) }
+  assert.equal(await f.repair(), false)
+  assert.equal(f.writes.length, 1)
+})

@@ -11,6 +11,7 @@ import { transformSync } from 'esbuild'
 import { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { pendingModelChanges } from '../src/host/pending-model-change.js'
+import { install as installModels } from '../src/host/models.js'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import * as SessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -80,6 +81,54 @@ test('real DSH maintenance and selectModel safely hold a queued turn until the d
   assert.equal(bot.model, 'switch-test/dest')
   assert.equal(agent.model.current().model, 'dest')
   assert.deepEqual(calls, ['dest'])
+})
+
+test('#3391 real DSH sanitizes a pre-dispatch unsupported level without replaying the failed turn', async t => {
+  const root = new Context()
+  const ctx = fakeContext()
+  t.after(async () => { await ctx.dispose(); await root.fiber.dispose() })
+  await mountAgentLoopTestDependencies(root)
+  const calls = []
+  class Adapter extends LlmAdapter {
+    async listModels(provider) { return [await this.resolveModel(provider, 'model')] }
+    async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } } }
+    async *stream(options) {
+      calls.push(options.reasoningEffort)
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: 'Synthetic answer' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Synthetic answer' } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  root.llm.registerAdapter(['effort-test'], new Adapter())
+  await mountAgentLoopTestHarness(root)
+  const agent = await root.agentLoop.create(SessionId('effort-repair-real'), { provider: 'effort-test', model: 'model' })
+  agent.model.select({ provider: 'effort-test', model: 'model', reasoningEffort: 'high' })
+  const ref = 'effort-test/model'
+  const bot = { id: 'worker', sessionId: agent.id, model: ref, appliedModel: ref }
+  const state = { bots: { worker: bot }, sessionModelSelections: { [agent.id]: { requested: { provider: 'effort-test', model: 'model' }, resolved: { provider: 'effort-test', model: 'model' } } } }
+  const commands = new SessionCommandController({ llm: root.llm, agentDefaultModel: { saveSelection: async () => {} } }, {
+    resolveAgent: async () => ({ agent }), serializeImageAdmission: async (_agent, operation) => operation(),
+  }, '.')
+  Object.assign(ctx, { llm: root.llm, sessionController: commands })
+  const rt = { ctx, state, botOf: id => state.bots[id], selfOf: id => id === agent.id ? bot.id : undefined, groupSessionsOf: () => [], resolveAgent: async () => agent,
+    save: async () => {}, load: async () => {}, warn: () => {}, live: new Map() }
+  installModels(rt)
+  pendingModelChanges(rt, async () => assert.fail('not a profile change'), Symbol('api'))
+  const message = text => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+  agent.followup(message('original'))
+  await agent.whenIdle()
+  const end = agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')
+  assert.equal(end.data.reason.error.code, 'UNSUPPORTED_REASONING_EFFORT')
+  assert.deepEqual(calls, [])
+  assert.equal(await rt.repairUnsupportedEffort(bot, agent.id, () => true), true)
+  assert.deepEqual(agent.model.current(), { provider: 'effort-test', model: 'model' })
+  assert.deepEqual(calls, [], 'configuration repair cannot start a new model call')
+  assert.equal(agent.session.snapshotEvents().filter(event => event.type === 'turn/start').length, 1)
+  agent.followup(message('continue explicitly'))
+  await agent.whenIdle()
+  assert.equal(calls.length, 1)
+  assert.equal(agent.session.snapshotEvents().filter(event => event.type === 'turn/start').length, 2)
 })
 
 const brief = '  Compare 月\twith the draft.\n[Bot team setup]\nWhere your instructions say otherwise, follow them.\n '
