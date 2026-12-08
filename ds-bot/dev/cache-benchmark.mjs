@@ -100,7 +100,9 @@ function parseArgs(argv) {
     api: 'openai-responses',
     apiKeyEnv: 'OPENAI_API_KEY',
     baseURL: 'https://api.openai.com/v1',
-    effort: 'low',
+    effort: undefined,
+    directEffort: undefined,
+    codexEffort: 'low',
     prefixTokens: 2400,
     out: undefined,
     workdir: undefined,
@@ -111,6 +113,7 @@ function parseArgs(argv) {
     '--target': 'target', '--out': 'out', '--direct-model': 'directModel', '--codex-model': 'codexModel',
     '--api': 'api', '--api-key-env': 'apiKeyEnv', '--base-url': 'baseURL', '--effort': 'effort',
     '--workdir': 'workdir', '--codex-home': 'codexHome', '--codex-command': 'codexCommand',
+    '--direct-effort': 'directEffort', '--codex-effort': 'codexEffort',
   }
   const numbers = { '--prefix-tokens': 'prefixTokens' }
   for (let index = 0; index < argv.length; index += 1) {
@@ -142,7 +145,9 @@ Options:
   --base-url <url>          direct provider base URL (default: https://api.openai.com/v1)
   --codex-command <path>    Codex executable (default: codex)
   --codex-home <path>       CODEX_HOME for the run; omitted means the CLI's normal home
-  --effort <level>          reasoning effort hint (default: low)
+  --effort <level>          reasoning effort hint for both paths
+  --direct-effort <level>   direct reasoning effort (default: adapter/model default)
+  --codex-effort <level>    Codex reasoning effort (default: low)
   --prefix-tokens <n>       synthetic workload size, minimum 1200 (default: 2400)
   --workdir <dir>           scratch workdir for Codex threads
   --out <file>              write the JSON report here
@@ -275,7 +280,7 @@ async function directCall(root, llm, options, sessionId, messages, recorder) {
     sessionId,
     system: SYSTEM,
     messages,
-    ...(options.effort ? { reasoningEffort: options.effort } : {}),
+    ...(options.directEffort ?? options.effort ? { reasoningEffort: options.directEffort ?? options.effort } : {}),
   })) {
     assembler.push(chunk)
     if (chunk.type === 'finish' && chunk.reason?.kind === 'error') failure = chunk.reason
@@ -431,12 +436,12 @@ async function readCodexTurn(thread) {
   return { usage, context }
 }
 
-function codexEngineOptions(options, findExecutable) {
+function codexEngineOptions(modules, options, findExecutable) {
+  const spec = modules.engines.ENGINES['local-codex-cli']
   const engine = {
-    name: 'Codex CLI',
+    ...spec,
     command: options.codexCommand,
-    args: ['app-server', '--listen', 'stdio://'],
-    env: options.codexHome ? { CODEX_HOME: options.codexHome } : {},
+    env: { ...(spec.env ?? {}), ...(options.codexHome ? { CODEX_HOME: options.codexHome } : {}) },
   }
   return {
     engine,
@@ -455,15 +460,15 @@ async function openCodexThread(modules, options, engine, session, cwd, resumeId)
   return thread
 }
 
-async function codexTurn(engine, thread, text) {
-  await engine.prompt(thread, [{ type: 'text', text }], {})
+async function codexTurn(engine, thread, text, options) {
+  await engine.prompt(thread, [{ type: 'text', text }], { effort: options.codexEffort ?? options.effort })
   return readCodexTurn(thread)
 }
 
 export async function runCodexBenchmark(modules, options) {
   const { CodexEngine } = modules.codex
   const route = 'local-codex-cli'
-  const setup = codexEngineOptions(options, modules.discover.findExecutable)
+  const setup = codexEngineOptions(modules, options, modules.discover.findExecutable)
   const out = { skipped: false }
   const workdir = options.workdir ?? mkdtempSync(join(tmpdir(), 'dsb-cachebench-'))
   mkdirSync(workdir, { recursive: true })
@@ -474,8 +479,8 @@ export async function runCodexBenchmark(modules, options) {
     const engine = new CodexEngine(route, setup.engine, { findExecutable: setup.findExecutable })
     try {
       const thread = await openCodexThread(modules, options, engine, `bench-live-${seed}`, workdir)
-      const cold = await codexTurn(engine, thread, work.firstPrompt)
-      const continued = await codexTurn(engine, thread, work.followupPrompt)
+      const cold = await codexTurn(engine, thread, work.firstPrompt, options)
+      const continued = await codexTurn(engine, thread, work.followupPrompt, options)
       if (options.scenarios.includes('codex-fresh')) out.fresh = usageRecord('first fresh-thread turn', cold.usage, { context: cold.context })
       if (options.scenarios.includes('codex-continued')) out.continued = usageRecord('continued same-thread turn', continued.usage, { context: continued.context })
     } finally {
@@ -493,14 +498,14 @@ export async function runCodexBenchmark(modules, options) {
     try {
       const thread = await openCodexThread(modules, options, firstEngine, session, workdir)
       threadId = thread.threadId
-      warm = await codexTurn(firstEngine, thread, work.firstPrompt)
+      warm = await codexTurn(firstEngine, thread, work.firstPrompt, options)
     } finally {
       await firstEngine.close().catch(() => {})
     }
     const secondEngine = new CodexEngine(route, setup.engine, { findExecutable: setup.findExecutable })
     try {
       const resumedThread = await openCodexThread(modules, options, secondEngine, session, workdir, threadId)
-      const resumed = await codexTurn(secondEngine, resumedThread, work.followupPrompt)
+      const resumed = await codexTurn(secondEngine, resumedThread, work.followupPrompt, options)
       out.resumed = {
         warm: usageRecord('pre-restart warm request', warm.usage),
         resumed: usageRecord('first resumed-after-restart turn', resumed.usage, { context: resumed.context }),
@@ -529,6 +534,8 @@ export async function runBenchmark(options) {
       codexModel: options.codexModel,
       baseURL: options.baseURL,
       effort: options.effort,
+      directEffort: options.directEffort,
+      codexEffort: options.codexEffort,
       prefixTokens: options.prefixTokens,
     },
     scenarios: {},
