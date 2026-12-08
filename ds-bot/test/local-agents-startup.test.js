@@ -35,6 +35,10 @@ async function localHost(t) {
   return { llm, rt, warnings }
 }
 
+test('Codex CLI startup asks for skill catalog deltas', () => {
+  assert.deepEqual(ENGINES['local-codex-cli'].args, ['-c', 'features.skill_catalog_deltas=true', 'app-server', '--listen', 'stdio://'])
+})
+
 test('startup skips a taken CLI route and registers the other routes (#1390)', async (t) => {
   const { llm, rt, warnings } = await localHost(t)
   const other = new LlmAdapter()
