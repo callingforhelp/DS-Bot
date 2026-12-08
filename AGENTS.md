@@ -69,6 +69,19 @@ The full workflow is in [CONTRIBUTING.md](CONTRIBUTING.md#how-we-work). The part
 - To triage issues, follow [.agents/skills/issue-triage/SKILL.md](.agents/skills/issue-triage/SKILL.md).
 - To record a demonstration GIF for an interface change, follow [.agents/skills/record-browser-gif/SKILL.md](.agents/skills/record-browser-gif/SKILL.md).
 
+## Git and land
+
+Agents write a branch with GitButler (`but`) and land it with `land`. `land merge` is the signed merge. It stays outside Runs, the swarm picker, and Chief.
+
+- One owner, one applied lane, committed, with a clean tree. Unapply every other lane first. A second applied lane moves HEAD to `gitbutler/workspace`, and land refuses that dirty checkout.
+- `but` must not push, pull, open a pull request, merge, undo, or restore an oplog snapshot.
+- This repository lands with `land merge <branch> --onto dev --json`. CAD and other repositories use `--onto main`. A bare `land merge` targets `origin/main`, which is the wrong branch here.
+- A scratch branch does not land until the user asks.
+- Only the lead runs `land merge`, and only after the user approves.
+- Fix a refusal on that same branch and run the same `land merge` again. Do not delete or loosen the failing test.
+- After approval, publish with `git push --atomic` of the signed result and `refs/land/attestations`. Both refs go together. Do not force-push, and do not amend the signed result.
+- Human pull requests still open into `dev`, as the section above says.
+
 ## Layout
 
 - `ds-bot/index.js` and `ds-bot/src/host/`: the server side (roster and store, tools, turns and delivery, groups, conversation parts and the search index, images, the browser bridge, the `api/bot` channel).
