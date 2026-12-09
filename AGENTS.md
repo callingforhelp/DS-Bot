@@ -82,6 +82,15 @@ Agents write a branch with GitButler (`but`) and land it with `land`. `land merg
 - After approval, publish with `git push --atomic` of the signed result and `refs/land/attestations`. Both refs go together. Do not force-push, and do not amend the signed result.
 - Human pull requests still open into `dev`, as the section above says.
 
+## New repo bootstrap
+
+Before a normal lane or `land merge` in a repository that has no initial commit or no `origin/dev` yet, or when GitButler returns `BOOTSTRAP_REQUIRED`, stop and do the one-time setup:
+
+- Create the initial commit on the default branch with `AGENTS.md`, a working test harness, and `.land/setup.sh` when the offline Debian test box needs setup.
+- Push that default branch to `origin` once, so `origin/dev` exists. This first push is repository setup. Later changes go through `land merge`.
+- Run `land add --dry-run --json` and show the file count, bytes, the explicit `--test` command, and any committed secrets.
+- Run the real `land add` only after the user approves. After that, normal changes use one clean applied GitButler lane and `land merge <branch> --onto dev --json`.
+
 ## Layout
 
 - `ds-bot/index.js` and `ds-bot/src/host/`: the server side (roster and store, tools, turns and delivery, groups, conversation parts and the search index, images, the browser bridge, the `api/bot` channel).
