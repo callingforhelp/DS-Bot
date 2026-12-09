@@ -78,7 +78,7 @@ The Relay Server must serve the web build: run `npm ci && npm run export:web` in
 
 Other agents on this computer (Claude Desktop, Cursor, Codex, Antigravity, or your own scripts) can call your Bots and group chats through the unified local API gateway. Open **Settings → Connect → API**, turn it on (off by default, bound to `127.0.0.1:17830`), and create scoped, revocable Bearer tokens. Each token is shown once and stored as a salted hash; private Bots stay excluded unless explicitly confirmed per token.
 
-The same local gateway serves versioned `/v1/*` REST + SSE endpoints, Streamable HTTP MCP (`/mcp`), an optional OpenAI-compatible adapter (`/compat/openai/v1/*`), and the `ds-bot` CLI (`ds-bot mcp` stdio bridge, `ds-bot send`, `ds-bot event`). Existing `mcp.json` setups and `npx -p ds-bot ds-bot-mcp` commands migrate automatically. See the [design](docs/plans/2026-11-21-external-api.md).
+The same local gateway serves versioned `/v1/*` REST + SSE endpoints, Streamable HTTP MCP (`/mcp`), an optional OpenAI-compatible adapter (`/compat/openai/v1/*`), and the `ds-bot` CLI (`ds-bot mcp` stdio bridge, `ds-bot send`, `ds-bot event`). Existing `mcp.json` setups and `npx -p ds-bot ds-bot-mcp` commands migrate automatically. See the [design](docs/plans/2026-11-21-external-api.md). For local Codex execution rather than Bot messaging, Sub2API exposes a small Responses-compatible adapter at `/compat/sub2api/v1/*`; it uses the signed-in Codex CLI without forwarding `OPENAI_API_KEY`, requires the high-risk `sub2api` token scope, and can edit the team workspace and potentially read other user-accessible files, so grant it only to trusted clients. See the [Sub2API design](docs/plans/2026-12-09-sub2api.md).
 
 ### Bot
 

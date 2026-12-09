@@ -168,6 +168,8 @@ export const KO = {
   "I understand this binds outside 127.0.0.1 and exposes the API on the local network.": "127.0.0.1 외부에 바인딩하여 로컬 네트워크에 API가 노출됨을 이해합니다.",
   "Copy Base URL": "Base URL 복사",
   "Copy MCP URL": "MCP URL 복사",
+  "Copy Sub2API URL": "Sub2API URL 복사",
+  "Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.": "Sub2API는 Bot 대상 범위로 제한되지 않으며, 클라이언트가 이 사용자로 팀 작업 공간에서 Codex를 실행하고 파일을 변경하며 액세스 가능한 다른 사용자 파일을 읽을 수도 있게 합니다.",
   "Copy curl": "curl 복사",
   "Copy MCP config": "MCP 설정 복사",
   "Token created: {name}": "토큰 생성됨: {name}",

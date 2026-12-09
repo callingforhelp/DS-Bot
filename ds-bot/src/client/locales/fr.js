@@ -168,6 +168,8 @@ export const FR = {
   "I understand this binds outside 127.0.0.1 and exposes the API on the local network.": "Je comprends que cela lie hors de 127.0.0.1 et expose l’API sur le réseau local.",
   "Copy Base URL": "Copier l’URL de base",
   "Copy MCP URL": "Copier l’URL MCP",
+  "Copy Sub2API URL": "Copier l’URL Sub2API",
+  "Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.": "Sub2API n’est pas limité par les bots cibles ; il permet au client d’exécuter Codex en tant que cet utilisateur dans l’espace de travail de l’équipe, d’y modifier des fichiers et potentiellement de lire d’autres fichiers utilisateur accessibles.",
   "Copy curl": "Copier curl",
   "Copy MCP config": "Copier la config MCP",
   "Token created: {name}": "Jeton créé : {name}",

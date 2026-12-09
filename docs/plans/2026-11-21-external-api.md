@@ -27,7 +27,7 @@ DS Bot 的 Bot 团队具备长期记忆、独立工作区、独立浏览器、�
 - **仅接受请求头**：只接受 `Authorization: Bearer <token>`，URL query 携带 `token` / `api_key` / `access_token` 一律返回 `401`。
 - **防跨站与 DNS Rebinding**：拒绝带 `Origin` 头的浏览器跨站请求，绑定回环地址时拒绝非回环 `Host` 头（返回 `403`）。
 - **能力域 × 目标范围**：
-  - Scopes：`read`、`message`、`event:ingest`、`memory:write`、`approval`（需二次确认）、`team:manage`（需二次确认）。
+  - Scopes：`read`、`message`、`event:ingest`、`memory:write`、`approval`（需二次确认）、`team:manage`（需二次确认）、`support:admin` / `support:customer`、以及高风险 `sub2api`（需二次确认；见 [Sub2API](2026-12-09-sub2api.md)）。
   - 目标范围：`selected`（默认，显式勾选 Bot 与群）或 `all_public`（所有非隐私 Bot 与群）。
   - **隐私 Bot 硬规则**：`all_public` 永远不包含隐私 Bot；未获显式确认授权的隐私 Bot 在所有列表不可见且按 ID 访问返回 `404`；普通 Bot 切为隐私后，未显式勾选它的已有 Token 立即失效。
 - **永不暴露的禁区**：不开放读写 Secrets 明文或模型 API Key、删除 Bot、修改隐私开关、修改全局电脑操控开关、通过 API 或手机/远程端创建或修改 Token 自身。
@@ -46,6 +46,7 @@ DS Bot 的 Bot 团队具备长期记忆、独立工作区、独立浏览器、�
   - MCP Streamable HTTP（`/mcp`）：按 Token Scope 动态裁剪工具与只读资源。
   - 薄层本地 CLI（`ds-bot`）：`ds-bot mcp`（stdio 桥）、`ds-bot send`、`ds-bot bots`、`ds-bot groups`、`ds-bot run`、`ds-bot event`、`ds-bot health`（保留 `ds-bot doctor`）。
   - 可单独开关的 OpenAI 兼容层：`/compat/openai/v1/models`、`POST /compat/openai/v1/chat/completions`（流式与非流式，响应头带 `X-DSBot-Run-Id`、`X-DSBot-Status`）。
+  - Sub2API Codex 执行适配层：`/compat/sub2api/v1/models`、`POST /compat/sub2api/v1/responses`，独立于 OpenAI Bot 兼容层并强制要求 `sub2api` scope。
 
 ## 不做什么
 
@@ -64,3 +65,4 @@ DS Bot 的 Bot 团队具备长期记忆、独立工作区、独立浏览器、�
 ## 变更
 
 - 2026-11-21：初版设计与实现落地。
+- 2026-12-09：新增高风险 `sub2api` scope 与本机 Codex Responses 适配层；详细边界见 [Sub2API](2026-12-09-sub2api.md)。

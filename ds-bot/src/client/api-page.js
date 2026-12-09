@@ -14,6 +14,7 @@ const OFF = {
   baseUrl: null,
   mcpUrl: null,
   openaiUrl: null,
+  sub2apiUrl: null,
   tokens: [],
 }
 
@@ -25,6 +26,7 @@ const SCOPE_ITEMS = [
   { id: 'approval', label: 'approval', highRisk: true },
   { id: 'team:manage', label: 'team:manage', highRisk: true },
   { id: 'support:admin', label: 'support:admin', highRisk: true },
+  { id: 'sub2api', label: 'sub2api', highRisk: true },
 ]
 
 function isLoopback(host) {
@@ -261,6 +263,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
             h('code', null, api.baseUrl),
             h(CopySnippetButton, { label: t('Copy Base URL'), text: api.baseUrl }),
             h(CopySnippetButton, { label: t('Copy MCP URL'), text: api.mcpUrl }),
+            api.sub2apiUrl ? h(CopySnippetButton, { label: t('Copy Sub2API URL'), text: api.sub2apiUrl }) : null,
             h(CopySnippetButton, { label: t('Copy curl'), text: curlSnippet }),
             h(CopySnippetButton, { label: t('Copy MCP config'), text: mcpSnippet })))
         : null),
@@ -345,6 +348,9 @@ export function ApiPage({ roster, actions, Section, Row }) {
             onChange: () => toggleItem(scopes, setScopes, item.id),
           }),
           h('span', null, item.label)))),
+          scopes.includes('sub2api')
+            ? h('p', { className: 'bt-set-hint' }, t('Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.'))
+            : null,
           hasHighRisk
             ? h('label', { className: 'bt-api-warn-check' },
               h('input', { type: 'checkbox', checked: confirmHighRisk, onChange: e => setConfirmHighRisk(e.target.checked) }),

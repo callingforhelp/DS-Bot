@@ -1076,6 +1076,8 @@ const ZH = {
   'I understand this binds outside 127.0.0.1 and exposes the API on the local network.': '我了解这会绑定到 127.0.0.1 之外，并在局域网暴露该 API。',
   'Copy Base URL': '复制 Base URL',
   'Copy MCP URL': '复制 MCP URL',
+  'Copy Sub2API URL': '复制 Sub2API URL',
+  'Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.': 'Sub2API 不受 Bot 目标范围限制；它允许客户端以此用户身份在团队工作区运行 Codex、修改其中的文件，并可能读取其他可访问的用户文件。',
   'Copy curl': '复制 curl',
   'Copy MCP config': '复制 MCP 配置',
   'Token created: {name}': '已创建令牌：{name}',

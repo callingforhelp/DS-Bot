@@ -168,6 +168,8 @@ export const JA = {
   "I understand this binds outside 127.0.0.1 and exposes the API on the local network.": "127.0.0.1 以外にバインドし、ローカルネットワークに API が公開されることを理解しました。",
   "Copy Base URL": "Base URL をコピー",
   "Copy MCP URL": "MCP URL をコピー",
+  "Copy Sub2API URL": "Sub2API URL をコピー",
+  "Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.": "Sub2API は Bot の対象範囲に制限されません。クライアントがこのユーザーとしてチームワークスペースで Codex を実行し、そこでファイルを変更し、アクセス可能な他のユーザーファイルを読み取る可能性があります。",
   "Copy curl": "curl をコピー",
   "Copy MCP config": "MCP 設定をコピー",
   "Token created: {name}": "トークンを作成しました: {name}",

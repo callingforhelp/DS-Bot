@@ -298,6 +298,8 @@ var JA = {
   "I understand this binds outside 127.0.0.1 and exposes the API on the local network.": "127.0.0.1 以外にバインドし、ローカルネットワークに API が公開されることを理解しました。",
   "Copy Base URL": "Base URL をコピー",
   "Copy MCP URL": "MCP URL をコピー",
+  "Copy Sub2API URL": "Sub2API URL をコピー",
+  "Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.": "Sub2API は Bot の対象範囲に制限されません。クライアントがこのユーザーとしてチームワークスペースで Codex を実行し、そこでファイルを変更し、アクセス可能な他のユーザーファイルを読み取る可能性があります。",
   "Copy curl": "curl をコピー",
   "Copy MCP config": "MCP 設定をコピー",
   "Token created: {name}": "トークンを作成しました: {name}",
@@ -4079,6 +4081,8 @@ var KO = {
   "I understand this binds outside 127.0.0.1 and exposes the API on the local network.": "127.0.0.1 외부에 바인딩하여 로컬 네트워크에 API가 노출됨을 이해합니다.",
   "Copy Base URL": "Base URL 복사",
   "Copy MCP URL": "MCP URL 복사",
+  "Copy Sub2API URL": "Sub2API URL 복사",
+  "Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.": "Sub2API는 Bot 대상 범위로 제한되지 않으며, 클라이언트가 이 사용자로 팀 작업 공간에서 Codex를 실행하고 파일을 변경하며 액세스 가능한 다른 사용자 파일을 읽을 수도 있게 합니다.",
   "Copy curl": "curl 복사",
   "Copy MCP config": "MCP 설정 복사",
   "Token created: {name}": "토큰 생성됨: {name}",
@@ -7905,6 +7909,8 @@ var ES = {
   "I understand this binds outside 127.0.0.1 and exposes the API on the local network.": "Entiendo que esto enlaza fuera de 127.0.0.1 y expone la API en la red local.",
   "Copy Base URL": "Copiar URL base",
   "Copy MCP URL": "Copiar URL de MCP",
+  "Copy Sub2API URL": "Copiar URL de Sub2API",
+  "Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.": "Sub2API no está limitado por los bots de destino; permite al cliente ejecutar Codex como este usuario en el espacio de trabajo del equipo, cambiar archivos allí y potencialmente leer otros archivos de usuario accesibles.",
   "Copy curl": "Copiar curl",
   "Copy MCP config": "Copiar configuración MCP",
   "Token created: {name}": "Token creado: {name}",
@@ -11731,6 +11737,8 @@ var FR = {
   "I understand this binds outside 127.0.0.1 and exposes the API on the local network.": "Je comprends que cela lie hors de 127.0.0.1 et expose l’API sur le réseau local.",
   "Copy Base URL": "Copier l’URL de base",
   "Copy MCP URL": "Copier l’URL MCP",
+  "Copy Sub2API URL": "Copier l’URL Sub2API",
+  "Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.": "Sub2API n’est pas limité par les bots cibles ; il permet au client d’exécuter Codex en tant que cet utilisateur dans l’espace de travail de l’équipe, d’y modifier des fichiers et potentiellement de lire d’autres fichiers utilisateur accessibles.",
   "Copy curl": "Copier curl",
   "Copy MCP config": "Copier la config MCP",
   "Token created: {name}": "Jeton créé : {name}",
@@ -15512,6 +15520,8 @@ var DE = {
   "I understand this binds outside 127.0.0.1 and exposes the API on the local network.": "Mir ist bewusst, dass dies außerhalb von 127.0.0.1 bindet und die API im lokalen Netzwerk freigibt.",
   "Copy Base URL": "Basis-URL kopieren",
   "Copy MCP URL": "MCP-URL kopieren",
+  "Copy Sub2API URL": "Sub2API-URL kopieren",
+  "Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.": "Sub2API ist nicht durch Bot-Ziele begrenzt; es erlaubt dem Client, Codex als dieser Benutzer im Team-Arbeitsbereich auszuführen, dort Dateien zu ändern und möglicherweise andere zugängliche Benutzerdateien zu lesen.",
   "Copy curl": "curl kopieren",
   "Copy MCP config": "MCP-Konfiguration kopieren",
   "Token created: {name}": "Token erstellt: {name}",
@@ -20258,6 +20268,8 @@ var ZH = {
   "I understand this binds outside 127.0.0.1 and exposes the API on the local network.": "我了解这会绑定到 127.0.0.1 之外，并在局域网暴露该 API。",
   "Copy Base URL": "复制 Base URL",
   "Copy MCP URL": "复制 MCP URL",
+  "Copy Sub2API URL": "复制 Sub2API URL",
+  "Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.": "Sub2API 不受 Bot 目标范围限制；它允许客户端以此用户身份在团队工作区运行 Codex、修改其中的文件，并可能读取其他可访问的用户文件。",
   "Copy curl": "复制 curl",
   "Copy MCP config": "复制 MCP 配置",
   "Token created: {name}": "已创建令牌：{name}",
@@ -56690,6 +56702,7 @@ var OFF2 = {
   baseUrl: null,
   mcpUrl: null,
   openaiUrl: null,
+  sub2apiUrl: null,
   tokens: []
 };
 var SCOPE_ITEMS = [
@@ -56699,7 +56712,8 @@ var SCOPE_ITEMS = [
   { id: "memory:write", label: "memory:write", highRisk: false },
   { id: "approval", label: "approval", highRisk: true },
   { id: "team:manage", label: "team:manage", highRisk: true },
-  { id: "support:admin", label: "support:admin", highRisk: true }
+  { id: "support:admin", label: "support:admin", highRisk: true },
+  { id: "sub2api", label: "sub2api", highRisk: true }
 ];
 function isLoopback(host) {
   const clean = String(host ?? "").trim().toLowerCase();
@@ -56945,6 +56959,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
           (0, import_react56.createElement)("code", null, api.baseUrl),
           (0, import_react56.createElement)(CopySnippetButton, { label: t("Copy Base URL"), text: api.baseUrl }),
           (0, import_react56.createElement)(CopySnippetButton, { label: t("Copy MCP URL"), text: api.mcpUrl }),
+          api.sub2apiUrl ? (0, import_react56.createElement)(CopySnippetButton, { label: t("Copy Sub2API URL"), text: api.sub2apiUrl }) : null,
           (0, import_react56.createElement)(CopySnippetButton, { label: t("Copy curl"), text: curlSnippet }),
           (0, import_react56.createElement)(CopySnippetButton, { label: t("Copy MCP config"), text: mcpSnippet })
         )
@@ -57072,6 +57087,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
             }),
             (0, import_react56.createElement)("span", null, item.label)
           ))),
+          scopes.includes("sub2api") ? (0, import_react56.createElement)("p", { className: "bt-set-hint" }, t("Sub2API is not limited by Bot targets; it lets the client run Codex as this user in the team workspace, change files there, and potentially read other accessible user files.")) : null,
           hasHighRisk ? (0, import_react56.createElement)(
             "label",
             { className: "bt-api-warn-check" },

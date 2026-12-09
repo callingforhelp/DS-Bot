@@ -9,9 +9,9 @@ import { promisify } from 'node:util'
 export const DEFAULT_HOST = '127.0.0.1'
 export const DEFAULT_PORT = 17830
 export const TOKEN_PREFIX = 'dsb_live_'
-export const ALL_SCOPES = ['read', 'message', 'event:ingest', 'memory:write', 'approval', 'team:manage', 'support:admin', 'support:customer']
+export const ALL_SCOPES = ['read', 'message', 'event:ingest', 'memory:write', 'approval', 'team:manage', 'support:admin', 'support:customer', 'sub2api']
 export const DEFAULT_SCOPES = ['read', 'message']
-export const HIGH_RISK_SCOPES = new Set(['approval', 'team:manage', 'support:admin'])
+export const HIGH_RISK_SCOPES = new Set(['approval', 'team:manage', 'support:admin', 'sub2api'])
 
 const CONFIG_FILE = 'api-config.json'
 const TOKENS_FILE = 'api-tokens.json'
@@ -329,7 +329,7 @@ export function createApiAuth(rt) {
     const scopes = normalizeTokenScopes(input.scopes ?? DEFAULT_SCOPES)
     if (scopes.length === 0) throw invalid('Select at least one scope')
     if (scopes.some(scope => HIGH_RISK_SCOPES.has(scope)) && input.confirmHighRisk !== true) {
-      throw invalid('High-risk scopes (approval, team:manage, support:admin) require explicit confirmation')
+      throw invalid('High-risk scopes (approval, team:manage, support:admin, sub2api) require explicit confirmation')
     }
     const targets = validateTargets(rt, {
       targetScope: input.targetScope,
@@ -397,7 +397,7 @@ export function createApiAuth(rt) {
       if (scopes.length === 0) throw invalid('Select at least one scope')
       const addedHighRisk = scopes.some(scope => HIGH_RISK_SCOPES.has(scope) && !(entry.scopes ?? []).includes(scope))
       if (addedHighRisk && patch.confirmHighRisk !== true) {
-        throw invalid('High-risk scopes (approval, team:manage) require explicit confirmation')
+        throw invalid('High-risk scopes (approval, team:manage, support:admin, sub2api) require explicit confirmation')
       }
       entry.scopes = scopes
     }

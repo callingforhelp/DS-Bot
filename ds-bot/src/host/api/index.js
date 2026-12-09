@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { ALL_SCOPES, createApiAuth, isLoopbackHost } from './auth.js'
 import { createMcpHandler } from './mcp.js'
 import { createOpenAiHandler } from './openai.js'
+import { createSub2ApiHandler } from './sub2api.js'
 import { createApiRoutes, httpError, sendError } from './routes.js'
 import { createRunCoordinator } from './runs.js'
 
@@ -35,6 +36,7 @@ export function install(rt) {
   const routes = createApiRoutes(rt, { auth, runs, sseClients })
   const mcp = createMcpHandler({ service: routes.service })
   const openai = createOpenAiHandler({ auth, service: routes.service, runs, sseClients })
+  const sub2api = createSub2ApiHandler(rt)
 
   let server = null
   let boundHost = null
@@ -108,6 +110,7 @@ export function install(rt) {
       if (await routes.handleV1(req, res, url, principal, audit)) return
       if (await mcp.handleMcp(req, res, url, principal, audit)) return
       if (await openai.handleOpenAi(req, res, url, principal, audit)) return
+      if (await sub2api.handleSub2Api(req, res, url, principal, audit)) return
 
       sendError(res, httpError(404, 'api/not-found', `Unknown API route: ${req.method} ${url.pathname}`))
     } catch (error) {
@@ -121,6 +124,7 @@ export function install(rt) {
 
   async function stopServer() {
     runs.detachListeners()
+    sub2api.dispose()
     for (const client of Array.from(sseClients)) client.close()
     sseClients.clear()
     const running = server
@@ -212,6 +216,7 @@ export function install(rt) {
       baseUrl,
       mcpUrl: baseUrl ? `${baseUrl}/mcp` : null,
       openaiUrl: baseUrl && cfg.openaiCompat ? `${baseUrl}/compat/openai/v1` : null,
+      sub2apiUrl: baseUrl ? `${baseUrl}/compat/sub2api/v1` : null,
       endpointPath,
       scopes: ALL_SCOPES,
       tokens: auth.listTokens(),

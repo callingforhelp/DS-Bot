@@ -360,6 +360,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
           'events.ingest',
           'mcp.streamable_http',
           ...(auth.getConfig().openaiCompat ? ['compat.openai'] : []),
+          ...(principal.hasScope('sub2api') ? ['compat.sub2api'] : []),
         ],
         token: {
           keyId: principal.keyId,
