@@ -10,6 +10,17 @@ import { dateLocale, hostText, t } from './i18n.js'
 
 const POLL_MS = 30_000
 
+const HARDWARE_WATCH = {
+  title: 'Watch: Open-source consumer hardware',
+  prompt: 'Review new public releases of ordinary consumer and educational electronics or mechanical product projects. Prefer original project repositories and release pages. Exclude weapons, surveillance, hazardous devices and other sensitive or dual-use projects. Report only projects with an explicit license and publicly documented design-file/BOM availability; distinguish verified availability from claims and note missing documentation. Give the project name, original public link, release date, license, broad civilian application and whether files are available. Deduplicate by repository and release against prior reports. Do not download or generate manufacturing files, provide machining instructions, order parts, contact creators or publish. If no relevant new release is confirmed, do not send a digest.',
+}
+
+export function matchesSchedule(task, query, status) {
+  const needle = query.trim().toLocaleLowerCase()
+  return (status === 'all' || task.status === status) &&
+    (!needle || `${task.title ?? ''} ${task.prompt ?? ''}`.toLocaleLowerCase().includes(needle))
+}
+
 // One view for every surface that shows tasks; each asks again when it mounts.
 let shared = null
 const listeners = new Set()
@@ -222,6 +233,8 @@ function TaskForm({ roster, actions, start, onDone, onCancel }) {
         ],
         onChange: setTarget,
       })),
+    h('div', { className: 'bt-set-row bt-bs-row' },
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || title.trim() !== '' || prompt.trim() !== '', onClick: () => { setTitle(HARDWARE_WATCH.title); setPrompt(HARDWARE_WATCH.prompt); setKind('daily') } }, t('Open-source hardware watch'))),
     h('label', { className: 'bt-set-row bt-bs-row' },
       h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Name'))),
       h('input', { className: 'bt-bs-input', value: title, maxLength: 120, placeholder: t('Morning briefing'), autoFocus: true, onChange: event => setTitle(event.target.value) })),
@@ -274,22 +287,28 @@ export function SchedulesPage({ roster, actions, start }) {
   // filter; the form only ever gets a plain id, so a lifted filter leaves it unset.
   const filter = start?.startsWith('bot:') || start?.startsWith('room:')
   const [adding, setAdding] = useState(Boolean(start) && !filter)
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState('all')
   if (view === null) return h('div', { className: 'bt-set-hint' }, t('Loading…'))
   if (!view.available) return h(AutomationOff, { actions })
   const shown = next => { publish(next); setAdding(false) }
+  const matching = view.tasks.filter(task => matchesSchedule(task, query, status))
   const byChat = [
-    ...roster.bots.map(bot => [bot.id, h(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, view.tasks.filter(task => task.botId === bot.id)]),
-    ...roster.rooms.map(room => [room.id, h(RoomAvatar, { room, roster, size: 18 }), room.name, view.tasks.filter(task => task.botId === undefined && task.roomId === room.id)]),
+    ...roster.bots.map(bot => [bot.id, h(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, matching.filter(task => task.botId === bot.id)]),
+    ...roster.rooms.map(room => [room.id, h(RoomAvatar, { room, roster, size: 18 }), room.name, matching.filter(task => task.botId === undefined && task.roomId === room.id)]),
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner))
   const addBar = adding ? null : h('div', { className: 'bt-actions' },
     h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'new-task', onClick: () => setAdding(true) }, h(PlusIcon), t('New task')),
     owner !== null ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setOwner(null) }, t('Show all')) : null)
   return [
+    h('div', { key: 'filters', className: 'bt-task-filters' },
+      h('input', { className: 'bt-input', type: 'search', 'aria-label': t('Search scheduled tasks'), placeholder: t('Search scheduled tasks'), value: query, onChange: event => setQuery(event.target.value) }),
+      h(SelectMenu, { 'aria-label': t('Task status'), value: status, options: [['all', 'All tasks'], ['active', 'Active'], ['paused', 'Paused'], ['ended', 'Finished']].map(([value, label]) => ({ value, label: t(label) })), onChange: setStatus })),
     adding ? h(TaskForm, { key: 'form', roster, actions, start: owner ?? (filter ? undefined : start), onDone: shown, onCancel: () => setAdding(false) }) : null,
     byChat.length === 0
       ? (!adding ? h('section', { key: 'none', className: 'bt-set-section' },
           h('div', { className: 'bt-la-sec-head' }, h('h3', null, t('Scheduled tasks · {count}', { count: 0 })), addBar),
-          h('div', { className: 'bt-set-card' }, h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No scheduled tasks yet.'))))) : null)
+          h('div', { className: 'bt-set-card' }, h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t(query.trim() || status !== 'all' ? 'No matching tasks.' : 'No scheduled tasks yet.'))))) : null)
       : byChat.map(([id, avatar, name, tasks], index) => h('section', { key: id, className: 'bt-set-section' },
           index === 0
             ? h('div', { className: 'bt-la-sec-head' }, h('h3', { className: 'bt-task-head' }, avatar, name), addBar)
@@ -330,6 +349,8 @@ export function ScheduleSummary({ bot, actions }) {
 }
 
 export const SCHEDULE_CSS = `
+.bt-task-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 12px}
+.bt-task-filters .bt-input{flex:1;min-width:160px}
 .bt-task{gap:10px}
 .bt-task[data-done]{opacity:.6}
 .bt-task[data-busy]{opacity:.4}

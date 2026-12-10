@@ -8,6 +8,8 @@ Open **Settings → Scheduled tasks**. Tasks can belong to a Bot or group. A Bot
 
 Scheduling depends on DSH's optional schedule service. Use the schedule tools only if present in your actual catalog. DS Bot restricts a Bot's scheduled delivery to its own chat, not a new unrelated Session. There is no DS Bot wrapper tool for enabling the schedule service. The user manages the page and any missing service setup.
 
+Use the search field and status filter in Scheduled tasks to locate a reminder. For a recurring civilian open-source hardware release digest, choose the editable **Open-source hardware watch** preset in New task, review its scope and delivery target, and submit only once. The preset is a prompt, not a guarantee of exhaustive discovery; it relies on the selected Bot having an appropriate public search tool.
+
 Before scheduling, establish the prompt, timing and time zone. Explain whether it repeats. Do not create duplicate reminders because a response is slow. If scheduling is unavailable, say so rather than claiming a reminder was saved.
 
 ## Work now

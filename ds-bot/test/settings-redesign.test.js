@@ -1295,3 +1295,44 @@ test('search names a model by provider when two share a name, and offers no swit
   const local = [{ id: 'l', name: 'L', model: 'local-codex-cli/default' }]
   assert.equal(searchHits('deepseek chat', { roster: { bots: local, rooms: [], models } }).filter(hit => hit.kind === 'action').length, 0)
 })
+
+
+test('schedule filters match title or prompt and exact status', async () => {
+  const code = await loadBundle("export { matchesSchedule } from './src/client/schedules.js'")
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, () => makeStatefulReact().React)
+  const { matchesSchedule } = mod.exports
+  const task = { title: 'Hardware watch', prompt: 'Check public releases', status: 'active' }
+  assert.equal(matchesSchedule(task, '  HARDWARE ', 'all'), true)
+  assert.equal(matchesSchedule(task, 'releases', 'active'), true)
+  assert.equal(matchesSchedule(task, 'releases', 'paused'), false)
+  assert.equal(matchesSchedule(task, 'unknown', 'all'), false)
+  assert.equal(matchesSchedule(task, '', 'all'), true)
+})
+
+
+test('hardware watch populates an editable scheduled task and only creates on submit', async () => {
+  const code = await loadBundle("export { SchedulesPage } from './src/client/schedules.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, () => harness.React)
+    const calls = []
+    const view = { available: true, tasks: [] }
+    const actions = { schedules: async () => view, scheduleCreate: async task => { calls.push(task); return view } }
+    const draw = () => harness.render(harness.React.createElement(mod.exports.SchedulesPage, { roster: baseRoster, actions, start: 'chief' }))
+    draw(); await new Promise(resolve => setTimeout(resolve, 0))
+    let tree = draw()
+    findAll(tree, n => n.type === 'button' && textOf(n) === 'Open-source hardware watch')[0].props.onClick()
+    tree = draw()
+    assert.equal(calls.length, 0)
+    assert.match(findAll(tree, n => n.type === 'textarea')[0].props.value, /Exclude weapons/)
+    findAll(tree, n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].target, 'chief')
+    assert.equal(calls[0].when.kind, 'daily')
+    assert.match(calls[0].title, /Open-source consumer hardware/)
+    await Promise.resolve()
+    harness.unmount()
+  })
+})
