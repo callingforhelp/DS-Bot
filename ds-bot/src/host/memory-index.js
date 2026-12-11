@@ -4,6 +4,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { artifactIndexDocument } from './artifact-metadata.js'
 import { wordsOf } from './memory-entries.js'
 import { cosineSimilarity, packVector, unpackVector } from './memory-embeddings.js'
 
@@ -58,6 +59,7 @@ export function install(rt) {
   let db = null
   let closed = false
   let embedQueue = Promise.resolve()
+  let syncedArtifacts
 
   function openDb() {
     if (closed) return null
@@ -168,12 +170,19 @@ export function install(rt) {
     return db
   }
 
-  function queueEmbedding(docId, text) {
+  const documentText = ({ title, topic, body }) => `${title}\n${topic}\n${body}`
+
+  function queueEmbedding(docId, text, artifact) {
     if (closed || typeof rt.embedText !== 'function') return
+    const isCurrent = () => {
+      if (!artifact) return true
+      const row = openDb()?.prepare('SELECT title, topic, body FROM docs WHERE id = ? AND deleted_at IS NULL').get(docId)
+      return row !== undefined && documentText(row) === text
+    }
     embedQueue = embedQueue.then(async () => {
-      if (closed) return
+      if (closed || !isCurrent()) return
       const res = await rt.embedText(text, { role: 'document' })
-      if (!res || closed) return
+      if (!res || closed || !isCurrent()) return
       const conn = openDb()
       if (!conn) return
       conn.prepare(`
@@ -200,6 +209,12 @@ export function install(rt) {
     const isPrivate = input.isPrivate === true || (input.botId && rt.botOf?.(input.botId)?.private === true) ? 1 : 0
     const createdAt = Number.isFinite(input.createdAt) ? input.createdAt : now
     const updatedAt = Number.isFinite(input.updatedAt) ? input.updatedAt : now
+    const text = documentText({ title, topic, body })
+    const artifact = input.kind === 'artifact'
+    if (artifact) {
+      const previous = conn.prepare('SELECT title, topic, body FROM docs WHERE id = ?').get(id)
+      if (previous === undefined || documentText(previous) !== text) conn.prepare('DELETE FROM doc_vectors WHERE doc_id = ?').run(id)
+    }
 
     conn.prepare(`
       INSERT INTO docs (id, kind, scope_key, bot_id, room_id, repo_key, topic, title, body, tokens, meta_json, is_private, privacy_mode, deleted_at, created_at, updated_at)
@@ -240,7 +255,7 @@ export function install(rt) {
     conn.prepare('DELETE FROM docs_fts WHERE id = ?').run(id)
     conn.prepare('INSERT INTO docs_fts (id, title, topic, body, tokens) VALUES (?, ?, ?, ?, ?)').run(id, title, topic, body, tokens)
 
-    if (input.skipEmbed !== true) queueEmbedding(id, `${title}\n${topic}\n${body}`)
+    if (input.skipEmbed !== true) queueEmbedding(id, text, artifact)
     return id
   }
 
@@ -403,8 +418,10 @@ export function install(rt) {
   }
 
   async function hybridSearch(query, options = {}) {
+    if (rt.hasLoaded?.() === false) await rt.load?.()
     const conn = openDb()
     if (!conn) return { hits: [], mode: 'unavailable' }
+    ensureArtifactIndex()
     const limit = Math.min(Math.max(Number(options.limit) || DEFAULT_LIMIT, 1), MAX_LIMIT)
     const q = String(query ?? '').trim()
     const { whereSql, args } = buildFilterSql(options)
@@ -524,6 +541,10 @@ export function install(rt) {
   function memoryIndexGet(id, { allowPrivateBotId = null } = {}) {
     const conn = openDb()
     if (!conn) return null
+    if (String(id).startsWith('artifact:')) {
+      if (rt.hasLoaded?.() === false) return null
+      ensureArtifactIndex()
+    }
     const row = conn.prepare(`
       SELECT id, kind, scope_key, bot_id, room_id, repo_key, topic, title, body, meta_json, is_private, deleted_at, created_at, updated_at
       FROM docs WHERE id = ?
@@ -655,10 +676,44 @@ export function install(rt) {
     return conn.prepare(`SELECT * FROM observations WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`).all(...args, limit)
   }
 
-  async function memoryIndexSyncMarkdown() {
-    if (typeof rt.memoryExportEntries !== 'function') return 0
-    const entries = await rt.memoryExportEntries({ includePrivate: true })
+  function syncArtifacts() {
+    const conn = openDb()
+    if (!conn) return 0
+    const redact = text => typeof rt.redactSecrets === 'function' ? rt.redactSecrets(text) : text
     let count = 0
+    conn.exec('BEGIN IMMEDIATE')
+    try {
+      const indexed = new Map(conn.prepare("SELECT * FROM docs WHERE kind = 'artifact'").all().map(row => [row.id, row]))
+      for (const [key, art] of Object.entries(state.artifacts ?? {})) {
+        const doc = artifactIndexDocument(key, art, redact)
+        if (doc === null) continue
+        const existing = indexed.get(doc.id)
+        indexed.delete(doc.id)
+        doc.isPrivate = existing?.is_private === 1 || rt.botOf?.(doc.botId)?.private === true
+        if (existing === undefined || existing.deleted_at !== null || existing.bot_id !== doc.botId || existing.scope_key !== doc.scopeKey ||
+            existing.room_id !== null || existing.repo_key !== doc.repoKey || existing.title !== doc.title || existing.topic !== doc.topic ||
+            existing.body !== doc.body || existing.meta_json !== JSON.stringify(doc.meta) || existing.is_private !== Number(doc.isPrivate)) upsertDoc(doc)
+        count += 1
+      }
+      // These derived rows no longer have a safe durable record, even if already indexed.
+      for (const id of indexed.keys()) softDeleteDoc(id, { soft: false })
+      conn.exec('COMMIT')
+    } catch (error) {
+      conn.exec('ROLLBACK')
+      throw error
+    }
+    syncedArtifacts = state.artifacts
+    return count
+  }
+
+  function ensureArtifactIndex() {
+    if (rt.hasLoaded?.() === true && syncedArtifacts !== state.artifacts) syncArtifacts()
+  }
+
+  async function memoryIndexSyncMarkdown() {
+    if (rt.hasLoaded?.() === false) await rt.load?.()
+    let count = syncArtifacts()
+    const entries = await rt.memoryExportEntries?.({ includePrivate: true }) ?? []
     for (const item of entries) {
       upsertDoc({
         id: item.id,
@@ -688,24 +743,6 @@ export function install(rt) {
         isPrivate: false,
         createdAt: cap.createdAt,
         updatedAt: cap.updatedAt,
-      })
-      count += 1
-    }
-    for (const art of Object.values(state.artifacts ?? {})) {
-      if (!art?.slug) continue
-      upsertDoc({
-        id: `artifact:${art.slug}`,
-        kind: 'artifact',
-        scopeKey: art.scope ?? 'team',
-        botId: art.createdBy ?? null,
-        repoKey: art.repo ?? null,
-        topic: art.kind ?? 'spec',
-        title: art.title ?? art.slug,
-        body: art.content ?? art.summary ?? '',
-        meta: { slug: art.slug, kind: art.kind, tags: art.tags ?? [], version: art.version ?? 1, provenance: art.provenance ?? null },
-        isPrivate: false,
-        createdAt: art.createdAt,
-        updatedAt: art.updatedAt,
       })
       count += 1
     }
