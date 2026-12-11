@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { build } from 'esbuild'
+import { buildSync } from 'esbuild'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { install as installArtifacts } from '../src/host/artifacts.js'
@@ -65,7 +65,7 @@ test('duplicate names refuse to overwrite, and invalid or read-only requests rep
   assert.equal((await actions.artifactList()).artifacts.length, 1)
 })
 
-const { outputFiles } = await build({
+const { outputFiles } = buildSync({
   entryPoints: [fileURLToPath(new URL('../src/client/capability-settings.js', import.meta.url))],
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent', external: ['react', 'react-dom'],
 })
