@@ -73,6 +73,15 @@ fails. The existing openai API-key route is never modified. Models use the ordin
 provider model-saving logic. DSH custom routes require at least one model: an empty
 visible-model list creates no new route and preserves an existing list, rather than
 inventing models. A plan-usage-off session cannot list inference models yet.
+Per-client account catalogs can lag a new Astra rollout. When the catalog contains a
+visible Astra-family model or a hidden gpt-6.3-astra entry, the picker supplements a
+normal **GPT-6.3 Astra** entry if the account does not visibly list it. Hidden catalog
+metadata wins when present; otherwise the supplement uses GPT-6.3 Astra's fallback
+metadata: the 272,000-token ChatGPT-plan default context, text/image input in this flow,
+and low through max reasoning. It is the ordinary model, not a speed tier: GPT-6.3 Astra
+does not support Ultrafast and never receives the Sol Ultrafast rewrite. An explicit
+supported_in_api:false catalog entry suppresses the supplement, and an empty visible
+catalog still creates no picker entry.
 When the signed-in account's visible GPT-6.2 Sol catalog entry advertises Ultrafast,
 the model picker offers **GPT-6.2 Sol (Ultrafast)** alongside the standard choice.
 The relay maps this local picker entry to `gpt-6.2-sol` with `service_tier: "ultrafast"`.

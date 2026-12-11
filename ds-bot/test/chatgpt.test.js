@@ -299,11 +299,15 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
       id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', contextWindow: 272000, inputModalities: ['text', 'image'],
       reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
     },
+    {
+      id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', contextWindow: 272000, inputModalities: ['text', 'image'],
+      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    },
     { id: solUltrafast, name: 'GPT-6.2 Sol (Ultrafast)' },
     { id: 'gpt-4o', name: 'GPT-4o', reasoningEfforts: false },
   ]
   const refreshed = await rt.chatgptModels()
-  assert.equal(refreshed.length, 5)
+  assert.equal(refreshed.length, 6)
   assert.equal(routes['openai-chatgpt'].models[0].inputModalities, undefined)
   assert.deepEqual(routes['openai-chatgpt'].models[0].input, ['text', 'image'])
 
@@ -311,6 +315,8 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
   assert.deepEqual((await rt.reasoningOf('openai-chatgpt/gpt-5.5')).efforts.map(e => e.id), ['low', 'medium', 'high', 'xhigh'])
   assert.deepEqual((await rt.reasoningOf('openai-chatgpt/gpt-5.4')).efforts.map(e => e.id), ['off', 'low', 'medium', 'high', 'xhigh'])
   assert.deepEqual((await rt.reasoningOf('openai-chatgpt/gpt-6.2-sol')).efforts.map(e => e.id), ['low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual((await rt.reasoningOf('openai-chatgpt/gpt-6.3-astra')).efforts.map(e => e.id), ['low', 'medium', 'high', 'xhigh', 'max'])
+  assert.equal((await ctx.llm.resolveModelInfo('openai-chatgpt', 'gpt-6.3-astra')).context.contextWindow, 272000)
   assert.equal(await rt.reasoningOf('openai-chatgpt/gpt-4o'), undefined)
   assert.equal(await rt.resolveEffort('openai-chatgpt/gpt-5.4', 'xhigh'), 'xhigh')
   assert.equal(await rt.desiredEffort({ effort: 'max' }, 'openai-chatgpt/gpt-6.2-sol'), 'max')
@@ -359,6 +365,13 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
   assert.equal(requests.at(-1).body.model, 'gpt-6.2-sol')
   assert.equal(requests.at(-1).body.service_tier, undefined)
   assert.deepEqual(requests.at(-1).body.reasoning, { effort: 'xhigh', summary: 'auto' })
+  assert.deepEqual(requests.at(-1).body.include, ['reasoning.encrypted_content'])
+
+  // GPT-6.3 Astra is the normal model itself: no synthetic speed-tier rewrite.
+  await runTurn('gpt-6.3-astra', 'max')
+  assert.equal(requests.at(-1).body.model, 'gpt-6.3-astra')
+  assert.equal(requests.at(-1).body.service_tier, undefined)
+  assert.deepEqual(requests.at(-1).body.reasoning, { effort: 'max', summary: 'auto' })
   assert.deepEqual(requests.at(-1).body.include, ['reasoning.encrypted_content'])
 
   await runTurn(solUltrafast, 'xhigh')
