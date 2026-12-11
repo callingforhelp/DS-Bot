@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import http.cookiejar
 import json
@@ -217,6 +218,11 @@ class BrokerStore:
                     resolved_at REAL
                 );
                 CREATE INDEX IF NOT EXISTS idx_decisions_status_created ON decisions(status, created_at);
+                CREATE TABLE IF NOT EXISTS decision_resume_bindings (
+                    decision_id TEXT NOT NULL PRIMARY KEY,
+                    job_id TEXT NOT NULL UNIQUE,
+                    payload_digest TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS paradev_sessions (
                     session_key TEXT PRIMARY KEY,
                     repo TEXT,
@@ -983,6 +989,36 @@ class BrokerStore:
             self.conn.commit()
         return [self._decision_to_dict(r) for r in updated_rows]
 
+    @staticmethod
+    def _resume_payload_digest(job: dict[str, Any]) -> str:
+        # Completion can update execution metadata; bind the original request fields instead.
+        fields = (
+            "idempotency_key", "target", "task", "aws_session_id", "bot", "group_name",
+            "repo", "branch", "cwd", "local_only", "timeout_sec",
+        )
+        payload = json.dumps([job[field] for field in fields], separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def _resume_binding_locked(self, decision_id: str) -> Optional[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT job_id, payload_digest FROM decision_resume_bindings WHERE decision_id = ?",
+            (decision_id,),
+        ).fetchone()
+
+    def _verify_resume_binding_locked(
+        self, row: sqlite3.Row, binding: Optional[sqlite3.Row]
+    ) -> None:
+        job_id = row["resume_job_id"]
+        if job_id is None and binding is None:
+            return
+        if binding is None or binding["job_id"] != job_id:
+            raise DecisionConflictError("Decision resume binding is missing or inconsistent")
+        job = self._row_to_dict(self.conn.execute(
+            "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+        ).fetchone())
+        if job is None or self._resume_payload_digest(job) != binding["payload_digest"]:
+            raise DecisionConflictError("Decision resume job no longer matches its binding")
+
     def resolve_decision(
         self,
         decision_id: str,
@@ -1001,7 +1037,9 @@ class BrokerStore:
         now = time.time()
         job_created = False
 
-        with self._lock:
+        with self._lock, self.conn:
+            # Lock before the read so two broker connections cannot resolve the same decision.
+            self.conn.execute("BEGIN IMMEDIATE")
             row = self.conn.execute(
                 "SELECT * FROM decisions WHERE decision_id = ?", (decision_id,)
             ).fetchone()
@@ -1012,8 +1050,12 @@ class BrokerStore:
                 raise DecisionConflictError(
                     "Host tool approvals can only be granted in DS Bot.app on the Mac"
                 )
+            binding = self._resume_binding_locked(decision_id)
             if row["status"] == "resolved":
+                self._verify_resume_binding_locked(row, binding)
                 return self._decision_to_dict(row)
+            if row["resume_job_id"] is not None or binding is not None:
+                raise DecisionConflictError("Unresolved decision has an unexpected resume binding")
 
             try:
                 options = json.loads(row["options"] or "[]")
@@ -1030,7 +1072,7 @@ class BrokerStore:
 
             source_room = str(row["source_room"] or "").strip()
             source_bot = str(row["source_bot"] or "").strip()
-            resume_job_id = row["resume_job_id"]
+            resume_job_id = None
             if (
                 auto_resume
                 and clean_resolved_by != "mac-dsbot-ui"
@@ -1064,9 +1106,15 @@ class BrokerStore:
                 else:
                     job_payload["bot"] = source_bot
                 job, job_created = self._enqueue_job_locked(job_payload, commit=False)
+                if not job_created:
+                    raise DecisionConflictError("An unbound job already uses this decision resume key")
                 resume_job_id = job["job_id"]
+                self.conn.execute(
+                    "INSERT INTO decision_resume_bindings (decision_id, job_id, payload_digest) VALUES (?, ?, ?)",
+                    (decision_id, resume_job_id, self._resume_payload_digest(job)),
+                )
 
-            self.conn.execute(
+            result = self.conn.execute(
                 """
                 UPDATE decisions
                 SET status = 'resolved',
@@ -1088,7 +1136,8 @@ class BrokerStore:
                     decision_id,
                 ),
             )
-            self.conn.commit()
+            if result.rowcount != 1:
+                raise DecisionConflictError("Decision resolution was not saved")
             updated = self.conn.execute(
                 "SELECT * FROM decisions WHERE decision_id = ?", (decision_id,)
             ).fetchone()
