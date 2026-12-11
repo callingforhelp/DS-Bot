@@ -9,6 +9,7 @@ import { clockLabel, newDividerIn, openingTurn, unseenSince } from './cells.js'
 import { GoalIsland, goalView } from './goal.js'
 import { ApprovalIslandPod, roomApprovals } from './member-status.js'
 import { TaskIslandPod, isActiveTask, taskCountsOf, tasksForChat } from './bot-tasks.js'
+import { SwarmIslandPod, swarmsForSession } from './swarm-panel.js'
 import { viewBottom } from './motion.js'
 import { isComposerSeatMutation, readComposerHeight } from './composer-guards.js'
 import { t } from './i18n.js'
@@ -162,7 +163,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     : approvals
   // Background approvals live in the task deck when it is present, avoiding double bars.
   const showApprovals = approvalTargetId !== undefined && !away && standaloneApprovals.length > 0 && (foregroundApprovals.length > 0 || !showTasks)
-  const showIsland = showGoal || showApprovals || showTasks
+  const chatSwarms = !away && (bot || room)
+    ? swarmsForSession(roster.swarms, bot ? currentPart(bot) : sessionId, bot?.id ?? room.id)
+    : []
+  const showSwarm = chatSwarms.length > 0 && typeof actions.openSwarm === 'function'
+  const showIsland = showGoal || showApprovals || showTasks || showSwarm
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.
   useEffect(() => {
@@ -171,11 +176,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   useEffect(() => {
     if (taskDeckOpen && !showTasks) actions.closeTaskDeck?.()
   }, [taskDeckOpen, showTasks])
-  const taskHoverReveal = showTasks && !showGoal && !showApprovals
-  const podRows = (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + (showTasks && !taskHoverReveal ? 1 : 0)
+  const taskHoverReveal = showTasks && !showGoal && !showApprovals && !showSwarm
+  const podRows = (showGoal ? 1 : 0) + (showApprovals ? 1 : 0) + (showTasks && !taskHoverReveal ? 1 : 0) + (showSwarm ? 1 : 0)
   // The island pads the transcript so its pod does not cover the first message.
   useEffect(() => {
-    if (podRows > 0) document.body.dataset.btGoal = podRows > 1 ? '2' : ''
+    if (podRows > 0) document.body.dataset.btGoal = podRows > 1 ? String(podRows) : ''
     else delete document.body.dataset.btGoal
     return () => { delete document.body.dataset.btGoal }
   }, [podRows])
@@ -212,7 +217,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       h('span', null, activeTasks.length))
     : null
   return h('div', { className: 'bt-head' },
-    showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: standaloneApprovals.length, taskPod, taskOpen: taskDeckOpen, taskCount: activeTasks.length, taskHoverReveal, taskBadge, roomWork, roster, actions, pill }) : pill,
+    showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: standaloneApprovals.length, taskPod, taskOpen: taskDeckOpen, taskCount: activeTasks.length, taskHoverReveal, taskBadge, swarmPod: showSwarm ? h(SwarmIslandPod, { swarms: chatSwarms, targetId: sessionId, actions }) : null, roomWork, roster, actions, pill }) : pill,
     !away && PendingLearning ? h(PendingLearning, { key: sessionId, sessionId, useRoster, actions }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away

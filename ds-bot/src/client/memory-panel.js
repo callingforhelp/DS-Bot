@@ -207,8 +207,13 @@ function TidyNote({ tidy, undo }) {
     h('ul', null, tidy.items.map((item, at) => h('li', { key: at }, item.text))))
 }
 
-function Entries({ owner, view, remove, pin, layer, openMove, undoTidy, onProvenance, searchHits, searching, searchQuery }) {
-  const filtered = searchQuery?.trim() && Array.isArray(searchHits) ? searchHits : view.entries
+export function filterMemoryEntries(entries, query) {
+  const wanted = query.trim().toLowerCase()
+  return wanted ? entries.filter(entry => `${entry.text} ${entry.topic ?? ''}`.toLowerCase().includes(wanted)) : entries
+}
+
+function Entries({ owner, view, remove, pin, layer, openMove, undoTidy, searchQuery = '' }) {
+  const filtered = filterMemoryEntries(view.entries, searchQuery)
   const groups = groupEntries(filtered)
   const sections = owner.group
     ? [{ scope: 'group', title: t('Group memory'), hint: t('Only its members read it'), size: view.sizes.group }]
@@ -217,7 +222,6 @@ function Entries({ owner, view, remove, pin, layer, openMove, undoTidy, onProven
         { scope: 'team', title: t('Team memory'), hint: t('Every Bot reads it'), size: view.sizes.team },
       ]
   return h('div', { className: 'bt-mem-entries' },
-    searching ? h('div', { className: 'bt-mem-none' }, t('Searching…')) : null,
     view.tidy ? h(TidyNote, { tidy: view.tidy, undo: undoTidy }) : null,
     sections.map(section => h('section', { key: section.scope, className: 'bt-mem-section' },
       h('div', { className: 'bt-mem-section-head' },
@@ -227,8 +231,8 @@ function Entries({ owner, view, remove, pin, layer, openMove, undoTidy, onProven
       groups.some(group => group.scope === section.scope)
         ? groups.filter(group => group.scope === section.scope).map(group => h(Fragment, { key: group.key },
             group.topic ? h('div', { className: 'bt-mem-topic' }, group.topic) : null,
-            h('ul', { className: 'bt-mem-list' }, group.entries.map(entry => h(EntryRow, { key: `${entry.topic ?? ''}:${entry.text}`, entry, remove, pin, layer, openMove, onProvenance })))))
-        : h('div', { className: 'bt-mem-none' }, t('Nothing saved yet')))))
+            h('ul', { className: 'bt-mem-list' }, group.entries.map(entry => h(EntryRow, { key: `${entry.topic ?? ''}:${entry.text}`, entry, remove, pin, layer, openMove })))))
+        : h('div', { className: 'bt-mem-none' }, searchQuery.trim() ? t('No matching entries') : t('Nothing saved yet')))))
 }
 
 function changeLine(change) {
@@ -361,9 +365,73 @@ function useNow(every) {
   return now
 }
 
+export function MemoryModeControl({ owner, actions }) {
+  const [mode, setMode] = useState(null)
+  const [busy, setBusy] = useState(true)
+  const [error, setError] = useState('')
+  const read = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await actions.memoryModeFor(owner.id)
+      if (!MEMORY_MODES.includes(result?.mode)) throw new Error(t('Memory mode unavailable'))
+      setMode(result.mode)
+    } catch (failure) { setError(failure?.message ?? String(failure)) }
+    finally { setBusy(false) }
+  }
+  useEffect(() => { void read() }, [owner.id])
+  const change = async event => {
+    const next = event.target.value
+    if (busy || !MEMORY_MODES.includes(next)) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await actions.memoryModeFor(owner.id, next)
+      if (!MEMORY_MODES.includes(result?.mode)) throw new Error(t('Memory mode unavailable'))
+      setMode(result.mode)
+    } catch (failure) { setError(failure?.message ?? String(failure)) }
+    finally { setBusy(false) }
+  }
+  return h('div', { className: 'bt-mem-mode' },
+    h('label', null, t('Default memory mode'), ' ', h('select', {
+      value: mode ?? '', disabled: busy || mode === null, onChange: change,
+    }, mode === null ? h('option', { value: '' }, t('Unavailable')) : null,
+    MEMORY_MODES.map(item => h('option', { key: item, value: item }, memoryModeLabel(item))))),
+    h('small', null, t('On: recall and save. Silent: save only. Incognito: recall only. Off: neither. Conversation overrides take precedence; existing saved entries remain available to manage.')),
+    error ? h('div', { role: 'alert', className: 'bt-error' }, hostText(error), ' ', h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: read }, t('Try again'))) : null)
+}
+
+export function IndexedMemorySearch({ owner, actions, query }) {
+  const [result, setResult] = useState(null)
+  const ticket = useRef(0)
+  useEffect(() => { ticket.current++; setResult(null); return () => { ticket.current++ } }, [query, owner.id])
+  const run = async () => {
+    const q = query.trim()
+    if (!q) return
+    const request = ++ticket.current
+    setResult({ query: q, pending: true })
+    try {
+      const response = await actions.memorySearch(owner.id, q, { limit: 20 })
+      if (!Array.isArray(response?.hits)) throw new Error(t('Memory search unavailable'))
+      if (request === ticket.current) setResult({ query: q, hits: response.hits })
+    } catch (failure) {
+      if (request === ticket.current) setResult({ query: q, error: failure?.message ?? String(failure) })
+    }
+  }
+  const current = result?.query === query.trim() ? result : null
+  return h('div', { className: 'bt-mem-indexed' },
+    h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: !query.trim() || current?.pending, onClick: run }, t('Search indexed memory')),
+    current?.pending ? h('p', { role: 'status' }, t('Searching…')) : null,
+    current?.error ? h('p', { role: 'alert', className: 'bt-error' }, hostText(current.error)) : null,
+    current?.hits ? h('div', { role: 'status' },
+      current.hits.length === 0 ? h('p', null, t('No matching indexed results')) : h('ul', { className: 'bt-mem-list' }, current.hits.map(hit => h('li', { key: hit.id, className: 'bt-mem-entry' },
+        h('div', { className: 'bt-mem-entry-copy' }, h('strong', null, hit.title || hit.topic || hit.kind), h('span', { className: 'bt-mem-entry-text' }, hit.snippet), h('small', null, hit.kind)))))) : null)
+}
+
 export function MemoryDialog({ owner, actions, leaving = false }) {
   const { view, error, load, show } = useMemoryView(owner.id, actions)
   const [page, setPage] = useState('summary')
+  const [searchQuery, setSearchQuery] = useState('')
   const [menu, setMenu] = useState(false)
   const [menuShown, menuLeaving] = useLinger(menu, MENU_EXIT_MS)
   const [moving, setMoving] = useState(null)
@@ -405,7 +473,7 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
   const regenerate = () => { setMenu(false); setPage('summary'); void load({ regenerate: true }) }
   const openEntries = () => { setMenu(false); setPage('entries') }
   const openHistory = () => { setMenu(false); setPage('history') }
-  const backToSummary = () => { setPage('summary'); void load({ summarize: true }) }
+  const backToSummary = () => { setSearchQuery(''); setPage('summary'); void load({ summarize: true }) }
   const remove = async (entry) => {
     try {
       show(await actions.memoryForget(owner.id, entry))
@@ -495,10 +563,16 @@ export function MemoryDialog({ owner, actions, leaving = false }) {
             h('span', { className: 'bt-menu-label' }, t('Change history'))),
           h('button', { type: 'button', role: 'menuitem', disabled: count === 0 || view?.summarizing, onClick: regenerate },
             h('span', { className: 'bt-menu-label' }, t('Regenerate summary')))) : null),
+      h('div', { className: 'bt-mem-toolbar' },
+        h('input', { type: 'search', className: 'bt-mem-search', value: searchQuery,
+          placeholder: t('Search saved entries…'), 'aria-label': t('Search saved entries'),
+          onChange: event => { setSearchQuery(event.target.value); setPage('entries') } }),
+        typeof actions.memoryModeFor === 'function' ? h(MemoryModeControl, { key: owner.id, owner, actions }) : null),
       h('div', { className: 'bt-mem-body' },
         error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, hostText(error)) : null,
         view === null ? (error ? null : h(Skeleton))
-          : page === 'entries' ? h(Entries, { owner, view, remove, pin, layer, openMove, undoTidy })
+          : page === 'entries' ? h(Fragment, null, h(Entries, { owner, view, remove, pin, layer, openMove, undoTidy, searchQuery }),
+              searchQuery.trim() && typeof actions.memorySearch === 'function' ? h(IndexedMemorySearch, { key: owner.id, owner, actions, query: searchQuery }) : null)
             : page === 'history' ? h(History, { owner, actions, undo, now })
               : h(Summary, { owner, view, regenerate })),
       h('div', { className: 'bt-mem-foot' },

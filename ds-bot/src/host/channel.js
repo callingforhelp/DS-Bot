@@ -1025,9 +1025,15 @@ export function install(rt) {
         case 'artifact-save':
         case 'artifact-delete':
         case 'artifact-get':
-        case 'artifact-list':
+        case 'artifact-list': {
           await rt.load()
-          return ok(await rt.artifactEndpoint(endpoint, body))
+          const method = endpoint === 'artifact-save' ? 'PUT' : endpoint === 'artifact-delete' ? 'DELETE' : 'GET'
+          const slug = endpoint === 'artifact-list' ? undefined : body.slug ?? body.id
+          if ((endpoint === 'artifact-get' || endpoint === 'artifact-delete') && !slug) throw invalid('Choose an artifact')
+          const result = await rt.artifactEndpoint({ method, slug, body })
+          if (result.status >= 400) throw Object.assign(new Error(result.body.error), { code: result.body.code ?? 'bot/invalid' })
+          return ok(result.body)
+        }
         case 'swarm-create':
         case 'swarm-post':
         case 'swarm-read':

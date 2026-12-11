@@ -3,7 +3,7 @@ import { ChevronDownIcon } from './icons.js'
 import { SPRING_TAP, useMorph } from './motion.js'
 import { TaskReaderView } from './bot-tasks.js'
 import { sendsOnEnter, isImeComposing } from './enter-key.js'
-import { relativeShort } from './text.js'
+import { currentPart, relativeShort } from './text.js'
 import { hostText, t } from './i18n.js'
 import {
   BOARD_POLL_MS,
@@ -78,6 +78,41 @@ export function SwarmIslandPod({ swarms = [], targetId, actions }) {
   h('span', { className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon)))
 }
 
+export function SwarmDetails({ bot, sessionId, roster, actions }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const pending = useRef(false)
+  const coordinatorSessionId = currentPart(bot)
+  const swarms = swarmsForSession(roster.swarms, coordinatorSessionId, bot.id)
+  if (!actions.openSwarm || (swarms.length === 0 && (roster.readOnly || !actions.swarmCreate))) return null
+  const start = async () => {
+    if (pending.current || roster.readOnly || swarms.length > 0) return
+    pending.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const result = await actions.swarmCreate({ sessionId: coordinatorSessionId, ownerBotId: bot.id, title: bot.name })
+      if (!result?.swarm?.id) throw new Error(result?.error ?? t('Unable to start swarm.'))
+      actions.openSwarm(sessionId, result.swarm.id)
+    } catch (failure) {
+      setError(hostText(failure?.message ?? String(failure)))
+    } finally {
+      pending.current = false
+      setBusy(false)
+    }
+  }
+  return h('div', null,
+    h('div', { className: 'bt-section-title' }, t('Swarms')),
+    ...swarms.map(swarm => h('button', {
+      key: swarm.id, type: 'button', className: 'bt-kv bt-drawer-swarm-row',
+      onClick: () => actions.openSwarm(sessionId, swarm.id),
+    }, h('span', null, swarm.title ?? t('Swarm')), h('span', { className: 'bt-chip' }, t('Open')))),
+    !roster.readOnly && swarms.length === 0 ? h('button', {
+      type: 'button', className: 'bt-kv bt-drawer-swarm-row', disabled: busy, onClick: start,
+    }, h('span', null, t('Swarm')), h('span', { className: 'bt-chip' }, t('Start'))) : null,
+    error ? h('div', { className: 'bt-swarm-error', role: 'alert' }, error) : null)
+}
+
 function PostText({ text, onJump }) {
   return h('span', { className: 'bt-swarm-text' }, postParts(text).map((part, index) => {
     if (part.type === 'mention') return h('span', { key: index, className: 'bt-swarm-mention' }, part.value)
@@ -138,7 +173,7 @@ function Inspector({ swarm, worker, roster, actions }) {
   const bot = worker.botId ? roster.byId?.[worker.botId] : undefined
   const task = bot && worker.taskId ? (bot.tasks ?? []).find(item => item?.id === worker.taskId) : undefined
   return h('div', { className: 'bt-swarm-inspect' },
-    isQuotaWorker(worker) ? h(ModelSwitcher, { swarm, worker, actions }) : null,
+    !roster.readOnly && isQuotaWorker(worker) ? h(ModelSwitcher, { swarm, worker, actions }) : null,
     bot && task
       ? h('div', { className: 'bt-swarm-reader' }, h(TaskReaderView, { bot, task, actions }))
       : h('div', { className: 'bt-swarm-empty' }, t('No transcript for this member yet.')))
@@ -199,10 +234,11 @@ export function SwarmBoardPanel({ swarmId, roster, actions }) {
 
   if (!swarm) return h('div', { className: 'bt-swarm-empty' }, t('This swarm is gone.'))
 
+  const readOnly = Boolean(roster.readOnly)
   const closed = swarm.status === 'closed' || swarm.closed === true
   const send = async () => {
     const text = draft.trim()
-    if (text === '' || busy) return
+    if (readOnly || text === '' || busy) return
     setBusy(true)
     setError('')
     try {
@@ -216,7 +252,7 @@ export function SwarmBoardPanel({ swarmId, roster, actions }) {
     }
   }
   const closeAndIngest = async () => {
-    if (closing) return
+    if (readOnly || closing) return
     setClosing(true)
     setError('')
     try { await actions.closeSwarm(swarmId) } catch (err) { setError(hostText(err?.message ?? String(err))) } finally { setClosing(false) }
@@ -228,8 +264,9 @@ export function SwarmBoardPanel({ swarmId, roster, actions }) {
     h('div', { className: 'bt-swarm-head' },
       h('div', { className: 'bt-swarm-title' },
         h('span', { className: 'bt-swarm-name' }, swarm.title ?? t('Swarm')),
-        h('span', { className: 'bt-swarm-sub' }, closed ? t('Closed') : swarmPodLabel(counts))),
-      closed ? null : h('button', {
+        h('span', { className: 'bt-swarm-sub' }, closed ? t('Closed') : swarmPodLabel(counts)),
+      swarm.defaultWorkerModel ? h('span', { className: 'bt-swarm-sub' }, t('Default worker model: {model}', { model: modelText(swarm.defaultWorkerModel) })) : null),
+      closed || readOnly ? null : h('button', {
         type: 'button', className: 'bt-swarm-close', disabled: closing, onClick: closeAndIngest,
       }, closing ? t('Closing…') : t('Close & Ingest Swarm'))),
     h(Roster, { swarm, selected: member, onSelect: setMember }),
@@ -257,7 +294,7 @@ export function SwarmBoardPanel({ swarmId, roster, actions }) {
                       post.at ? h('span', { className: 'bt-swarm-at' }, relativeShort(post.at)) : null),
                     h(PostText, { text: post.text, onJump: jump })))
               })),
-          closed ? null : h('div', { className: 'bt-swarm-composer' },
+          closed || readOnly ? null : h('div', { className: 'bt-swarm-composer' },
             h('textarea', {
               className: 'bt-swarm-input', rows: 2, value: draft, placeholder: t('Post to the swarm. Use @name to wake someone.'),
               'aria-label': t('Post to the swarm'), onChange: event => setDraft(event.target.value),
@@ -270,6 +307,9 @@ export function SwarmBoardPanel({ swarmId, roster, actions }) {
 }
 
 export const SWARM_CSS = `
+.bt-drawer-swarm-row{width:100%;text-align:left;cursor:pointer;background:transparent;border:0;color:inherit;font:inherit}
+.bt-drawer-swarm-row:disabled{cursor:default;opacity:.6}
+.bt-drawer-swarm-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-swarm-dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--bt-ink-3);transition:background-color .14s ease,box-shadow .14s ease}
 .bt-swarm-dot[data-state=working]{background:var(--bt-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--bt-accent) 18%,transparent)}
 .bt-swarm-dot[data-state=waiting]{background:var(--bt-green)}

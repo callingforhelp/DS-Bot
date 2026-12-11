@@ -432,3 +432,61 @@ test('full-window modal layers keep a top drag strip in frameless windows while 
   assert.match(css, /:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-mem::before\{[^}]*-webkit-app-region:drag/)
   assert.match(css, /:is\(html\[data-windows-titlebar\],html\[data-platform=darwin\]\):not\(\[data-fullscreen\]\) \.bt-mem-layer\[data-leaving\] \.bt-mem::before\{-webkit-app-region:initial;app-region:initial\}/)
 })
+
+test('compact voice mode hides the composer container, pads the scroll column, and degrades glass cleanly', () => {
+  const { window, module } = bench([])
+  const { SHELL_CSS, CONVERSATION_CSS, botOwnCss } = module.exports
+  const { document } = window
+
+  const convStyle = document.createElement('style')
+  convStyle.textContent = CONVERSATION_CSS
+  document.head.appendChild(convStyle)
+  const convRules = [...convStyle.sheet.cssRules]
+  const hideComposer = convRules.find(r => r.selectorText === 'body[data-bt-voice="compact"] [class*="_root"]:has(> [data-composer-card])')
+  assert.ok(hideComposer, 'composer container is hidden when compact voice bar is active')
+  assert.equal(hideComposer.style.getPropertyValue('display'), 'none')
+  assert.equal(hideComposer.style.getPropertyPriority('display'), 'important')
+
+  const padScroll = convRules.find(r => r.selectorText === 'body[data-bt-voice="compact"] [class*="_scroll"]:has(> [class*="_column"])')
+  assert.ok(padScroll, 'scroll column receives bottom clearance in compact voice mode')
+  assert.match(CONVERSATION_CSS, /body\[data-bt-voice="compact"\] \[class\*="_scroll"\]:has\(> \[class\*="_column"\]\)\{padding-bottom:calc\(var\(--bt-voice-clearance,88px\) \+ env\(safe-area-inset-bottom,0px\)\)!important\}/)
+
+  const padAwayScroll = convRules.find(r => r.selectorText === 'body[data-bt-voice-away="compact"] [class*="_scroll"]:has(> [class*="_column"])')
+  assert.ok(padAwayScroll, 'destination scroll column receives bottom clearance above lifted voice bar')
+  assert.match(CONVERSATION_CSS, /body\[data-bt-voice-away="compact"\] \[class\*="_scroll"\]:has\(> \[class\*="_column"\]\)\{padding-bottom:calc\(var\(--bt-voice-away-h,72px\) \+ 8px\)!important\}/)
+
+  const toBottom = convRules.find(r => r.selectorText === 'body[data-bt-voice="compact"] [data-conversation-scroll] [class*="_toBottomSlot"]')
+  assert.ok(toBottom, 'jump-to-bottom control clears the compact voice bar in own chat')
+  assert.match(CONVERSATION_CSS, /body\[data-bt-voice="compact"\] \[data-conversation-scroll\] \[class\*="_toBottomSlot"\]\{bottom:calc\(var\(--bt-voice-clearance,88px\) \+ env\(safe-area-inset-bottom,0px\)\)!important\}/)
+
+  const toBottomAway = convRules.find(r => r.selectorText === 'body[data-bt-voice-away="compact"] [data-conversation-scroll] [class*="_toBottomSlot"]')
+  assert.ok(toBottomAway, 'jump-to-bottom control clears the lifted compact voice bar in destination chat')
+  assert.match(CONVERSATION_CSS, /body\[data-bt-voice-away="compact"\] \[data-conversation-scroll\] \[class\*="_toBottomSlot"\]\{bottom:calc\(var\(--dsh-composer-height,152px\) \+ var\(--bt-voice-away-h,72px\)\)!important\}/)
+
+  const newsAway = convRules.find(r => r.selectorText === 'body[data-bt-voice-away="compact"] .bt-news[data-direction=down]')
+  assert.ok(newsAway, 'new messages pill clears the lifted compact voice bar in destination chat')
+  assert.match(CONVERSATION_CSS, /body\[data-bt-voice-away="compact"\] \.bt-news\[data-direction=down\]\{margin-bottom:calc\(var\(--bt-voice-away-h,72px\) - 8px\)\}/)
+
+  // Host conversation overrides stay out of botOwnCss so Agent mode never inherits them.
+  const convOwn = botOwnCss(CONVERSATION_CSS)
+  assert.equal(convOwn.includes('[class*="_root"]'), false)
+  assert.equal(convOwn.includes('[class*="_scroll"]'), false)
+  assert.equal(convOwn.includes('[class*="_toBottomSlot"]'), false)
+
+  // Shell CSS defines the compact bar using glass tokens, composer alignment, overlay panel clearance, narrow container layout, touch/effects degradation, and focus rings.
+  assert.match(SHELL_CSS, /\.bt-voice-compact-wrap\{position:fixed;bottom:0;z-index:45;pointer-events:none;container-type:inline-size;container-name:bt-voice-bar;/)
+  assert.match(SHELL_CSS, /\.bt-voice-compact-wrap\[data-dragging\]\{transition:none\}/)
+  assert.match(SHELL_CSS, /\.bt-voice-compact-wrap\[data-away\]\{padding-bottom:8px\}/)
+  assert.match(SHELL_CSS, /body\[data-bt-voice-bar="compact"\] \.bt-panel\[data-overlay\]\{padding-bottom:calc\(var\(--bt-voice-clearance,88px\) \+ env\(safe-area-inset-bottom,0px\)\)\}/)
+  assert.match(SHELL_CSS, /\.bt-voice-compact\{pointer-events:auto;width:100%;max-width:min\(992px,100%\);min-height:56px;/)
+  assert.match(SHELL_CSS, /\.bt-voice-compact\{[^}]*background:var\(--bt-glass-bg\)[^}]*border:\.5px solid var\(--bt-glass-rim\);box-shadow:var\(--bt-glass-shadow\)/)
+  assert.match(SHELL_CSS, /\.bt-voice-compact-mid\{flex:1;min-width:0;overflow:hidden;/)
+  assert.match(SHELL_CSS, /\.bt-voice-compact-status\{[^}]*flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis\}/)
+  assert.match(SHELL_CSS, /\.bt-voice-compact-setup\{[^}]*max-width:100%;[^}]*overflow:hidden;text-overflow:ellipsis;/)
+  assert.match(SHELL_CSS, /@media \(max-width:640px\)\{\.bt-voice-compact-meta\{display:none\}\}/)
+  assert.match(SHELL_CSS, /@container bt-voice-bar \(max-width:520px\)\{\.bt-voice-compact-meta\{display:none\}\}/)
+  assert.match(SHELL_CSS, /@container bt-voice-bar \(max-width:400px\)\{\.bt-voice-compact\{flex-wrap:wrap;[^}]*\}\.bt-voice-compact-orb\{[^}]*order:1\}\.bt-voice-compact-actions\{order:2;margin-left:auto;[^}]*\}.*?\.bt-voice-compact-mid\{order:3;flex:1 0 100%;width:100%\}/)
+  assert.match(SHELL_CSS, /@media \(hover:none\)\{\.bt-voice-compact\{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:var\(--bt-card\)!important\}\}/)
+  assert.match(SHELL_CSS, /body:is\(\[data-bt-effects=reduced\],\[data-bt-effects=off\],\[data-bt-os=windows\]\) :is\([^)]*\.bt-voice-compact[^)]*\)\{-webkit-backdrop-filter:none!important;backdrop-filter:none!important\}/)
+  assert.match(SHELL_CSS, /:is\([^)]*\.bt-voice-btn,\.bt-voice-setup,\.bt-voice-compact-setup[^)]*\):focus-visible\{outline:2px solid var\(--bt-accent\);outline-offset:2px\}/)
+})

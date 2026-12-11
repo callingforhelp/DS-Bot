@@ -3,6 +3,7 @@ import { PlusIcon } from './icons.js'
 import { t } from './i18n.js'
 import { Segmented } from './motion.js'
 import { SelectMenu } from './select-menu.js'
+import { ArtifactLibrary } from './artifact-library.js'
 
 const blank = () => ({ name: '', kind: 'mcp', description: '', transport: 'stdio', command: '', argsText: '', envText: '{}', url: '', headersText: '{}', content: '', items: [] })
 const parseMap = (text, label) => {
@@ -130,6 +131,7 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming }) {
 
 export function CapabilitiesPage({ roster, actions, run }) {
   const items = [...(roster.capabilities ?? [])].sort((a, b) => a.name.localeCompare(b.name))
+  const [tab, setTab] = useState('capabilities')
   const [draft, setDraft] = useState(null)
   const [confirming, setConfirming] = useState('')
   useEffect(() => {
@@ -152,7 +154,12 @@ export function CapabilitiesPage({ roster, actions, run }) {
     setConfirming('')
     void run(actions.deleteCapability(item.name))
   }
-  return h('section', { className: 'bt-set-section' },
+  const tabs = h(Segmented, { label: t('Shared library'), value: tab },
+    [['capabilities', 'Shared capabilities'], ['artifacts', 'Artifacts']].map(([value, label]) => h('button', {
+      key: value, type: 'button', 'aria-pressed': tab === value, onClick: () => { setTab(value); setConfirming('') },
+    }, t(label))))
+  if (tab === 'artifacts') return h('section', { className: 'bt-set-section' }, tabs, h(ArtifactLibrary, { roster, actions }))
+  return h('section', { className: 'bt-set-section' }, tabs,
     h('div', { className: 'bt-la-sec-head' },
       h('h3', null, t('Shared capabilities')),
       draft ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-tour': 'cap-add', onClick: startNew }, h(PlusIcon), t('Add capability'))),

@@ -316,3 +316,27 @@ test('a group chat header mounts the approval bar in the top island and answers 
   const taskCards = findAll(withBackground, node => node.props?.className === 'bt-task-focus-card')
   assert.ok(taskCards.every(card => !JSON.stringify(card).includes('ap-front')), 'the foreground request is not duplicated in the task deck')
 })
+
+
+test('the header exposes only the current Bot’s live swarms and opens its board', () => {
+  const opened = []
+  const ownRoster = { ...roster, byId: { a: { id: 'chief', name: 'Chief', sessionId: 'a' } }, swarms: {
+    live: { id: 'live', ownerSessionId: 'a', status: 'active', members: [{ name: 'worker', status: 'working' }] },
+    other: { id: 'other', ownerBotId: 'other', status: 'active' },
+    closed: { id: 'closed', ownerBotId: 'chief', status: 'closed' },
+  } }
+  const render = (navigation = {}) => header({ openSwarm: (...args) => opened.push(args) }, { useRoster: hook(ownRoster), ...navigation })
+  const island = render().children[0]
+  const pod = island.props.swarmPod
+  assert.equal(pod.props.swarms.length, 1)
+  assert.equal(pod.props.swarms[0].id, 'live')
+  assert.equal(island.props.approvalPod, null)
+  const islandContent = island.type(island.props)
+  assert.ok(islandContent.children.some(child => child?.children?.includes(pod)), 'the island renders the swarm pod')
+  const button = pod.type(pod.props)
+  assert.equal(button.props['aria-label'], '1 working · 0 waiting · 0 quota')
+  button.props.onClick()
+  assert.deepEqual(opened, [['a', 'live']])
+  const away = render({ useStore: hook({ view: 'other' }), useConversationViews: hook([{ id: 'other' }]), selectView() {} })
+  assert.equal(away.children[0].props.swarmPod, undefined)
+})

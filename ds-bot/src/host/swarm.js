@@ -20,6 +20,7 @@ export const QUOTA_CODES = new Set(['429', 'QUOTA', 'ACCOUNT_QUOTA', 'LOCAL_AGEN
 export const QUOTA_TTL_MS = 10 * 60_000
 export const STATUSES = ['working', 'waiting', 'stopped', 'killed']
 const WORKSPACES = ['inherit', 'share', 'branch']
+const DEFAULT_WORKER_MODEL = { provider: 'sub2api-codex', model: 'sub2api/codex' }
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/i
 const WAKE_TEXT_MAX = 1500
 const SHA = /\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/g
@@ -166,9 +167,11 @@ export function install(rt) {
     const held = owners.get(coordinatorSessionId)
     if (held !== undefined) return state.swarms[held.swarmId]
     const id = randomUUID()
+    const hasDefault = listModelsWithQuota().some(({ provider, model }) => provider === DEFAULT_WORKER_MODEL.provider && model === DEFAULT_WORKER_MODEL.model)
     const swarm = {
       id, title: String(title ?? 'swarm').slice(0, 80) || 'swarm', coordinatorSessionId, ...(ownerBotId === undefined ? {} : { ownerBotId }),
       createdAt: now(), hops: 0, members: {},
+      ...(hasDefault ? { defaultWorkerModel: { ...DEFAULT_WORKER_MODEL } } : {}),
     }
     swarm.members[name] = { name, sessionId: coordinatorSessionId, role: 'coordinator', addedBy: 'user', status: 'working', since: now(), lastPostSeq: 0, workspace: 'inherit' }
     state.swarms[id] = swarm
@@ -194,6 +197,7 @@ export function install(rt) {
     const count = slices?.length ?? (Number.isInteger(n) && n > 0 ? n : 1)
     if (count > 12) throw new Error('At most 12 members at once')
     const names = memberNames(swarm, name, count)
+    const workerModel = model === undefined ? swarm.defaultWorkerModel : model
     const added = []
     for (const [at, memberName] of names.entries()) {
       let tree
@@ -211,13 +215,13 @@ export function install(rt) {
       }
       const member = {
         name: memberName, sessionId: started.sessionId, role: 'worker', addedBy: caller, status: 'waiting', since: now(), lastPostSeq: 0, workspace,
-        warm: started.warm, ...(model === undefined ? {} : { model }),
+        warm: started.warm, ...(workerModel === undefined ? {} : { model: workerModel }),
         ...(tree === undefined ? {} : { worktree: tree.path, repo: tree.repo, ...(tree.branch === undefined ? {} : { branch: tree.branch }) }),
       }
       swarm.members[memberName] = member
       register(swarm, member)
       if (tree !== undefined) await Promise.resolve(rt.preauthorizeDir?.(member.sessionId, tree.path)).catch(error => warn('ds-bot: swarm folder not pre-authorized: %s', error))
-      if (model !== undefined && typeof model === 'object') await rt.selectSessionModel?.(member.sessionId, model, { force: true })
+      if (workerModel !== undefined && typeof workerModel === 'object') await rt.selectSessionModel?.(member.sessionId, workerModel, { force: true })
       const intro = [
         slices === undefined ? brief.trim() : `${brief.trim()}\n\nYour slice: ${slices[at]}`,
         started.warm ? '' : await coldStartContext(member, swarm),
@@ -249,6 +253,7 @@ export function install(rt) {
       closed: swarm.closed === true, dormant: swarm.dormant === true, halted: swarm.halted === true, hops: swarm.hops ?? 0,
       ownerSessionId: swarm.coordinatorSessionId,
       ownerBotId: swarm.ownerBotId ?? null,
+      ...(swarm.defaultWorkerModel === undefined ? {} : { defaultWorkerModel: swarm.defaultWorkerModel }),
       createdAt: swarm.createdAt,
       updatedAt: swarm.lastPostAt ?? swarm.createdAt,
       members: Object.values(swarm.members).map(member => ({

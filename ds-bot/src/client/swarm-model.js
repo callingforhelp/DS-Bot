@@ -21,9 +21,9 @@ export function swarmCounts(swarm) {
 
 export const isLiveSwarm = swarm => swarm !== undefined && swarm !== null && swarm.status !== 'closed' && swarm.closed !== true
 
-export function swarmsForSession(swarms, sessionId) {
+export function swarmsForSession(swarms, sessionId, ownerBotId = sessionId) {
   return Object.values(swarms ?? {})
-    .filter(swarm => isLiveSwarm(swarm) && (sessionId === undefined || swarm.ownerSessionId === sessionId || swarm.sessionId === sessionId || swarm.ownerBotId === sessionId))
+    .filter(swarm => isLiveSwarm(swarm) && (sessionId === undefined || swarm.ownerSessionId === sessionId || swarm.sessionId === sessionId || swarm.ownerBotId === ownerBotId))
     .sort((a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0))
 }
 

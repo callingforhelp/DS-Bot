@@ -45,7 +45,7 @@ export function install(rt) {
       action: { type: 'string', required: true, enum: ['start', 'status', 'models', 'add', 'model', 'kill', 'title', 'channel'], description: 'What to do: start, status, models, add, model, kill, title, channel' },
       name: { type: 'string', description: 'Member or channel name (short, lowercase, no spaces)' },
       brief: { type: 'string', description: 'For add: the worker assignment (what it owns, what done looks like)' },
-      model: { type: 'object', additionalProperties: true, description: 'For add and model: { provider, model, reasoningEffort }' },
+      model: { type: 'object', additionalProperties: true, description: 'For add and model: { provider, model, reasoningEffort }. Omit for add to use the swarm default (if configured).' },
       n: { type: 'integer', description: 'For add: number of copies to spawn (name-1..name-n)' },
       tasks: { type: 'array', items: { type: 'string' }, description: 'For add: slice targets, one worker per slice' },
       fork: { type: 'string', description: 'For add: member name to fork conversation history from ("coordinator" or worker name)' },
