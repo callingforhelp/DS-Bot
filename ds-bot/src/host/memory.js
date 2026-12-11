@@ -3161,6 +3161,13 @@ export function install(rt) {
     if (endpoint === 'memory-history') return memoryHistory(body)
     if (endpoint === 'memory-restore') return memoryRestore(body)
     if (endpoint === 'memory-mode') {
+      if (body.botId != null || body.roomId != null) {
+        const panel = panelOf(body)
+        const scope = panel.group ? 'room' : 'bot'
+        const owner = panel.group ? rt.roomOf(panel.id) : rt.botOf(panel.id)
+        if (body.mode !== undefined) return rt.setMemoryMode({ scope, id: panel.id, mode: body.mode })
+        return { scope, id: panel.id, mode: rt.normalizeMemoryMode(owner.memoryMode ?? state.prefs?.memoryMode) }
+      }
       const sessionId = String(body.sessionId ?? '').trim()
       if (sessionId === '') throw new Error('sessionId is required')
       if (body.mode !== undefined) {

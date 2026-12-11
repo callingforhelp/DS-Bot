@@ -130,6 +130,9 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     typeof actions.saveSection === 'function'
       ? { key: 'cmd:section', icon: h(FolderIcon), title: t('New section'), run: () => Promise.resolve(actions.saveSection({})).then((sec) => { if (sec?.id) actions.beginSectionRename?.(sec.id) }) }
       : null,
+    !inAgentMode && activeBotId && typeof actions.openMemory === 'function'
+      ? { key: 'cmd:memory', icon: h(SearchIcon), title: t('Search memory'), run: () => actions.openMemory(activeBotId) }
+      : null,
     { key: 'cmd:settings', icon: h(GearIcon), title: t('Settings'), run: () => actions.openSettings('overview'), shortcut: 'settings' },
     typeof actions.openShortcuts === 'function'
       ? { key: 'cmd:shortcuts', icon: h(KeyboardIcon), title: t('Keyboard shortcuts'), shortcut: 'shortcuts', run: () => actions.openShortcuts() }

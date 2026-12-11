@@ -3494,3 +3494,37 @@ test('backfill still reads archived parts when the current group Session is gone
   assert.deepEqual(JSON.parse(read('reviewed.json')), { 'group:r1': 80 })
   assert.deepEqual(warnings.filter(line => line.includes('left its log')), [])
 })
+
+
+test('memory panel default modes are scoped, persistent, and do not change other owners', async t => {
+  const env = start({ config: { disableAutoEmbed: true } })
+  t.after(env.stop)
+  const mode = async payload => (await env.call('memory-mode', payload)).value
+  assert.equal((await mode({ botId: 'b2' })).mode, 'on')
+  assert.equal((await mode({ botId: 'b2', mode: 'incognito' })).mode, 'incognito')
+  assert.equal((await mode({ roomId: 'r1', mode: 'silent' })).mode, 'silent')
+  assert.equal((await mode({ botId: 'b3' })).mode, 'on')
+  assert.equal((await mode({ botId: 'b2' })).mode, 'incognito')
+  assert.equal(env.rt.canWriteMemory({ botId: 'b2' }), false)
+  assert.equal(env.rt.canInjectMemory({ roomId: 'r1' }), false)
+  const saved = JSON.parse(readFileSync(join(env.home, 'state.json'), 'utf8'))
+  assert.equal(saved.bots.b2.memoryMode, 'incognito')
+  assert.equal(saved.rooms.r1.memoryMode, 'silent')
+  assert.notEqual(saved.bots.b3.memoryMode, 'incognito')
+  assert.equal((await env.call('memory-mode', { botId: 'b2', mode: 'bogus' })).value, undefined)
+  assert.equal((await mode({ botId: 'b2' })).mode, 'incognito')
+  assert.equal((await env.call('memory-mode', { botId: 'unknown', mode: 'on' })).value, undefined)
+})
+
+
+test('indexed memory panel searches do not display another owner’s private records', async t => {
+  const env = start({ config: { disableAutoEmbed: true } })
+  t.after(env.stop)
+  await env.rt.load()
+  for (const [id, botId, privateDoc] of [['own', 'b2', false], ['other', 'b3', true]]) {
+    env.rt.memoryIndexUpsert({ id: `fixture:${id}`, kind: 'memory', scopeKey: `bot:${botId}`, botId,
+      title: 'Orchid search fixture', body: 'Orchid search fixture', isPrivate: privateDoc })
+  }
+  const response = await env.call('memory-search', { botId: 'b2', query: 'Orchid', limit: 20 })
+  assert.deepEqual(response.value.hits.map(hit => hit.id), ['fixture:own'])
+})

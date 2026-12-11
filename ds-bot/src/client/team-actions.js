@@ -520,11 +520,15 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     memorySearch: (id, query, flags = {}) => call('memory-search', { ...memoryOf(id), query, ...flags }),
     memoryProvenance: (id, ref) => call('memory-provenance', { ...memoryOf(id), ...ref }),
     setMemoryMode: (sessionId, mode) => after(call('memory-mode', { sessionId, mode })),
+    memoryModeFor: (id, mode) => mode === undefined
+      ? call('memory-mode', memoryOf(id))
+      : after(call('memory-mode', { ...memoryOf(id), mode })),
     memoryImport: (id, source) => after(call('memory-import', { ...memoryOf(id), ...source })),
     memoryTakeover: (id, source) => after(call('memory-takeover', { ...memoryOf(id), ...source })),
     artifactSave: artifact => after(call('artifact-save', artifact)),
     artifactDelete: id => after(call('artifact-delete', { id })),
     artifactList: (flags = {}) => call('artifact-list', flags),
+    artifactGet: (slug, flags = {}) => call('artifact-get', { ...flags, slug }),
     swarmCreate: payload => after(call('swarm-create', payload)),
     swarmRead: (swarmId, flags = {}) => call('swarm-read', { swarmId, ...flags }),
     swarmPost: (swarmId, post) => after(call('swarm-post', { swarmId, ...post })),

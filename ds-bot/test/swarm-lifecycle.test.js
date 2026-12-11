@@ -189,3 +189,20 @@ test('swarm bot bootstrap, channel/MCP endpoints, and client model contract work
   assert.equal(rt.swarmsView()[swId].closed, true)
   assert.equal(closeRes.closed, undefined)
 })
+
+test('new swarms prefer the configured Sub2API Codex worker route but preserve overrides and old swarms', async t => {
+  const { rt, sessions } = host(t)
+  const codex = { provider: 'sub2api-codex', model: 'sub2api/codex' }
+  const override = { provider: 'deepseek', model: 'deepseek-chat' }
+  const old = rt.swarm.createSwarm({ coordinatorSessionId: 'old', title: 'Existing swarm' })
+  const catalog = rt.cachedCatalog()
+  rt.cachedCatalog = () => [...catalog, { ...codex, name: 'Sub2API Codex' }]
+  const fresh = rt.swarm.createSwarm({ coordinatorSessionId: 'planner', title: 'Planner swarm' })
+  const [worker] = await rt.swarm.addMembers(fresh.id, 'coordinator', { name: 'default', brief: 'Work' })
+  assert.deepEqual(sessions.get(worker.sessionId).model, codex)
+  assert.deepEqual(rt.swarm.statusView(fresh.id).members.find(m => m.name === 'default').model, codex)
+  const [explicit] = await rt.swarm.addMembers(fresh.id, 'coordinator', { name: 'override', brief: 'Work', model: override })
+  assert.deepEqual(sessions.get(explicit.sessionId).model, override)
+  const [legacy] = await rt.swarm.addMembers(old.id, 'coordinator', { name: 'legacy', brief: 'Work' })
+  assert.equal(sessions.get(legacy.sessionId).model, undefined)
+})
