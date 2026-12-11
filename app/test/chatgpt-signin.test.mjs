@@ -507,6 +507,70 @@ test('isReasoningModel tracks /v1/models reasoning capability and clears on sign
   assert.equal(f.client.isReasoningModel('gpt-4o'), undefined)
 })
 
+test('model discovery supplements normal GPT-6.3 Astra for Astra-plan catalogs without adding a speed tier', async t => {
+  const sol = { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list' }
+  const astra62 = { slug: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', visibility: 'list' }
+  const other = { slug: 'other-model', display_name: 'Other', visibility: 'list' }
+  const f = await fixture(t, { models: [sol, astra62, other] })
+  await f.login()
+
+  const supplemented = await f.client.listModels()
+  assert.deepEqual(supplemented.map(model => model.id), ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra', 'other-model'])
+  assert.deepEqual(supplemented[2], {
+    id: 'gpt-6.3-astra',
+    name: 'GPT-6.3-Astra',
+    contextWindow: 272_000,
+    inputModalities: ['text', 'image'],
+    reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+  })
+  assert.equal(supplemented.some(model => model.id.includes('gpt-6.3-astra-dsbot-ultrafast')), false)
+
+  // Catalog metadata wins when OpenAI serves the model, including a hidden catalog entry
+  // during rollout; audio is omitted because ChatGPT plan inference does not accept it.
+  const catalogedSource = {
+    slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra Catalog', visibility: 'hidden',
+    context_window: 928_000, input_modalities: ['text', 'image', 'audio'], supported_reasoning_levels: ['medium', 'high'],
+  }
+  f.behavior.models = [sol, astra62, catalogedSource]
+  const cataloged = await f.client.listModels()
+  assert.deepEqual(cataloged.map(model => model.id), ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra'])
+  assert.deepEqual(cataloged.at(-1), {
+    id: 'gpt-6.3-astra',
+    name: 'GPT-6.3 Astra Catalog',
+    contextWindow: 928_000,
+    inputModalities: ['text', 'image'],
+    reasoningEfforts: { medium: 'medium', high: 'high' },
+  })
+
+  // A hidden 6.3 entry is itself enough rollout evidence, but an explicit API unsupported
+  // flag or a catalog with no visible choices never creates a picker entry.
+  f.behavior.models = [sol, catalogedSource]
+  assert.deepEqual((await f.client.listModels()).map(model => model.id), ['gpt-6.2-sol', 'gpt-6.3-astra'])
+  f.behavior.models = [sol, astra62, { ...catalogedSource, supported_in_api: false }]
+  assert.deepEqual((await f.client.listModels()).map(model => model.id), ['gpt-6.2-sol', 'gpt-6.2-astra'])
+  f.behavior.models = [catalogedSource]
+  assert.deepEqual(await f.client.listModels(), [])
+
+  // The alias catalog field is not shadowed by fallback reasoning metadata.
+  const { supported_reasoning_levels: _levels, ...effortsSource } = catalogedSource
+  f.behavior.models = [astra62, { ...effortsSource, supported_reasoning_efforts: ['medium', 'high'] }]
+  assert.deepEqual((await f.client.listModels()).find(model => model.id === 'gpt-6.3-astra')?.reasoningEfforts, {
+    medium: 'medium',
+    high: 'high',
+  })
+
+  // A visible upstream entry is not duplicated, and catalogs without Astra evidence stay exact.
+  f.behavior.models = [{ ...catalogedSource, visibility: 'list' }, astra62]
+  const visible = await f.client.listModels()
+  assert.equal(visible.filter(model => model.id === 'gpt-6.3-astra').length, 1)
+  f.behavior.models = [sol]
+  assert.deepEqual((await f.client.listModels()).map(model => model.id), ['gpt-6.2-sol'])
+  f.behavior.models = [{ slug: 'gpt-6.2-astra-healthcare', display_name: 'GPT-6.2 Astra Healthcare', visibility: 'list' }]
+  assert.deepEqual((await f.client.listModels()).map(model => model.id), ['gpt-6.2-astra-healthcare'])
+  f.behavior.models = []
+  assert.deepEqual(await f.client.listModels(), [])
+})
+
 test('model discovery offers GPT-6.2 Sol Ultrafast only when the account catalog advertises it', async t => {
   const sol = { slug: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', visibility: 'list',
     context_window: 400_000, input_modalities: ['text', 'image'], supported_reasoning_levels: ['medium', 'high'] }
@@ -514,18 +578,19 @@ test('model discovery offers GPT-6.2 Sol Ultrafast only when the account catalog
   const f = await fixture(t, { models: [sol, astra] })
   await f.login()
   assert.equal(await f.client.getSolUltrafastAccessToken(), undefined)
-  assert.deepEqual((await f.client.listModels()).map(model => model.id), [sol.slug, astra.slug])
+  assert.deepEqual((await f.client.listModels()).map(model => model.id), [sol.slug, astra.slug, 'gpt-6.3-astra'])
 
   for (const tiers of [{ service_tiers: [{ id: 'ultrafast', name: 'Ultrafast' }] }, { additional_speed_tiers: ['ultrafast'] }]) {
     f.behavior.models = [{ ...sol, ...tiers }, astra]
-    const [standard, ultrafast, third] = await f.client.listModels()
+    const [standard, ultrafast, third, fourth] = await f.client.listModels()
     assert.deepEqual(ultrafast, { ...standard, id: 'gpt-6.2-sol-dsbot-ultrafast', name: 'GPT-6.2 Sol (Ultrafast)' })
     assert.equal(third.id, astra.slug)
+    assert.equal(fourth.id, 'gpt-6.3-astra')
     assert.equal(await f.client.getSolUltrafastAccessToken(), 'synthetic-access')
   }
 
   f.behavior.models = [{ ...sol, visibility: 'hidden', additional_speed_tiers: ['ultrafast'] }, astra]
-  assert.deepEqual((await f.client.listModels()).map(model => model.id), [astra.slug])
+  assert.deepEqual((await f.client.listModels()).map(model => model.id), [astra.slug, 'gpt-6.3-astra'])
   assert.equal(await f.client.getSolUltrafastAccessToken(), undefined)
   await f.client.signOut()
   await assert.rejects(f.client.getSolUltrafastAccessToken(), typed('signed-out', 'sign-in-required'))

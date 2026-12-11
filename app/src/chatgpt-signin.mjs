@@ -7,6 +7,15 @@ const PLAN_SCOPE = 'chatgpt.tokens.use.direct'
 const SCOPES = `openid profile email offline_access resource.invoke ${PLAN_SCOPE}`
 export const SOL_MODEL = 'gpt-6.2-sol'
 export const SOL_ULTRAFAST_MODEL = 'gpt-6.2-sol-dsbot-ultrafast'
+const ASTRA63_MODEL = 'gpt-6.3-astra'
+const ASTRA_FAMILY = /^gpt-6(?:\.\d+)?-astra$/
+const ASTRA63_SUPPLEMENT = {
+  slug: ASTRA63_MODEL,
+  display_name: 'GPT-6.3-Astra',
+  context_window: 272_000,
+  input_modalities: ['text', 'image'],
+  supported_reasoning_levels: ['low', 'medium', 'high', 'xhigh', 'max'],
+}
 const TERMINAL = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused'])
 const REASONING_LEVELS = {
   none: ['off', 'none'],
@@ -72,6 +81,28 @@ function offersSolUltrafast(model) {
     (Array.isArray(model.service_tiers) && model.service_tiers.some(tier => tier?.id === 'ultrafast')) ||
     (Array.isArray(model.additional_speed_tiers) && model.additional_speed_tiers.includes('ultrafast'))
   )
+}
+
+// Plan catalogs can lag a new Astra rollout for one OAuth client. A visible Astra-family
+// entry is evidence of the account's family access; catalog metadata wins when present.
+function withAstra63Supplement(all, visible, models) {
+  if (visible.length === 0 || models.some(model => model.id === ASTRA63_MODEL)) return models
+  const upstream = all.find(model => model?.slug === ASTRA63_MODEL)
+  if (upstream?.supported_in_api === false) return models
+  if (!upstream && !visible.some(model => ASTRA_FAMILY.test(model.slug))) return models
+  const merged = { ...ASTRA63_SUPPLEMENT, ...(upstream ?? {}) }
+  if (!Array.isArray(upstream?.supported_reasoning_levels) && Array.isArray(upstream?.supported_reasoning_efforts)) delete merged.supported_reasoning_levels
+  const supplement = modelSummary(merged)
+  const next = [...models]
+  let at = next.length
+  for (let index = next.length - 1; index >= 0; index--) {
+    if (ASTRA_FAMILY.test(next[index].id)) {
+      at = index + 1
+      break
+    }
+  }
+  next.splice(at, 0, supplement)
+  return next
 }
 
 export class ChatGPTSignInError extends Error {
@@ -392,12 +423,13 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
     }
     const visible = body.models.filter(model => model?.visibility === 'list' && typeof model.slug === 'string'
       && typeof model.display_name === 'string' && model.slug !== SOL_ULTRAFAST_MODEL)
-    const models = visible.flatMap(model => {
+    const discovered = visible.flatMap(model => {
       const standard = modelSummary(model)
       return offersSolUltrafast(model)
         ? [standard, { ...standard, id: SOL_ULTRAFAST_MODEL, name: `${standard.name} (Ultrafast)` }]
         : [standard]
     })
+    const models = withAstra63Supplement(body.models, visible, discovered)
     modelCatalog = { tokens, requestId, models, solUltrafast: visible.some(offersSolUltrafast) }
     return models
   }

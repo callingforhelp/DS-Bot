@@ -187,7 +187,7 @@ test('relay forwards session affinity headers, falls back to prompt_cache_key, a
 
 test('relay includes reasoning.encrypted_content for reasoning models on Default effort without breaking non-reasoning or effort=none', async t => {
   // Known reasoning models get encrypted_content even when reasoning is omitted (Default effort).
-  for (const model of ['gpt-5', 'gpt-5.4', 'gpt-5.5', 'gpt-6.2-sol', 'gpt-daybreak-blue-latest', 'o3', 'o4-mini']) {
+  for (const model of ['gpt-5', 'gpt-5.4', 'gpt-5.5', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-daybreak-blue-latest', 'o3', 'o4-mini']) {
     const out = previewRequest({ model, input: [] })
     assert.deepEqual(out.include, ['reasoning.encrypted_content'], `expected encrypted_content for ${model}`)
     assert.deepEqual(previewRequest(out), out, `idempotent for ${model}`)
