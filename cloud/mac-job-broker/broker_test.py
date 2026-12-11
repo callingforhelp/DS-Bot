@@ -13,12 +13,125 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from broker import (
     BrokerStore,
+    DecisionConflictError,
     ThreadingHTTPServer,
     ThreadingUnixStreamServer,
     make_handler,
     redact_secrets,
     sync_new_bot_capabilities,
 )
+
+
+class DecisionResumeBindingTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.db_path = os.path.join(self.tmpdir.name, "jobs.db")
+        self.store = BrokerStore(self.db_path)
+        self.addCleanup(self.store.close)
+        self.decision_id = self.store.create_decision({
+            "title": "Choose a test option",
+            "options": ["A", "B"],
+            "kind": "question",
+            "source_bot": "Planner",
+            "aws_session_id": "test-session",
+        })[0]["decision_id"]
+
+    def test_failed_update_does_not_leave_a_job_or_notify(self) -> None:
+        self.store.conn.executescript("""
+            CREATE TRIGGER fail_resolution BEFORE UPDATE ON decisions
+            BEGIN SELECT RAISE(ABORT, 'test update failure'); END;
+        """)
+        seq = self.store._enqueue_seq
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.resolve_decision(self.decision_id, "A")
+        self.assertFalse(self.store.conn.in_transaction)
+        self.assertEqual(self.store.list_jobs(), [])
+        self.assertEqual(self.store.get_decision(self.decision_id)["status"], "pending")
+        self.assertEqual(self.store._enqueue_seq, seq)
+
+        self.store.conn.execute("DROP TRIGGER fail_resolution")
+        self.store.conn.commit()
+        result = self.store.resolve_decision(self.decision_id, "A")
+        self.assertEqual(result["status"], "resolved")
+        self.assertEqual(self.store._enqueue_seq, seq + 1)
+        self.assertEqual(len(self.store.list_jobs()), 1)
+
+    def test_ignored_update_does_not_leave_a_job(self) -> None:
+        self.store.conn.executescript("""
+            CREATE TRIGGER ignore_resolution BEFORE UPDATE ON decisions
+            BEGIN SELECT RAISE(IGNORE); END;
+        """)
+        with self.assertRaises(DecisionConflictError):
+            self.store.resolve_decision(self.decision_id, "A")
+        self.assertEqual(self.store.list_jobs(), [])
+        self.assertEqual(self.store.get_decision(self.decision_id)["status"], "pending")
+
+    def test_unverified_link_is_rejected_without_changes(self) -> None:
+        for status in ("pending", "resolved"):
+            with self.subTest(status=status):
+                self.store.conn.execute(
+                    "UPDATE decisions SET status = ?, resume_job_id = ? WHERE decision_id = ?",
+                    (status, "missing-test-job", self.decision_id),
+                )
+                self.store.conn.commit()
+                original = self.store.get_decision(self.decision_id)
+                with self.assertRaises(DecisionConflictError):
+                    self.store.resolve_decision(self.decision_id, "B")
+                self.assertEqual(self.store.get_decision(self.decision_id), original)
+                self.assertEqual(self.store.list_jobs(), [])
+
+    def test_existing_unbound_job_is_not_reused(self) -> None:
+        job = self.store.enqueue_job({
+            "task": "Unrelated fixture",
+            "aws_session_id": "test-session",
+            "idempotency_key": f"decision_resume:{self.decision_id}",
+        })[0]
+        with self.assertRaises(DecisionConflictError):
+            self.store.resolve_decision(self.decision_id, "A")
+        self.assertEqual(self.store.list_jobs(), [job])
+        self.assertIsNone(self.store.get_decision(self.decision_id)["resume_job_id"])
+
+    def test_bound_job_replays_after_restart_but_changed_routing_is_rejected(self) -> None:
+        original = self.store.resolve_decision(self.decision_id, "2", "first answer")
+        reopened = BrokerStore(self.db_path)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.resolve_decision(self.decision_id, "A"), original)
+        self.assertEqual(len(reopened.list_jobs()), 1)
+        self.store.conn.execute(
+            "UPDATE jobs SET bot = ? WHERE job_id = ?",
+            ("Other Bot", original["resume_job_id"]),
+        )
+        self.store.conn.commit()
+        with self.assertRaises(DecisionConflictError):
+            reopened.resolve_decision(self.decision_id, "B")
+        self.assertEqual(len(reopened.list_jobs()), 1)
+
+    def test_two_broker_connections_resolve_to_one_job(self) -> None:
+        other = BrokerStore(self.db_path)
+        self.addCleanup(other.close)
+        start = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def resolve(store: BrokerStore, choice: str) -> None:
+            try:
+                start.wait(timeout=5)
+                results.append(store.resolve_decision(self.decision_id, choice))
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=resolve, args=(store, choice))
+                   for store, choice in ((self.store, "A"), (other, "B"))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(len(self.store.list_jobs()), 1)
 
 
 class BrokerTest(unittest.TestCase):
