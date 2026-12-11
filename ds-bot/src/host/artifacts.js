@@ -4,14 +4,12 @@
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ARTIFACT_KINDS, ARTIFACT_SLUG, artifactIndexDocument, artifactRepo, artifactTags, artifactTitle, cleanArtifactText } from './artifact-metadata.js'
 import { sanitizeText } from './ingest.js'
 import { output } from './tools.js'
 
-const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/
-const KINDS = new Set(['spec', 'plan', 'note', 'decision', 'handoff'])
 const CONTENT_MAX = 200_000
 const VERSIONS_MAX = 20
-const TITLE_MAX = 200
 const HANDOFF_FIELD_MAX = 500
 const HANDOFF_HITS_MAX = 10
 
@@ -36,20 +34,9 @@ export function install(rt) {
 
   function index(art) {
     try {
-      rt.memoryIndexUpsert?.({
-        id: `artifact:${art.slug}`,
-        kind: 'artifact',
-        scopeKey: art.scope ?? 'team',
-        botId: art.createdBy ?? null,
-        repoKey: art.repo ?? null,
-        topic: art.kind,
-        title: art.title,
-        body: art.content,
-        meta: { slug: art.slug, kind: art.kind, tags: art.tags, version: art.version },
-        isPrivate: false,
-        createdAt: art.createdAt,
-        updatedAt: art.updatedAt,
-      })
+      const doc = artifactIndexDocument(art.slug, art, redact)
+      if (doc === null) rt.memoryIndexDelete?.(`artifact:${art.slug}`, { soft: false })
+      else rt.memoryIndexUpsert?.(doc)
     } catch (error) {
       rt.warn?.('ds-bot: artifact not indexed: %s', error?.message ?? error)
     }
@@ -87,7 +74,7 @@ export function install(rt) {
     for (const [slug, art] of rows) {
       const shared = art.sharedHandoff
       if (art.slug !== slug || art.scope !== 'team' || art.kind !== 'handoff' || art.createdBy !== art.updatedBy || !publicAuthor(art.createdBy)) continue
-      if (!SLUG.test(slug) || sanitizeText(slug, redact) !== slug || sanitizeText(art.createdBy, redact) !== art.createdBy) continue
+      if (!ARTIFACT_SLUG.test(slug) || sanitizeText(slug, redact) !== slug || sanitizeText(art.createdBy, redact) !== art.createdBy) continue
       const next = handoffField(shared.next)
       const evidence = handoffField(shared.evidence)
       if (!next || !evidence) continue
@@ -108,8 +95,10 @@ export function install(rt) {
     await rt.load?.()
     const readOnly = rt.readOnly?.()
     if (readOnly !== undefined) throw fail(readOnly, 'bot/read-only')
-    const slug = input.slug === undefined ? slugify(input.title) : String(input.slug)
-    if (!SLUG.test(slug)) throw fail('An artifact needs a slug of lowercase letters, digits and dashes (or a title to make one from).')
+    const slug = input.slug === undefined ? slugify(cleanArtifactText(input.title, redact)) : String(input.slug)
+    if (!ARTIFACT_SLUG.test(slug) || (input.slug !== undefined && !shareSummary && cleanArtifactText(slug, redact) !== slug)) {
+      throw fail('An artifact needs a safe slug of lowercase letters, digits and dashes (or a title to make one from).')
+    }
     const items = store()
     const old = items[slug]
     let sharedHandoff
@@ -122,7 +111,7 @@ export function install(rt) {
       if (!next || !evidence) throw fail('A searchable handoff needs safe next and evidence text.')
       sharedHandoff = { next, evidence }
     }
-    const content = sharedHandoff === undefined ? sanitizeText(String(input.content ?? ''), redact)
+    const content = sharedHandoff === undefined ? cleanArtifactText(input.content, redact)
       : `Next: ${sharedHandoff.next}\nEvidence: ${sharedHandoff.evidence}`
     if (content === '') throw fail('The artifact has no content (secrets and private spans are removed).')
     if (content.length > CONTENT_MAX) throw fail(`The artifact is over ${CONTENT_MAX} characters.`)
@@ -130,14 +119,14 @@ export function install(rt) {
     if (old !== undefined && input.baseVersion !== undefined && Number(input.baseVersion) !== old.version) {
       throw fail(`"${slug}" is at version ${old.version}, not ${Number(input.baseVersion)}. Read it again and merge.`, 'bot/conflict')
     }
-    const kind = KINDS.has(input.kind) ? input.kind : old?.kind ?? 'note'
+    const kind = ARTIFACT_KINDS.has(input.kind) ? input.kind : ARTIFACT_KINDS.has(old?.kind) ? old.kind : 'note'
     const art = {
       slug,
-      title: sharedHandoff === undefined ? sanitizeText(String(input.title ?? old?.title ?? slug), redact).slice(0, TITLE_MAX) || slug : slug,
+      title: sharedHandoff === undefined ? artifactTitle(input.title ?? old?.title, slug, redact) : slug,
       kind,
       scope: 'team',
-      tags: sharedHandoff !== undefined ? [] : Array.isArray(input.tags) ? input.tags.map(tag => String(tag).slice(0, 40)).slice(0, 12) : old?.tags ?? [],
-      repo: sharedHandoff === undefined ? input.repo ?? old?.repo ?? null : null,
+      tags: sharedHandoff === undefined ? artifactTags(Array.isArray(input.tags) ? input.tags : old?.tags, redact) : [],
+      repo: sharedHandoff === undefined ? artifactRepo(input.repo ?? old?.repo, redact) : null,
       content,
       ...(sharedHandoff === undefined ? {} : { sharedHandoff }),
       version: (old?.version ?? 0) + 1,

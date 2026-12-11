@@ -4538,6 +4538,8 @@ export function install(rt) {
       }
     }
     for (const agent of candidates.values()) {
+      // Customer transcripts belong to the support route, not the general context steward.
+      if (isCustomerPart(agent.id)) continue
       const place = placeOf(agent.id)
       if (place === undefined) {
         skip(agent, place, 'unplaced')
