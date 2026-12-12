@@ -1540,6 +1540,8 @@ class LocalMacWorkerTest(unittest.TestCase):
                     return {"sent": True, "after": 100}
                 if name == "wait_for_reply":
                     return {"done": False, "working": True, "after": 100, "messages": []}
+                if name == "list_bots":
+                    return {"bots": [{"id": "b1", "name": "Chief"}]}
                 if name == "list_waiting":
                     return {
                         "waiting": [
@@ -1763,6 +1765,8 @@ class LocalMacWorkerTest(unittest.TestCase):
 
                 def handle_tool(name: str, args: dict) -> dict:
                     mcp_calls.append((name, args))
+                    if name == "list_bots":
+                        return {"bots": [{"id": "b1", "name": "Chief"}]}
                     if name == "list_waiting":
                         if any(c[0] == "send_to_bot" for c in mcp_calls):
                             return {"waiting": []}
@@ -2034,6 +2038,10 @@ class LocalMacWorkerTest(unittest.TestCase):
 
             def handle_open(name: str, _args: dict) -> dict:
                 mcp_calls2.append(name)
+                if name == "list_waiting":
+                    return {"waiting": []}
+                if name == "list_bots":
+                    return {"bots": [{"id": "b1", "name": "Chief"}]}
                 if name == "send_to_bot":
                     return {"sent": True, "after": 100}
                 if name == "wait_for_reply":
