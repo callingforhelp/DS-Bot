@@ -39444,11 +39444,11 @@ function filterModelGroups(models2, query) {
     return tokens.every((token) => hay.includes(token));
   })]).filter(([, list]) => list.length > 0);
 }
-function ModelRows({ roster, current: current2, onPick, query = "", filtering = false, opening = 0 }) {
+function ModelRows({ roster, current: current2, onPick, query = "", filtering = false, opening = 0, hasShortcut = false }) {
   const trimmed2 = typeof query === "string" ? query.trim() : "";
   const groups = filterModelGroups(roster.models, trimmed2);
   const [state, setState] = (0, import_react22.useState)({ opening, manual: NO_MANUAL });
-  if (groups.length === 0) return (0, import_react22.createElement)("div", { className: "bt-model-none", role: "status" }, t("No matching models."));
+  if (groups.length === 0) return hasShortcut ? null : (0, import_react22.createElement)("div", { className: "bt-model-none", role: "status" }, t("No matching models."));
   const manual = manualFor(state, opening);
   return (0, import_react22.createElement)(ModelGroupList, {
     groups,
@@ -39688,12 +39688,19 @@ var modelSearch = ({ models: models2, query, setQuery }, menu) => {
     })
   ) : null;
 };
-var modelScroll = ({ roster, models: models2, current: current2, local, reading, opening, query }, pick2) => (0, import_react22.createElement)(
-  "div",
-  { className: "bt-model-scroll" },
-  models2.length > 0 ? (0, import_react22.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening }) : local ? null : (0, import_react22.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
-  reading ? (0, import_react22.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null
-);
+function modelResults({ roster, models: models2, current: current2, local, reading, opening, query }, pick2, shortcut) {
+  return (0, import_react22.createElement)(
+    import_react22.Fragment,
+    null,
+    shortcut,
+    (0, import_react22.createElement)(
+      "div",
+      { className: "bt-model-scroll" },
+      models2.length > 0 ? (0, import_react22.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening, hasShortcut: Boolean(shortcut) }) : local ? null : (0, import_react22.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
+      reading ? (0, import_react22.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null
+    )
+  );
+}
 function persistentPath(picker, bot, actions, close, custom) {
   if (custom || picker.local || picker.roster.readOnly || !bot.id || !actions.openSettings) return null;
   if (!picker.query.trim().toLowerCase().split(/\s+/).every((word) => "gpt-6.3-astra persistent codex local".includes(word))) return null;
@@ -39762,8 +39769,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       "div",
       { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, "data-wide": wide || void 0, role: "menu", "aria-label": modelMenuLabel(bot), style: shownPlace, "data-leaving": leaving || void 0 },
       modelSearch(picker, menu),
-      persistentPath(picker, bot, actions, close, onPick || !withEfforts),
-      modelScroll(picker, pick2),
+      modelResults(picker, pick2, persistentPath(picker, bot, actions, close, onPick || !withEfforts)),
       hasEfforts || manage ? (0, import_react22.createElement)(
         "div",
         { className: "bt-model-foot" },
@@ -39802,8 +39808,7 @@ function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, onPick
         "div",
         { ref: menu, className: "bt-menu bt-model-menu bt-model-inline-menu", role: "menu", "aria-label": modelMenuLabel(bot) },
         modelSearch(picker, menu),
-        persistentPath(picker, bot, actions, close, onPick || !withEfforts),
-        modelScroll(picker, pick2),
+        modelResults(picker, pick2, persistentPath(picker, bot, actions, close, onPick || !withEfforts)),
         manage ? (0, import_react22.createElement)("div", { className: "bt-model-foot" }, manageButton(manage, close)) : null
       )
     ),

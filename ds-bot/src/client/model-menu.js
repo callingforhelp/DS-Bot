@@ -320,11 +320,11 @@ export function filterModelGroups(models, query) {
   })]).filter(([, list]) => list.length > 0)
 }
 
-export function ModelRows({ roster, current, onPick, query = '', filtering = false, opening = 0 }) {
+export function ModelRows({ roster, current, onPick, query = '', filtering = false, opening = 0, hasShortcut = false }) {
   const trimmed = typeof query === 'string' ? query.trim() : ''
   const groups = filterModelGroups(roster.models, trimmed)
   const [state, setState] = useState({ opening, manual: NO_MANUAL })
-  if (groups.length === 0) return h('div', { className: 'bt-model-none', role: 'status' }, t('No matching models.'))
+  if (groups.length === 0) return hasShortcut ? null : h('div', { className: 'bt-model-none', role: 'status' }, t('No matching models.'))
   const manual = manualFor(state, opening)
   return h(ModelGroupList, {
     groups, current, currentId: currentGroupId(groups, current), defaultModel: roster.defaultModel, onPick, filtering: filtering || trimmed.length > 0, manual,
@@ -533,10 +533,13 @@ const modelSearch = ({ models, query, setQuery }, menu) => {
     })) : null
 }
 
-const modelScroll = ({ roster, models, current, local, reading, opening, query }, pick) => h('div', { className: 'bt-model-scroll' },
-  models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening })
-    : local ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in DeepSeek Harness yet.')),
-  reading ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null)
+function modelResults({ roster, models, current, local, reading, opening, query }, pick, shortcut) {
+  return h(Fragment, null, shortcut,
+    h('div', { className: 'bt-model-scroll' },
+      models.length > 0 ? h(ModelRows, { roster: { ...roster, models }, current, onPick: pick, query, opening, hasShortcut: Boolean(shortcut) })
+        : local ? null : h('div', { className: 'bt-model-none' }, t('No models are set up in DeepSeek Harness yet.')),
+      reading ? h('div', { className: 'bt-model-none' }, t('Reading models…')) : null))
+}
 
 // This is navigation, not a ChatGPT model or an implicit engine switch.
 function persistentPath(picker, bot, actions, close, custom) {
@@ -593,8 +596,7 @@ function PopupModelMenu({ bot, roster, actions, run, wide = false, compact = fal
     modelTrigger(picker, { wide, compact, disabled, button, isOpen, onClick: toggle }),
     shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, 'data-wide': wide || undefined, role: 'menu', 'aria-label': modelMenuLabel(bot), style: shownPlace, 'data-leaving': leaving || undefined },
       modelSearch(picker, menu),
-      persistentPath(picker, bot, actions, close, onPick || !withEfforts),
-      modelScroll(picker, pick),
+      modelResults(picker, pick, persistentPath(picker, bot, actions, close, onPick || !withEfforts)),
       hasEfforts || manage ? h('div', { className: 'bt-model-foot' },
         hasEfforts ? h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort }) : null,
         hasEfforts && manage ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
@@ -622,8 +624,7 @@ function InlineModelMenu({ bot, roster, actions, run, wide = false, onPick, onPi
     h(Collapse, { open: isOpen },
       h('div', { ref: menu, className: 'bt-menu bt-model-menu bt-model-inline-menu', role: 'menu', 'aria-label': modelMenuLabel(bot) },
         modelSearch(picker, menu),
-        persistentPath(picker, bot, actions, close, onPick || !withEfforts),
-        modelScroll(picker, pick),
+        modelResults(picker, pick, persistentPath(picker, bot, actions, close, onPick || !withEfforts)),
         manage ? h('div', { className: 'bt-model-foot' }, manageButton(manage, close)) : null)),
     h(Collapse, { open: hasEfforts },
       hasEfforts ? h('div', { className: 'bt-model-effort' }, h(EffortBar, { reasoning: picker.reasoning, current: picker.picked, onPick: picker.chooseEffort })) : null))
