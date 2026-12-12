@@ -1,5 +1,7 @@
 # Customer support routing feedback and evaluation
 
+> Canonical product overview and documentation map: [WeChat customer support PRD](../wechat-customer-support-prd.md).
+
 ## Specialist feedback
 
 Each automatic customer dispatch records the route and judge votes in the team case bank, even if the intake model never calls `log`. Only the specialist handling the assigned request can call `triage_cases` with `action: "specialist_feedback"`. It chooses `feedback: "accepted"` or `"rejected"`; rejection requires a short `reason`. The host links the response to the live request, not a case ID supplied by the model. Receipt and acceptance are separate: a delivered request may still be rejected or have no feedback.

@@ -1,5 +1,7 @@
 # Customer support attachment evidence
 
+> Canonical product overview and documentation map: [WeChat customer support PRD](wechat-customer-support-prd.md).
+
 WeChat customer conversations can use a local attachment worker. It does not call an external service. Source files still enter only the originating customer conversation. A vision-capable customer model can read bounded drawing previews through the existing image path; this does not add a separate model or grant the customer tools.
 
 ## Enable on a Linux DS Bot host

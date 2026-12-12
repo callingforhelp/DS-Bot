@@ -87,6 +87,10 @@
 | [浏览器远程客户端](2026-11-17-web-remote.md) | Expo 网页版与 Relay 同源部署；浏览器链接配对、独立设备身份、localStorage 与 CSP 安全边界 |
 | [iOS 出包与 TestFlight](2026-11-13-ios-release.md) | Apple 账号准备、签名归档与 TestFlight 上传指引 |
 | [IM](2026-11-04-im.md) | 微信、飞书、钉钉、企业微信、QQ、Telegram、Discord、Slack 双向桥接与配对边界 |
+| [微信客服支持 PRD](../wechat-customer-support-prd.md) | 单一入口：产品目标、端到端流程图、需求映射、上线门槛与相关文档索引（英文） |
+| [微信客服分诊](2026-11-22-customer-service-triage.md) | 微信客服通道、客户会话隔离、投票路由、人工交接、案例库与平台限制 |
+| [客服政策与审核回复](support-policies.md) | 版本化政策/FAQ/规则、引用、回复风险门、员工 approve/edit/replace/reject 与 staff API（英文） |
+| [客服路由反馈与评测](support-routing-evaluation.md) | 专员反馈、staff-labeled 离线评测、ensemble/intake-only/same-agent 基线（英文） |
 | [MCP 访问](2026-11-20-mcp-access.md) | （已收口至 [对外统一 API](2026-11-21-external-api.md)）初版独立 MCP 访问设计记录；现统一由设置 → API 同端口 `/mcp` 与自动迁移承接 |
 | [对外统一 API](2026-11-21-external-api.md) | 持锁宿主自建本机网关（默认关闭、`127.0.0.1:17830`）：独立可撤销 Bearer Token、Scope × 目标白名单与隐私隔离、统一 `Run` 状态机、`/v1/*` REST+SSE、`/mcp` Streamable HTTP、薄层 `ds-bot` CLI 与可选 OpenAI 兼容层 |
 

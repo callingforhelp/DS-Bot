@@ -1,5 +1,7 @@
 # WeChat customer support setup
 
+> Canonical product overview and documentation map: [WeChat customer support PRD](wechat-customer-support-prd.md).
+
 This runbook is for the agent setting up the DS Bot backend. Use the `dev` branch: it includes WeCom Customer Service intake, routing and feedback, policy review, attachment evidence, the website **API** (not a website UI), and staff summaries and schedules. Merged code is not a configured deployment. Live WeCom delivery and the tone of real model replies in Chinese still need an operator-run acceptance check.
 
 ## 1. Verify a clean checkout without credentials

@@ -28,6 +28,7 @@ DS Bot 的 Bot 团队具备长期记忆、独立工作区、独立浏览器、�
 - **防跨站与 DNS Rebinding**：拒绝带 `Origin` 头的浏览器跨站请求，绑定回环地址时拒绝非回环 `Host` 头（返回 `403`）。
 - **能力域 × 目标范围**：
   - Scopes：`read`、`message`、`event:ingest`、`memory:write`、`approval`（需二次确认）、`team:manage`（需二次确认）。
+  - 客服支持扩展：`support:admin`（高风险、需显式确认）与 `support:customer` 分离；前者只用于客服管理，后者只给可信服务端代表客户访问。具体合同见[客服政策与审核回复](support-policies.md#staff-json-and-external-api)和[微信客服支持 PRD](../wechat-customer-support-prd.md)。
   - 目标范围：`selected`（默认，显式勾选 Bot 与群）或 `all_public`（所有非隐私 Bot 与群）。
   - **隐私 Bot 硬规则**：`all_public` 永远不包含隐私 Bot；未获显式确认授权的隐私 Bot 在所有列表不可见且按 ID 访问返回 `404`；普通 Bot 切为隐私后，未显式勾选它的已有 Token 立即失效。
 - **永不暴露的禁区**：不开放读写 Secrets 明文或模型 API Key、删除 Bot、修改隐私开关、修改全局电脑操控开关、通过 API 或手机/远程端创建或修改 Token 自身。
@@ -64,3 +65,4 @@ DS Bot 的 Bot 团队具备长期记忆、独立工作区、独立浏览器、�
 ## 变更
 
 - 2026-11-21：初版设计与实现落地。
+- 2026-12-06：补充客服支持 scope 的扩展索引；行为不变，详见微信客服支持 PRD。
