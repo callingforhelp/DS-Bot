@@ -231,6 +231,107 @@ class Polling(unittest.TestCase):
         self.assertEqual(self.counts()["send_to_bot"], 1)
         self.assertFalse(any(1 < t < 7 for t, _ in self.calls))
 
+    def test_missing_state_cannot_reconcile_away_a_group_question(self):
+        self.active = False
+        self.manager.dsbot_home = '/synthetic-home'
+        state = {
+            'bots': {'1': {'id': '1', 'name': 'Bot1', 'sessionId': 's1'}},
+            'rooms': {'r': {'id': 'r', 'name': 'Ops', 'sessions': {'1': 'gs'}}},
+            'questions': {'gs': {'id': 'q-grp', 'question': 'Which region?'}},
+            'views': {},
+        }
+        with patch.object(worker.os.path, 'isfile', return_value=True), \
+                patch('builtins.open', return_value=io.StringIO(json.dumps(state))):
+            self.manager.sync_once()
+        self.assertEqual(self.manager._last_active_keys, ('dsbot_q:q-grp',))
+        self.broker.reset_mock()
+        self.now = 5
+        with patch.object(worker.os.path, 'isfile', return_value=False):
+            with self.assertRaisesRegex(RuntimeError, 'state unavailable'):
+                self.manager.sync_once()
+        self.broker.post.assert_not_called()
+        self.assertEqual(self.manager._last_active_keys, ('dsbot_q:q-grp',))
+        self.now = 10
+        state['questions'].clear()
+        with patch.object(worker.os.path, 'isfile', return_value=True), \
+                patch('builtins.open', return_value=io.StringIO(json.dumps(state))):
+            self.assertTrue(self.manager.sync_once())
+        self.broker.post.assert_called_once_with('/v1/worker/decisions/reconcile', {'active_keys': []}, timeout=10.0)
+
+    def test_legacy_api_only_is_optional_until_local_state_contributes(self):
+        self.manager.dsbot_home = '/synthetic-home'
+        self.legacy = True
+        self.fault = lambda name: {'bots': [{'id': '1', 'name': 'Bot1'}]} if name == 'list_bots' else None
+        with patch.object(worker.os.path, 'isfile', return_value=False):
+            self.assertTrue(self.manager.sync_once())
+        state = {'bots': {'1': {'id': '1', 'name': 'Bot1', 'sessionId': 's1'}},
+                 'views': {'s1': {'id': 'v1', 'title': 'Check'}}}
+        with patch.object(worker.os.path, 'isfile', return_value=True), \
+                patch('builtins.open', return_value=io.StringIO(json.dumps(state))):
+            self.assertTrue(self.manager.sync_once())
+        self.assertTrue(self.manager._last_active_keys)
+        self.broker.reset_mock()
+        with patch.object(worker.os.path, 'isfile', return_value=False):
+            with self.assertRaisesRegex(RuntimeError, 'state unavailable'):
+                self.manager.sync_once()
+        self.broker.post.assert_not_called()
+
+    def test_working_timeout_never_returns_a_preliminary_reply_as_complete(self):
+        self.active = False
+        self.fault = lambda name: ({'done': False, 'messages': [{'text': 'preliminary'}]}
+                                   if name == 'wait_for_reply' else None)
+        result = self.run_job(timeout=3)
+        self.assertEqual(result['status'], 'failed')
+        self.assertNotIn('preliminary', result['result_summary'])
+        self.assertEqual(self.counts()['send_to_bot'], 1)
+
+    def test_late_approval_supersedes_an_empty_post_send_scan(self):
+        self.active = False
+
+        def fault(name):
+            if name == 'wait_for_reply':
+                if not self.now:
+                    return {'done': False, 'messages': [{'text': 'preliminary'}], 'after': 20}
+                self.active = True
+                return {'done': True, 'messages': [], 'after': 20}
+
+        self.fault = fault
+        result = self.run_job(timeout=8, grace=2)
+        self.assertIn('LOCAL_DSBOT_WAITING', result['result_summary'])
+        self.assertEqual(self.now, 8)
+        self.assertEqual(self.counts()['send_to_bot'], 1)
+        self.assertEqual(self.counts()['/v1/bots'], 2)
+
+    def test_budget_exhaustion_cannot_confirm_a_cached_preliminary_reply(self):
+        self.size = 40
+        self.active = False
+
+        def fault(name):
+            if name == 'wait_for_reply' and self.now:
+                return {'done': True, 'messages': []}
+
+        self.fault = fault
+        result = self.run_job(timeout=8, grace=2)
+        self.assertEqual(result['status'], 'failed')
+        self.assertNotIn('preliminary', result['result_summary'])
+        self.assertEqual(self.counts()['send_to_bot'], 1)
+        self.assertEqual(self.now, 8)
+
+    def test_terminal_confirmation_can_resume_over_multiple_windows(self):
+        self.size = 75
+        self.active = False
+
+        def fault(name):
+            if name == 'wait_for_reply' and self.now:
+                return {'done': True, 'messages': []}
+
+        self.fault = fault
+        result = self.run_job(timeout=210, grace=2)
+        self.assertEqual(result['status'], 'succeeded')
+        self.assertLess(self.now, 210)
+        self.assertEqual(self.counts()['send_to_bot'], 1)
+        self.assertGreaterEqual(self.counts()['/v1/bots/1'], 2)
+
     def test_cached_empty_scan_from_before_send_cannot_finish_a_job(self):
         self.active = False
         self.assertEqual(self.collect(), [])

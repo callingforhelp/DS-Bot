@@ -755,6 +755,7 @@ class _Gateway:
         self.snapshot: Optional[_Scan] = None
         self.scan: Optional[_Scan] = None
         self.retry_scan = 0.0
+        self.state_homes: set[str] = set()
 
     def reserve(self, lane: str) -> None:
         with self.lock:
@@ -1402,11 +1403,15 @@ def _resolve_dsbot_home(dsbot_home: Optional[str] = None) -> str:
     return os.path.expanduser(raw) if raw else ""
 
 
-def _read_dsbot_state_readonly(dsbot_home: str, *, strict: bool = False) -> dict[str, Any]:
+def _read_dsbot_state_readonly(
+    dsbot_home: str, *, strict: bool = False, required: bool = False
+) -> dict[str, Any]:
     if not dsbot_home:
         return {}
     state_path = os.path.join(dsbot_home, "bot", "state.json")
     if not os.path.isfile(state_path):
+        if required:
+            raise RuntimeError("Local DS Bot waiting state unavailable")
         return {}
     try:
         with open(state_path, "r", encoding="utf-8") as f:
@@ -1818,7 +1823,15 @@ def collect_local_waiting_items(
         bots = []
 
     resolved_home = _resolve_dsbot_home(dsbot_home)
-    state = _read_dsbot_state_readonly(resolved_home, strict=strict_state)
+    # v1 omits group questions. Legacy API-only callers may have no state
+    # file, but losing one that contributed cards is not an empty snapshot.
+    gateway = _gateway(mcp_url, mcp_token)
+    with gateway.lock:
+        required = strict_state and (used_v1_fallback or resolved_home in gateway.state_homes)
+    state = _read_dsbot_state_readonly(resolved_home, strict=strict_state, required=required)
+    if strict_state and state:
+        with gateway.lock:
+            gateway.state_homes.add(resolved_home)
     index = _build_state_session_index(state) if state else ({}, {}, {}, {})
     state_questions = state.get("questions") if isinstance(state.get("questions"), dict) else {}
     state_views = state.get("views") if isinstance(state.get("views"), dict) else {}
@@ -2378,9 +2391,13 @@ def run_dsbot_via_local_mcp(
     # When the idle grace started. New text or an open card clears it.
     idle_since: Optional[float] = None
 
+    confirm_since: Optional[float] = None
+    confirmed = False
+
     def _matching_waiting() -> list[dict[str, Any]]:
         items = collect_local_waiting_items(
-            mcp_url, mcp_token, dsbot_home=dsbot_home, strict_state=True, since=sent_at
+            mcp_url, mcp_token, dsbot_home=dsbot_home, strict_state=True,
+            since=sent_at if confirm_since is None else confirm_since,
         )
         wanted = match_key[1].lower()
         return [
@@ -2446,11 +2463,16 @@ def run_dsbot_via_local_mcp(
             unavailable = True
             time.sleep(max(0, min(deadline, exc.until) - time.monotonic()))
             continue
+        observed_at = time.monotonic()
+        if msgs or wait_res.get("done") is not True:
+            confirm_since = None
+            idle_since = None
         try:
             waiting_for_target = _matching_waiting()
             unavailable = False
             if waiting_for_target:
                 idle_since = None
+                confirm_since = None
                 continue
             if wait_res.get("done") is not True:
                 continue
@@ -2463,11 +2485,16 @@ def run_dsbot_via_local_mcp(
                     idle_since = now
                 if now - idle_since < idle_grace_sec:
                     continue
-            # The last check can itself be throttled or find a new card. It
-            # follows the same recovery path as any other waiting-state read.
+            # A card can arrive after the post-send scan. Require a scan
+            # started after this terminal observation, keeping the boundary
+            # fixed if a large roster has to span several rate windows.
+            if confirm_since is None:
+                confirm_since = observed_at
             waiting_for_target = _matching_waiting()
             if not waiting_for_target:
+                confirmed = True
                 break
+            confirm_since = None
             idle_since = None
         except Exception as exc:
             unavailable = True
@@ -2476,7 +2503,7 @@ def run_dsbot_via_local_mcp(
             if isinstance(exc, _Deferred):
                 time.sleep(max(0, min(deadline, exc.until) - time.monotonic()))
 
-    if unavailable:
+    if unavailable or (collected and not confirmed and not waiting_for_target):
         # Preserve the last observed card for diagnosis, not a partial reply
         # presented as the completed result of a possibly paused job.
         return {
