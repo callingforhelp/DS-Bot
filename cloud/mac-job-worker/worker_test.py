@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler
 from unittest.mock import patch
@@ -29,6 +30,7 @@ from worker import (
     _acquire_dir_lock,
     _ensure_local_git_repo,
     _frame_dsbot_task,
+    _mcp_read_chat,
     _release_dir_lock,
     build_mac_context_markdown,
     collect_local_waiting_items,
@@ -1301,6 +1303,83 @@ class LocalMacWorkerTest(unittest.TestCase):
             json.dump(payload, f)
         return path
 
+    def _start_fake_gateway(self, tool_fn, get_fn, *, expected_token: str = "tok"):
+        """Fake Unified API Gateway: POST /mcp JSON-RPC plus GET /v1/* JSON."""
+
+        class FakeGateway(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args) -> None:
+                return
+
+            def _send_json(self, code: int, payload: dict) -> None:
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _authorized(self) -> bool:
+                return self.headers.get("Authorization") == f"Bearer {expected_token}"
+
+            def do_GET(self) -> None:
+                if not self._authorized():
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                path = urllib.parse.urlparse(self.path).path
+                try:
+                    payload = get_fn(path)
+                except Exception as exc:
+                    self._send_json(500, {"error": str(exc)})
+                    return
+                self._send_json(200, payload)
+
+            def do_POST(self) -> None:
+                if not self._authorized():
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                length = int(self.headers.get("Content-Length") or 0)
+                req = json.loads(self.rfile.read(length).decode("utf-8"))
+                params = req.get("params") or {}
+                tool_name = params.get("name") or ""
+                args = params.get("arguments") or {}
+                try:
+                    res = tool_fn(tool_name, args)
+                    result = {
+                        "content": [{"type": "text", "text": json.dumps(res)}],
+                        "structuredContent": res,
+                    }
+                except Exception as exc:
+                    msg = str(exc)
+                    low = msg.lower()
+                    code = (
+                        "api/scope-required"
+                        if "scope-required" in low or "not available" in low
+                        else "api/error"
+                    )
+                    result = {
+                        "isError": True,
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"error": {"code": code, "message": msg}}
+                                ),
+                            }
+                        ],
+                    }
+                self._send_json(
+                    200,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req.get("id"),
+                        "result": result,
+                    },
+                )
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeGateway)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, f"http://127.0.0.1:{srv.server_address[1]}/mcp"
+
     def test_collect_local_waiting_items_enriches_state_and_scopes_bots(self) -> None:
         with tempfile.TemporaryDirectory() as dsbot_home:
             self._write_state_json(
@@ -2054,6 +2133,326 @@ class LocalMacWorkerTest(unittest.TestCase):
             self.assertEqual(by_kind["view"]["title"], "In-scope view")
             self.assertEqual(by_kind["view"]["options"], ["SafeButton"])
             self.assertNotIn("v-out", [i.get("id") for i in items])
+
+    def test_collect_local_waiting_items_v1_api_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as dsbot_home:
+            self._write_state_json(
+                dsbot_home,
+                {
+                    "bots": {
+                        "b1": {"id": "b1", "name": "Chief", "sessionId": "s1"},
+                        "b2": {"id": "b2", "name": "Coder", "sessionId": "s2"},
+                        "bpriv": {
+                            "id": "bpriv",
+                            "name": "PrivateBot",
+                            "private": True,
+                            "sessionId": "spriv",
+                        },
+                        "b9": {"id": "b9", "name": "Ghost", "sessionId": "s9"},
+                    },
+                    "rooms": {
+                        "r1": {"id": "r1", "name": "Ops", "sessions": {"b2": "gs1"}},
+                    },
+                    "questions": {
+                        "s1": {
+                            "id": "q-111",
+                            "question": "Deploy to prod?",
+                            "detail": "Migration v4 ready",
+                            "options": [{"label": "Ship it"}, {"label": "Hold"}],
+                            "multiSelect": False,
+                            "allowCustom": False,
+                        },
+                        "gs1": {
+                            "id": "q-grp",
+                            "question": "Which region?",
+                            "detail": "Group ask_user card",
+                            "options": [{"label": "us-east"}, {"label": "eu-west"}],
+                        },
+                        "spriv": {"id": "q-priv", "question": "Secret?"},
+                        "s9": {"id": "q-ghost", "question": "Out of scope?"},
+                        "sdraft": {
+                            "id": "q-draft",
+                            "question": "Support draft?",
+                            "botId": "b1",
+                            "supportDraft": {"title": "draft"},
+                        },
+                    },
+                    "views": {
+                        "s1": {
+                            "id": "v-222",
+                            "title": "Release gate",
+                            "view": {
+                                "type": "stack",
+                                "children": [
+                                    {"type": "text", "text": "All checks green"},
+                                    {
+                                        "type": "confirm",
+                                        "confirmLabel": "Approve Release",
+                                        "cancelLabel": "Abort",
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                },
+            )
+
+            def handle_tool(name: str, _args: dict) -> dict:
+                if name == "list_waiting":
+                    raise RuntimeError(
+                        'Tool "list_waiting" is not available for this token'
+                    )
+                return {}
+
+            get_paths: list[str] = []
+
+            def handle_get(path: str) -> dict:
+                get_paths.append(path)
+                if path == "/v1/bots":
+                    return {
+                        "bots": [
+                            {"id": "b1", "name": "Chief", "private": False, "sessionId": "s1"},
+                            {"id": "b2", "name": "Coder", "private": False, "sessionId": "s2"},
+                            {
+                                "id": "bpriv",
+                                "name": "PrivateBot",
+                                "private": True,
+                                "sessionId": "spriv",
+                            },
+                        ]
+                    }
+                if path == "/v1/bots/b1":
+                    return {
+                        "id": "b1",
+                        "name": "Chief",
+                        "private": False,
+                        "sessionId": "s1",
+                        "tasks": [
+                            {
+                                "id": "k_abc123",
+                                "title": "deploy",
+                                "status": "waiting_approval",
+                                "sessionId": "s1",
+                            },
+                            {
+                                "id": "k_000001",
+                                "title": "other",
+                                "status": "running",
+                                "sessionId": "s1",
+                            },
+                        ],
+                        "pendingActions": [
+                            {
+                                "kind": "approval",
+                                "actionId": "act-appr-1",
+                                "sessionId": "s1",
+                                "summary": "bash: restart nginx",
+                            },
+                            {
+                                "kind": "question",
+                                "actionId": "q-111",
+                                "sessionId": "s1",
+                                "summary": "Deploy to prod?",
+                            },
+                            {
+                                "kind": "view",
+                                "actionId": "v-222",
+                                "sessionId": "s1",
+                                "summary": "Release gate",
+                            },
+                            {
+                                "kind": "secret",
+                                "actionId": "sec-1",
+                                "sessionId": "s1",
+                                "summary": "API key",
+                            },
+                        ],
+                    }
+                if path == "/v1/bots/b2":
+                    return {
+                        "id": "b2",
+                        "name": "Coder",
+                        "private": False,
+                        "sessionId": "s2",
+                        "tasks": [
+                            {
+                                "id": "k_f00baa",
+                                "title": "cleanup",
+                                "status": "waiting_approval",
+                                "sessionId": "task-sess",
+                            }
+                        ],
+                        "pendingActions": [
+                            {
+                                "kind": "approval",
+                                "actionId": "act-appr-2",
+                                "sessionId": "other-sess",
+                                "summary": "Bash: rm -rf /tmp/x",
+                            }
+                        ],
+                    }
+                raise RuntimeError(f"unexpected GET {path}")
+
+            srv, mcp_url = self._start_fake_gateway(handle_tool, handle_get)
+            try:
+                items = collect_local_waiting_items(mcp_url, "tok", dsbot_home=dsbot_home)
+                # A second collect inside the cache TTL must not refan-out to /v1/*.
+                items_again = collect_local_waiting_items(
+                    mcp_url, "tok", dsbot_home=dsbot_home
+                )
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+            self.assertEqual(len(items_again), 5)
+            self.assertEqual(
+                sorted(get_paths), ["/v1/bots", "/v1/bots/b1", "/v1/bots/b2"]
+            )
+            self.assertEqual(len(items), 5)
+            by_id = {str(item.get("id")): item for item in items}
+            self.assertEqual(
+                set(by_id.keys()),
+                {"act-appr-1", "act-appr-2", "q-111", "v-222", "q-grp"},
+            )
+
+            a1 = by_id["act-appr-1"]
+            self.assertEqual(a1["kind"], "approval")
+            self.assertEqual(a1["bot"], "Chief")
+            self.assertEqual(a1["tool"], "bash")
+            self.assertEqual(a1["reason"], "restart nginx")
+            self.assertEqual(a1["task_id"], "k_abc123")
+            self.assertEqual(a1["idempotency_key"], "dsbot_a:act-appr-1")
+
+            a2 = by_id["act-appr-2"]
+            self.assertEqual(a2["bot"], "Coder")
+            self.assertEqual(a2["tool"], "Bash")
+            self.assertEqual(a2["reason"], "rm -rf /tmp/x")
+            self.assertEqual(a2["task_id"], "k_f00baa")
+
+            q = by_id["q-111"]
+            self.assertEqual(q["kind"], "question")
+            self.assertEqual(q["bot"], "Chief")
+            self.assertEqual(q["question"], "Deploy to prod?")
+            self.assertEqual(q["detail"], "Migration v4 ready")
+            self.assertEqual(q["options"], ["Ship it", "Hold"])
+            self.assertFalse(q["multiSelect"])
+            self.assertFalse(q["allowCustom"])
+            self.assertEqual(q["idempotency_key"], "dsbot_q:q-111")
+
+            v = by_id["v-222"]
+            self.assertEqual(v["kind"], "view")
+            self.assertEqual(v["bot"], "Chief")
+            self.assertEqual(v["title"], "Release gate")
+            self.assertEqual(v["detail"], "All checks green")
+            self.assertEqual(v["options"], ["Approve Release", "Abort"])
+            self.assertEqual(v["idempotency_key"], "dsbot_v:v-222")
+
+            gq = by_id["q-grp"]
+            self.assertEqual(gq["kind"], "question")
+            self.assertEqual(gq["bot"], "Coder")
+            self.assertEqual(gq["group"], "Ops")
+            self.assertEqual(gq["question"], "Which region?")
+            self.assertEqual(gq["detail"], "Group ask_user card")
+            self.assertEqual(gq["options"], ["us-east", "eu-west"])
+            self.assertEqual(gq["idempotency_key"], "dsbot_q:q-grp")
+
+    def test_mcp_read_chat_falls_back_to_dsbot_read_history(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        def handle_tool(name: str, args: dict) -> dict:
+            calls.append((name, dict(args)))
+            if name == "read_chat":
+                raise RuntimeError(
+                    'Tool "read_chat" is not available for this token'
+                )
+            if name == "dsbot_read_history":
+                if args.get("kind") == "group":
+                    return {
+                        "groupId": "g1",
+                        "items": [
+                            {
+                                "kind": "msg",
+                                "from": "Coder",
+                                "text": "group reply",
+                                "time": 11,
+                            }
+                        ],
+                        "cursor": None,
+                    }
+                return {
+                    "botId": "b1",
+                    "items": [
+                        {
+                            "kind": "msg",
+                            "from": "Chief",
+                            "text": "bot reply",
+                            "time": 7,
+                        }
+                    ],
+                    "cursor": None,
+                }
+            return {}
+
+        def handle_get(path: str) -> dict:
+            raise RuntimeError(f"unexpected GET {path}")
+
+        srv, mcp_url = self._start_fake_gateway(handle_tool, handle_get)
+        try:
+            bot_res = _mcp_read_chat(mcp_url, "tok", {"bot": "Chief"}, timeout=5.0)
+            group_res = _mcp_read_chat(
+                mcp_url, "tok", {"group": "Ops"}, timeout=5.0
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        self.assertEqual(bot_res["messages"][0]["text"], "bot reply")
+        self.assertEqual(group_res["messages"][0]["text"], "group reply")
+        hist_calls = [c for c in calls if c[0] == "dsbot_read_history"]
+        self.assertEqual(
+            hist_calls,
+            [
+                ("dsbot_read_history", {"kind": "bot", "id": "Chief", "limit": 40}),
+                ("dsbot_read_history", {"kind": "group", "id": "Ops", "limit": 40}),
+            ],
+        )
+
+        # Legacy read_chat still wins when the gateway serves it.
+        def handle_tool_legacy(name: str, _args: dict) -> dict:
+            if name == "read_chat":
+                return {
+                    "messages": [
+                        {"kind": "msg", "from": "Chief", "text": "legacy", "time": 1}
+                    ],
+                    "cursor": None,
+                }
+            if name == "dsbot_read_history":
+                raise AssertionError("fallback must not run when read_chat works")
+            return {}
+
+        srv2, mcp_url2 = self._start_fake_gateway(handle_tool_legacy, handle_get)
+        try:
+            legacy_res = _mcp_read_chat(mcp_url2, "tok", {"bot": "Chief"}, timeout=5.0)
+        finally:
+            srv2.shutdown()
+            srv2.server_close()
+        self.assertEqual(legacy_res["messages"][0]["text"], "legacy")
+
+        # Non-availability errors still propagate instead of falling back.
+        def handle_tool_broken(name: str, _args: dict) -> dict:
+            if name == "read_chat":
+                raise RuntimeError("connection reset by peer")
+            if name == "dsbot_read_history":
+                raise AssertionError("fallback must not run on hard errors")
+            return {}
+
+        srv3, mcp_url3 = self._start_fake_gateway(handle_tool_broken, handle_get)
+        try:
+            with self.assertRaises(RuntimeError):
+                _mcp_read_chat(mcp_url3, "tok", {"bot": "Chief"}, timeout=5.0)
+        finally:
+            srv3.shutdown()
+            srv3.server_close()
 
 
 if __name__ == "__main__":
