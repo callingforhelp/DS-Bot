@@ -9,9 +9,10 @@ import { promisify } from 'node:util'
 export const DEFAULT_HOST = '127.0.0.1'
 export const DEFAULT_PORT = 17830
 export const TOKEN_PREFIX = 'dsb_live_'
-export const ALL_SCOPES = ['read', 'message', 'event:ingest', 'memory:write', 'approval', 'team:manage', 'support:admin', 'support:customer']
+const LEGACY_SCOPES = ['read', 'message', 'event:ingest', 'memory:write', 'approval', 'team:manage', 'support:admin', 'support:customer']
+export const ALL_SCOPES = [...LEGACY_SCOPES, 'schedule:read', 'schedule:manage']
 export const DEFAULT_SCOPES = ['read', 'message']
-export const HIGH_RISK_SCOPES = new Set(['approval', 'team:manage', 'support:admin'])
+export const HIGH_RISK_SCOPES = new Set(['approval', 'team:manage', 'support:admin', 'schedule:manage'])
 
 const CONFIG_FILE = 'api-config.json'
 const TOKENS_FILE = 'api-tokens.json'
@@ -113,7 +114,8 @@ function normalizeTokenScopes(raw) {
   for (const item of raw) {
     const scope = normalizeScopeName(item)
     if (scope === '*') {
-      for (const known of ALL_SCOPES) if (!list.includes(known)) list.push(known)
+      // Old wildcard grants must not expand when schedule management is added.
+      for (const known of LEGACY_SCOPES) if (!list.includes(known)) list.push(known)
       continue
     }
     if (ALL_SCOPES.includes(scope) && !list.includes(scope)) list.push(scope)
@@ -329,7 +331,7 @@ export function createApiAuth(rt) {
     const scopes = normalizeTokenScopes(input.scopes ?? DEFAULT_SCOPES)
     if (scopes.length === 0) throw invalid('Select at least one scope')
     if (scopes.some(scope => HIGH_RISK_SCOPES.has(scope)) && input.confirmHighRisk !== true) {
-      throw invalid('High-risk scopes (approval, team:manage, support:admin) require explicit confirmation')
+      throw invalid('High-risk scopes (approval, team:manage, support:admin, schedule:manage) require explicit confirmation')
     }
     const targets = validateTargets(rt, {
       targetScope: input.targetScope,
@@ -397,7 +399,7 @@ export function createApiAuth(rt) {
       if (scopes.length === 0) throw invalid('Select at least one scope')
       const addedHighRisk = scopes.some(scope => HIGH_RISK_SCOPES.has(scope) && !(entry.scopes ?? []).includes(scope))
       if (addedHighRisk && patch.confirmHighRisk !== true) {
-        throw invalid('High-risk scopes (approval, team:manage) require explicit confirmation')
+        throw invalid('High-risk scopes (approval, team:manage, support:admin, schedule:manage) require explicit confirmation')
       }
       entry.scopes = scopes
     }

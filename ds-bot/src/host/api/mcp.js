@@ -1,12 +1,14 @@
 // Standard MCP Streamable HTTP endpoint (/mcp) sharing the exact same Bearer auth,
 // scopes, target whitelist, privacy filters, and Run coordinator as /v1/*.
 import { readFileSync } from 'node:fs'
+import { scheduleTools, callSchedule } from './schedule-tools.js'
 import { httpError, readJsonBody, sendJson } from './routes.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'))
 const MCP_PROTOCOL_VERSION = '2025-03-26'
 
 const TOOL_SPECS = [
+  ...scheduleTools,
   {
     name: 'dsbot_list_bots',
     scope: 'read',
@@ -194,7 +196,7 @@ function toolErr(error) {
   }
 }
 
-export function createMcpHandler({ service }) {
+export function createMcpHandler({ service, rt }) {
   const legacySends = new Map()
   let legacyAfter = 0
   function allowedTools(principal) {
@@ -295,6 +297,8 @@ export function createMcpHandler({ service }) {
       throw httpError(403, 'api/scope-required', `Tool "${name}" is not available for this token`)
     }
     audit.action = `mcp:${name}`
+    const schedule = scheduleTools.find(spec => spec.name === name)
+    if (schedule) return toolOk(await callSchedule(rt, principal, schedule, args, audit))
     switch (name) {
       case 'dsbot_list_bots':
         return toolOk(service.listBots(principal))

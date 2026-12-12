@@ -199,7 +199,7 @@ export function install(rt) {
 
   const endpoints = {
     schedules: () => schedulesView(),
-    async 'schedule-create'(body) {
+    async 'schedule-create'(body, guard) {
       if (service === null) throw invalid('Automation tasks are off in DSH')
       const bot = rt.botOf(body.target)
       const room = rt.roomOf(body.target)
@@ -211,33 +211,55 @@ export function install(rt) {
       if (prompt === '') throw invalid('Say what the Bot should do')
       const sessionId = bot ? rt.chatOf(bot.id) : rt.sessionOfRoom(room)
       const selector = selectorOf(body.when)
-      if (hostWide(service)) await service.create({ title, prompt, timing: timingOf(selector), target: { kind: 'session', sessionId } })
-      else await service.create(sessionId, { title, prompt, ...selector })
+      guard?.(ownerOf(sessionId))
+      const created = hostWide(service)
+        ? await service.create({ title, prompt, timing: timingOf(selector), target: { kind: 'session', sessionId } })
+        : await service.create(sessionId, { title, prompt, ...selector })
+      if (guard) return { id: created.id }
       return schedulesView()
     },
-    async 'schedule-delete'(body) {
+    async 'schedule-update'(body, guard) {
+      if (service === null || !hostWide(service)) throw invalid('Schedule edits are unavailable')
+      const entry = await teamTask(body.id, body.sessionId)
+      if (!entry || entry.status === 'ended') throw invalid('No such task')
+      const patch = {}
+      if (body.title !== undefined) patch.title = body.title
+      if (body.prompt !== undefined) patch.prompt = body.prompt
+      if (body.when !== undefined) patch.timing = timingOf(selectorOf(body.when))
+      guard(ownerOf(body.sessionId))
+      const result = await service.edit({ id: body.id, action: 'update', patch, expectedUpdatedAt: entry.updatedAt ?? null })
+      if (result?.code) throw invalid('Task changed or was removed. List tasks again.')
+      return { id: body.id }
+    },
+    async 'schedule-delete'(body, guard) {
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (ownerOf(body.sessionId) === undefined) throw invalid('No such task')
+      let result
       if (hostWide(service)) {
         // Ids are Host-wide here, so the task must still deliver to the team Session named.
-        if (await teamTask(body.id, body.sessionId) === undefined) throw invalid('No such task')
-        await service.edit({ id: body.id, action: 'delete' })
+        const entry = await teamTask(body.id, body.sessionId)
+        if (entry === undefined) throw invalid('No such task')
+        guard?.(ownerOf(body.sessionId))
+        result = await service.edit({ id: body.id, action: 'delete', ...(guard ? { expectedUpdatedAt: entry.updatedAt ?? null } : {}) })
       } else {
-        await service.delete({ sessionId: body.sessionId, id: body.id })
+        guard?.(ownerOf(body.sessionId))
+        result = await service.delete({ sessionId: body.sessionId, id: body.id })
       }
-      return schedulesView()
+      if (guard && result?.code) throw invalid('Task changed or was removed. List tasks again.')
+      return guard ? { id: body.id } : schedulesView()
     },
     // Pause keeps the task and its timing; resume picks the next time it comes round.
     // The edit names the version it read, so a delivery that ended a one-time task or a
     // Bot's own change in between is not overwritten; a conflict reads the task again.
-    async 'schedule-pause'(body) {
+    async 'schedule-pause'(body, guard) {
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (!hostWide(service)) throw invalid('No such task')
       const active = body.active === true
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const entry = await teamTask(body.id, body.sessionId)
         if (entry === undefined || entry.status === 'ended') throw invalid('No such task')
-        if (entry.status === (active ? 'active' : 'paused')) return schedulesView()
+        guard?.(ownerOf(body.sessionId))
+        if (entry.status === (active ? 'active' : 'paused')) return guard ? { id: body.id } : schedulesView()
         // A one-time task whose time has come is about to be delivered: paused now, it
         // would never run and could never resume.
         if (!active && (entry.kind === 'at' || entry.kind === 'after') && Date.parse(entry.scheduledAt) <= Date.now()) throw invalid('This task is due now and can’t be paused.')
@@ -246,6 +268,7 @@ export function install(rt) {
         // current part: DSH refuses to resume onto an archived Session.
         const current = active ? currentSessionOf(ownerOf(body.sessionId), body.sessionId) : undefined
         if (current !== undefined && current !== body.sessionId) patch.target = { kind: 'session', sessionId: current }
+        if (patch.target) guard?.(ownerOf(patch.target.sessionId))
         let result
         try {
           result = await service.edit({ id: body.id, action: 'update', patch, expectedUpdatedAt: entry.updatedAt ?? null })
@@ -257,7 +280,7 @@ export function install(rt) {
         }
         if (result?.code === 'schedule_conflict') continue
         if (result?.code === 'schedule_not_found') throw invalid('No such task')
-        return schedulesView()
+        return guard ? { id: body.id } : schedulesView()
       }
       throw invalid('The task just changed. Try again.')
     },
@@ -389,5 +412,5 @@ export function install(rt) {
     return { ...result, value: { ...result.value, items, shown: items.length, total: positions.length, limit, offset } }
   })
 
-  Object.assign(rt, { scheduleEndpoint: (endpoint, body) => endpoints[endpoint](body ?? {}), moveSchedules, schedulesPending })
+  Object.assign(rt, { scheduleEndpoint: (endpoint, body, guard) => endpoints[endpoint](body ?? {}, guard), moveSchedules, schedulesPending })
 }
