@@ -5,7 +5,7 @@ import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { normalize, splitRef } from './text.js'
 import { serviceOf } from './services.js'
 import { isMissingSessionError, ownChatSessions } from './threads.js'
-import { CHATGPT_SOL_ULTRAFAST_REF } from './chatgpt.js'
+import { CHATGPT_ASTRA_FAST_REF, CHATGPT_SOL_ULTRAFAST_REF } from './chatgpt.js'
 import { effectiveModelRef, legacyModelMismatch, modelChangeHeld } from './pending-model-change.js'
 
 const CATALOG_TTL_MS = 10_000
@@ -27,7 +27,8 @@ const QUOTA_CODES = new Set(['QUOTA', 'ACCOUNT_QUOTA', 'RATE_LIMIT', '429'])
 const NON_QUOTA_CODES = new Set(['AUTH', 'INVALID_CREDENTIAL', 'MISSING_CREDENTIAL', 'INVALID_REQUEST', 'CONTENT_POLICY', 'ABORTED', 'SERVER', 'TRANSPORT', 'TIMEOUT', 'MALFORMED_RESPONSE', 'EMPTY_RESPONSE'])
 const QUOTA_PHRASE = /insufficient_quota|usage limit|resource_exhausted|too many requests|rate.?limit|\b429\b/i
 const QUOTA_WORD = /\bquota\b/i
-const ULTRAFAST_UNAVAILABLE = 'GPT-6.2 Sol Ultrafast is unavailable. Refresh ChatGPT models or choose another model.'
+const isPlanTier = ref => ref === CHATGPT_SOL_ULTRAFAST_REF || ref === CHATGPT_ASTRA_FAST_REF
+const tierUnavailable = ref => `${ref === CHATGPT_ASTRA_FAST_REF ? 'GPT-6.3 Astra Fast' : 'GPT-6.2 Sol Ultrafast'} is unavailable. Refresh ChatGPT models or choose another model.`
 const EXECUTION_TOOLS = new Set(['apply_patch', 'edit', 'write', 'bash', 'pwsh', 'terminal_open', 'terminal_send'])
 const CONTEXT_FORMS = new Set(['instructions', 'catalog', 'snapshot', 'notice'])
 const CLOCK_KINDS = new Set(['ds-bot-time-context', 'time-context', 'runtime-context'])
@@ -494,12 +495,12 @@ export function install(rt) {
   // model that is no longer served falls back to the last one it ran on, then the
   // default; a fallback is never one that needs a key, nor a local agent. A local
   // agent that is gone stays the Bot's: its turn fails with the repair card.
-  // A withdrawn Ultrafast selection also stays on the Bot until the user changes it.
+  // A withdrawn plan tier selection also stays on the Bot until the user changes it.
   async function desiredModel(bot, pendingModelChange) {
     const held = bot.pendingModelChange !== undefined || (rt.botOf?.(bot.id) === bot && legacyModelMismatch(bot, rt.engineOf))
     if (held && rt.modelChangeOwnsSelection?.(bot, pendingModelChange) !== true) return effectiveModelRef(bot, rt.engineOf)
     if (!bot.model) return undefined
-    if (isLocal(bot.model) || bot.model === CHATGPT_SOL_ULTRAFAST_REF) return bot.model
+    if (isLocal(bot.model) || isPlanTier(bot.model)) return bot.model
     const entries = await catalog()
     if (entries.some(entry => entry.ref === bot.model)) return bot.model
     const neon = argonFallbackRef(bot.model, usableOf(entries))
@@ -808,8 +809,8 @@ export function install(rt) {
       if (syncGroups) await syncBotRooms(bot.id)
       return ref
     }
-    if (ref === CHATGPT_SOL_ULTRAFAST_REF && !(await catalog()).some(entry => entry.ref === ref)) {
-      throw Object.assign(new Error(ULTRAFAST_UNAVAILABLE), { code: 'bot/refused' })
+    if (isPlanTier(ref) && !(await catalog()).some(entry => entry.ref === ref)) {
+      throw Object.assign(new Error(tierUnavailable(ref)), { code: 'bot/refused' })
     }
     const effort = await desiredEffort(bot, ref, pendingModelChange)
     if (llm() === undefined || readOnly() || !stillWanted()) return
@@ -1258,7 +1259,7 @@ export function install(rt) {
   // today, and each of them re-selects even when its record looks applied (`force`):
   // its Session may still be on the route, or on another Bot's route in a group.
   async function routeRefused(ref, bot) {
-    if (readOnly() || ref === CHATGPT_SOL_ULTRAFAST_REF) return
+    if (readOnly() || isPlanTier(ref)) return
     const served = await servedModels(ref)
     if (!refused.has(ref)) {
       refused.set(ref, served)
@@ -1345,7 +1346,7 @@ export function install(rt) {
 
   async function quotaFallbackRefs(bot, activeRef) {
     if (bot === undefined || !QUOTA_FAILOVER_BOTS.has(normalize(bot.name))) return undefined
-    if (activeRef === CHATGPT_SOL_ULTRAFAST_REF || ARGON_MODEL.test(typeof activeRef === 'string' ? activeRef : '')) return undefined
+    if (isPlanTier(activeRef) || ARGON_MODEL.test(typeof activeRef === 'string' ? activeRef : '')) return undefined
     const usable = new Set(usableOf(await catalog()).map(entry => entry.ref))
     const at = typeof activeRef === 'string' ? QUOTA_FAILOVER_ROUTES.indexOf(activeRef) : -1
     const refs = []
@@ -1430,8 +1431,8 @@ export function install(rt) {
       }
       const bot = rt.botOf?.(rt.selfOf?.(options.sessionId))
       const routedPrimary = bot?.model
-      if (routedPrimary === CHATGPT_SOL_ULTRAFAST_REF && !(await catalog()).some(entry => entry.ref === routedPrimary)) {
-        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST', message: ULTRAFAST_UNAVAILABLE } } }
+      if (isPlanTier(routedPrimary) && !(await catalog()).some(entry => entry.ref === routedPrimary)) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST', message: tierUnavailable(routedPrimary) } } }
         return
       }
       let slot = 'model'

@@ -7,7 +7,8 @@ const PLAN_SCOPE = 'chatgpt.tokens.use.direct'
 const SCOPES = `openid profile email offline_access resource.invoke ${PLAN_SCOPE}`
 export const SOL_MODEL = 'gpt-6.2-sol'
 export const SOL_ULTRAFAST_MODEL = 'gpt-6.2-sol-dsbot-ultrafast'
-const ASTRA63_MODEL = 'gpt-6.3-astra'
+export const ASTRA63_MODEL = 'gpt-6.3-astra'
+export const ASTRA63_FAST_MODEL = 'gpt-6.3-astra-dsbot-fast'
 const ASTRA_FAMILY = /^gpt-6(?:\.\d+)?-astra$/
 const ASTRA63_SUPPLEMENT = {
   slug: ASTRA63_MODEL,
@@ -81,6 +82,25 @@ function offersSolUltrafast(model) {
     (Array.isArray(model.service_tiers) && model.service_tiers.some(tier => tier?.id === 'ultrafast')) ||
     (Array.isArray(model.additional_speed_tiers) && model.additional_speed_tiers.includes('ultrafast'))
   )
+}
+
+function offersFast(model) {
+  if (model.supported_in_api === false) return false
+  const fast = id => id === 'priority' || id === 'fast'
+  const tiers = Array.isArray(model.service_tiers) ? model.service_tiers.filter(tier => fast(tier?.id ?? tier)) : []
+  if (tiers.some(tier => tier.enabled === false || tier.available === false || tier.supported === false)) return false
+  return tiers.length > 0 || (Array.isArray(model.additional_speed_tiers) && model.additional_speed_tiers.some(fast))
+}
+
+function offersAstraFast(all, visible) {
+  const entries = all.filter(model => model?.slug === ASTRA63_MODEL)
+  // A listed 6.3 or an explicit tier list is authoritative, even if empty.
+  if (entries.length) {
+    if (entries.some(model => model.supported_in_api === false)) return false
+    const explicit = entries.filter(model => model.visibility === 'list' || 'service_tiers' in model || 'additional_speed_tiers' in model)
+    if (explicit.length) return explicit.every(offersFast)
+  }
+  return visible.some(model => ASTRA_FAMILY.test(model.slug) && offersFast(model))
 }
 
 // Plan catalogs can lag a new Astra rollout for one OAuth client. A visible Astra-family
@@ -422,7 +442,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
       else if (efforts !== undefined) modelReasoning.set(slug, true)
     }
     const visible = body.models.filter(model => model?.visibility === 'list' && typeof model.slug === 'string'
-      && typeof model.display_name === 'string' && model.slug !== SOL_ULTRAFAST_MODEL)
+      && typeof model.display_name === 'string' && model.slug !== SOL_ULTRAFAST_MODEL && model.slug !== ASTRA63_FAST_MODEL)
     const discovered = visible.flatMap(model => {
       const standard = modelSummary(model)
       return offersSolUltrafast(model)
@@ -430,16 +450,24 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform,
         : [standard]
     })
     const models = withAstra63Supplement(body.models, visible, discovered)
-    modelCatalog = { tokens, requestId, models, solUltrafast: visible.some(offersSolUltrafast) }
+    const astra = models.findIndex(model => model.id === ASTRA63_MODEL)
+    const astraFast = astra >= 0 && offersAstraFast(body.models, visible)
+    if (astraFast) {
+      const standard = models[astra]
+      models.splice(astra + 1, 0, { ...standard, id: ASTRA63_FAST_MODEL, name: `${standard.name} (Fast)` })
+    }
+    modelCatalog = { tokens, requestId, models, astraFast, solUltrafast: visible.some(offersSolUltrafast) }
     return models
   }
   const listModels = async () => listModelsFor(await getPlanTokens())
-  const getSolUltrafastAccessToken = async () => {
+  const tierAccessToken = async capability => {
     const tokens = await getPlanTokens()
     if (modelCatalog?.tokens !== tokens) await listModelsFor(tokens)
     assertCurrentPlan(tokens)
-    if (modelCatalog?.solUltrafast) return tokens.accessToken
+    if (modelCatalog?.[capability]) return tokens.accessToken
   }
+  const getSolUltrafastAccessToken = () => tierAccessToken('solUltrafast')
+  const getAstraFastAccessToken = () => tierAccessToken('astraFast')
   const isReasoningModel = id => (typeof id === 'string' ? modelReasoning.get(id.trim().toLowerCase()) : undefined)
-  return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, getSolUltrafastAccessToken, status }
+  return { signIn, refresh, signOut, getAccessToken, listModels, isReasoningModel, getSolUltrafastAccessToken, getAstraFastAccessToken, status }
 }

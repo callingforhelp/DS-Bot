@@ -4,7 +4,7 @@
 // The providers to add are the ones DSH's directory of configurable providers offers.
 
 import { serviceOf } from './services.js'
-import { CHATGPT_PROVIDER, CHATGPT_SOL, CHATGPT_SOL_ULTRAFAST } from './chatgpt.js'
+import { CHATGPT_ASTRA, CHATGPT_ASTRA_FAST, CHATGPT_PROVIDER, CHATGPT_SOL, CHATGPT_SOL_ULTRAFAST } from './chatgpt.js'
 const PI_AI = 'llm-pi-ai'
 const ROUTE_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 // The baseline wire protocols DSH's pi-ai adapter serves on a custom route; newer DSH
@@ -485,14 +485,18 @@ export function install(rt) {
       return combined
     }
     // The relay sends both options to the same model. Preserve the alias's own ID and label.
-    const sol = provider === CHATGPT_PROVIDER && list.some(model => idOf(model) === CHATGPT_SOL_ULTRAFAST)
-      ? list.find(model => idOf(model) === CHATGPT_SOL) ?? CHATGPT_SOL
-      : undefined
-    const normalizedSol = sol === undefined ? undefined : normalize(sol)
+    const bases = new Map()
+    if (provider === CHATGPT_PROVIDER) {
+      for (const [alias, id] of [[CHATGPT_SOL_ULTRAFAST, CHATGPT_SOL], [CHATGPT_ASTRA_FAST, CHATGPT_ASTRA]]) {
+        if (!list.some(model => idOf(model) === alias)) continue
+        const base = normalize(list.find(model => idOf(model) === id) ?? id)
+        bases.set(id, base)
+        bases.set(alias, base)
+      }
+    }
     const models = await Promise.all(list.map(async model => {
-      if (normalizedSol !== undefined && model === sol) return normalizedSol
-      const base = idOf(model) === CHATGPT_SOL_ULTRAFAST ? await normalizedSol : undefined
-      return normalize(model, base)
+      const base = await bases.get(idOf(model))
+      return base && base.id === idOf(model) ? base : normalize(model, base)
     }))
     if (new Set(models.map(model => model.id)).size !== models.length) throw invalid('Two models have the same id')
     await settings.mutate(PI_AI, [{ op: 'set', path: [...entry.settingsPath, 'models'], value: models }], section?.revision)

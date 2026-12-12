@@ -7,6 +7,9 @@ export const CHATGPT_PROVIDER = 'openai-chatgpt'
 export const CHATGPT_SOL = 'gpt-6.2-sol'
 export const CHATGPT_SOL_ULTRAFAST = 'gpt-6.2-sol-dsbot-ultrafast'
 export const CHATGPT_SOL_ULTRAFAST_REF = `${CHATGPT_PROVIDER}/${CHATGPT_SOL_ULTRAFAST}`
+export const CHATGPT_ASTRA = 'gpt-6.3-astra'
+export const CHATGPT_ASTRA_FAST = 'gpt-6.3-astra-dsbot-fast'
+export const CHATGPT_ASTRA_FAST_REF = `${CHATGPT_PROVIDER}/${CHATGPT_ASTRA_FAST}`
 const KEY_REF = 'OPENAI_CHATGPT_API_KEY'
 const unsupported = () => ({ state: 'unsupported' })
 const unavailable = () => Object.assign(new Error('The desktop ChatGPT connection did not respond.'), { code: 'bot/refused' })
@@ -130,7 +133,7 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       if (refreshModels || status.state === 'connected') {
         models = await call('chatgpt:models')
         if (models.length === 0 && previous?.models?.length) {
-          const retained = previous.models.filter(model => (typeof model === 'string' ? model : model?.id) !== CHATGPT_SOL_ULTRAFAST)
+          const retained = previous.models.filter(model => ![CHATGPT_SOL_ULTRAFAST, CHATGPT_ASTRA_FAST].includes(typeof model === 'string' ? model : model?.id))
           if (retained.length > 0 && retained.length < previous.models.length) await write(retained)
         }
       }

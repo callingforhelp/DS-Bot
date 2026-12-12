@@ -33,7 +33,7 @@ export function install(rt) {
   const auth = createApiAuth(rt)
   const runs = createRunCoordinator(rt, auth)
   const routes = createApiRoutes(rt, { auth, runs, sseClients })
-  const mcp = createMcpHandler({ service: routes.service })
+  const mcp = createMcpHandler({ service: routes.service, rt })
   const openai = createOpenAiHandler({ auth, service: routes.service, runs, sseClients })
 
   let server = null

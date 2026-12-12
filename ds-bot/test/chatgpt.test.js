@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import * as dshLlm from '@deepseek-ai/dsh-llm'
 import * as dshPiAi from '@deepseek-ai/dsh-llm-pi-ai'
-import { install as installChatGPT, appChatGPTRequest, CHATGPT_SOL_ULTRAFAST as solUltrafast } from '../src/host/chatgpt.js'
+import { install as installChatGPT, appChatGPTRequest, CHATGPT_ASTRA_FAST as astraFast, CHATGPT_SOL_ULTRAFAST as solUltrafast } from '../src/host/chatgpt.js'
 import { install as installModels } from '../src/host/models.js'
 import { install as installProviders } from '../src/host/providers.js'
 import { install as installChannel } from '../src/host/channel.js'
@@ -154,7 +154,7 @@ test('empty model results never create invalid placeholder routes or erase exist
 
 test('an empty ChatGPT catalog refresh removes Ultrafast and retains other model choices', async t => {
   const standard = { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' }
-  const previous = { models: [standard, { id: solUltrafast }], api: 'openai-responses' }
+  const previous = { models: [standard, { id: solUltrafast }, astraFast], api: 'openai-responses' }
   const f = await fixture(t, { previous, models: [] })
   await f.start()
   assert.deepEqual((await f.post('chatgpt-models')).value, [])
@@ -213,6 +213,7 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
       getAccessToken: async () => 'synthetic-access',
       refresh: async () => {},
       listModels: async () => [],
+      getAstraFastAccessToken: async () => 'synthetic-access',
       getSolUltrafastAccessToken: async () => 'synthetic-access',
     },
     responsesUrl: `http://127.0.0.1:${upstream.address().port}/v1/responses`,
@@ -303,11 +304,12 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
       id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', contextWindow: 272000, inputModalities: ['text', 'image'],
       reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
     },
+    { id: astraFast, name: 'GPT-6.3 Astra (Fast)' },
     { id: solUltrafast, name: 'GPT-6.2 Sol (Ultrafast)' },
     { id: 'gpt-4o', name: 'GPT-4o', reasoningEfforts: false },
   ]
   const refreshed = await rt.chatgptModels()
-  assert.equal(refreshed.length, 6)
+  assert.equal(refreshed.length, 7)
   assert.equal(routes['openai-chatgpt'].models[0].inputModalities, undefined)
   assert.deepEqual(routes['openai-chatgpt'].models[0].input, ['text', 'image'])
 
@@ -373,6 +375,13 @@ test('ChatGPT models expose selectable reasoning efforts through real DSH pi-ai 
   assert.equal(requests.at(-1).body.service_tier, undefined)
   assert.deepEqual(requests.at(-1).body.reasoning, { effort: 'max', summary: 'auto' })
   assert.deepEqual(requests.at(-1).body.include, ['reasoning.encrypted_content'])
+
+  assert.equal((await ctx.llm.resolveModelInfo('openai-chatgpt', astraFast)).context.contextWindow, 272000)
+  await runTurn(astraFast, 'max')
+  assert.equal(requests.at(-1).body.model, 'gpt-6.3-astra')
+  assert.equal(requests.at(-1).body.service_tier, 'priority')
+  assert.equal(requests.at(-1).headers['session-id'], 'sess-chatgpt-cache-1')
+  assert.deepEqual(requests.at(-1).body.reasoning, { effort: 'max', summary: 'auto' })
 
   await runTurn(solUltrafast, 'xhigh')
   assert.equal(requests.at(-1).body.model, 'gpt-6.2-sol')

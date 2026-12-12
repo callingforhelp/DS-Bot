@@ -57153,6 +57153,8 @@ var SCOPE_ITEMS = [
   { id: "message", label: "message", highRisk: false },
   { id: "event:ingest", label: "event:ingest", highRisk: false },
   { id: "memory:write", label: "memory:write", highRisk: false },
+  { id: "schedule:read", label: "schedule:read", highRisk: false },
+  { id: "schedule:manage", label: "schedule:manage", highRisk: true },
   { id: "approval", label: "approval", highRisk: true },
   { id: "team:manage", label: "team:manage", highRisk: true },
   { id: "support:admin", label: "support:admin", highRisk: true }

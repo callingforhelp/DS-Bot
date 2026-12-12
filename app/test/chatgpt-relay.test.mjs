@@ -436,3 +436,27 @@ test('unchanged SSE frames pass through with zero JSON.stringify calls and modif
   assert.equal(stringifyCalls, 1, 'a modified SSE frame must serialize once, not twice')
 })
 
+
+test('Astra Fast requests priority only, rechecks on refresh and never retries as standard', async t => {
+  const model = 'gpt-6.3-astra-dsbot-fast'
+  const f = await fixture(t, { handle: (_req, res, count) => { res.writeHead(count === 2 ? 401 : 200); res.end() } })
+  const input = 'hello'
+  assert.equal((await f.post({ model, input })).status, 403)
+  let grants = 0
+  f.signIn.getAstraFastAccessToken = async () => ++grants <= 2 ? 'synthetic-fast' : undefined
+  assert.equal((await f.post({ model })).status, 400)
+  assert.equal(grants, 0)
+  assert.equal((await f.post({ model, input, reasoning: { effort: 'max' }, service_tier: 'default' })).status, 200)
+  assert.equal(f.requests[0].body.model, 'gpt-6.3-astra')
+  assert.equal(f.requests[0].body.service_tier, 'priority')
+  assert.equal(f.requests[0].body.reasoning.effort, 'max')
+  assert.equal(f.requests[0].headers.authorization, 'Bearer synthetic-fast')
+  const refused = await f.post({ model, input })
+  assert.equal(refused.status, 403)
+  assert.equal((await refused.json()).error.code, 'chatgpt_fast_unavailable')
+  assert.equal(f.refreshes, 1)
+  assert.equal(grants, 3)
+  assert.equal(f.requests.length, 2)
+  assert.equal((await f.post({ model: 'gpt-6.3-astra', input })).status, 200)
+  assert.equal(f.requests[2].body.service_tier, undefined)
+})

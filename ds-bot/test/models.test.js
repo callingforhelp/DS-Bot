@@ -181,6 +181,30 @@ test('a refused or missing Ultrafast model keeps the Bot selection until it is c
   assert.equal(selected.at(-1), 'b1:openai-chatgpt/gpt-6.2-sol')
 })
 
+test('a refused or missing Fast model keeps the Bot selection until it is changed explicitly', async () => {
+  const ref = 'openai-chatgpt/gpt-6.3-astra-dsbot-fast'
+  const { rt, selected, providers } = bench({
+    providers: { 'openai-chatgpt': ['gpt-6.3-astra', 'gpt-6.3-astra-dsbot-fast'], stepfun: ['step-5'] },
+  })
+  const bot = rt.state.bots.b1 = { id: 'b1', model: ref }
+  assert.equal(await rt.applyModel(bot), ref)
+  assert.deepEqual(selected, [`b1:${ref}`])
+  await rt.routeRefused(ref, bot)
+  assert.equal(bot.model, ref)
+  assert.deepEqual(selected, [`b1:${ref}`])
+
+  providers['openai-chatgpt'] = ['gpt-6.3-astra']
+  await rt.catalog({ fresh: true })
+  assert.equal(await rt.desiredModel(bot), ref, 'a new session retains the requested route through initialization')
+  await assert.rejects(rt.applyModel(bot), { code: 'bot/refused', message: /Fast.*unavailable/i })
+  assert.deepEqual(selected, [`b1:${ref}`])
+  assert.equal(bot.model, ref)
+
+  bot.model = 'openai-chatgpt/gpt-6.3-astra'
+  assert.equal(await rt.applyModel(bot), bot.model)
+  assert.equal(selected.at(-1), 'b1:openai-chatgpt/gpt-6.3-astra')
+})
+
 test('a Bot model applies its thinking level, and only re-selects on a change', async () => {
   const { rt, selected } = bench({ reasoning: { 'deepseek/v4-flash': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' } } } })
   const bot = rt.state.bots.b1 = { id: 'b1', model: 'deepseek/v4-flash', effort: 'low' }

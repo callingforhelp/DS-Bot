@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { SOL_MODEL, SOL_ULTRAFAST_MODEL } from './chatgpt-signin.mjs'
+import { ASTRA63_FAST_MODEL, ASTRA63_MODEL, SOL_MODEL, SOL_ULTRAFAST_MODEL } from './chatgpt-signin.mjs'
 
 const OMIT = ['background', 'conversation', 'max_output_tokens', 'max_tool_calls', 'metadata', 'moderation', 'multi_agent', 'prompt', 'prompt_cache_options', 'prompt_cache_retention', 'safety_identifier', 'temperature', 'top_logprobs', 'top_p', 'truncation', 'user', 'previous_response_id']
 const STATES = new Set(['unsupported', 'signed-out', 'signing-in', 'connected', 'plan-usage-off', 'needs-sign-in', 'temporarily-unavailable'])
@@ -220,10 +220,11 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
         parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
       } catch { throw invalid() }
       const ultrafast = parsed?.model === SOL_ULTRAFAST_MODEL
-      const model = ultrafast ? SOL_MODEL : parsed?.model
+      const fast = parsed?.model === ASTRA63_FAST_MODEL
+      const model = fast ? ASTRA63_MODEL : ultrafast ? SOL_MODEL : parsed?.model
       const reasoningModel = typeof model === 'string' ? signIn.isReasoningModel?.(model) : undefined
       const body = JSON.stringify(previewRequest(
-        ultrafast ? { ...parsed, model, service_tier: 'ultrafast' } : parsed,
+        fast || ultrafast ? { ...parsed, model, service_tier: fast ? 'priority' : 'ultrafast' } : parsed,
         { reasoningModel, cacheRoot: req.headers['x-ds-bot-cache-root'] },
       ))
       const headers = {
@@ -231,8 +232,9 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
         ...affinityHeaders(req.headers, parsed),
       }
       const forward = async () => {
-        const token = ultrafast ? await signIn.getSolUltrafastAccessToken?.() : await signIn.getAccessToken()
-        if (ultrafast && token === undefined) return undefined
+        const token = fast ? await signIn.getAstraFastAccessToken?.()
+          : ultrafast ? await signIn.getSolUltrafastAccessToken?.() : await signIn.getAccessToken()
+        if ((fast || ultrafast) && !token) return undefined
         return fetcher(responsesUrl, {
           method: 'POST', headers: { ...headers, authorization: `Bearer ${token}` },
           body, redirect: 'manual', signal: controller.signal,
@@ -245,7 +247,8 @@ export async function createChatGPTRelay({ signIn, fetch: fetcher = globalThis.f
         upstream = await forward()
       }
       if (upstream === undefined) {
-        localError(res, 403, 'chatgpt_ultrafast_unavailable', 'This ChatGPT account does not currently offer GPT-6.2 Sol Ultrafast.')
+        if (fast) localError(res, 403, 'chatgpt_fast_unavailable', 'This ChatGPT account does not currently offer GPT-6.3 Astra Fast.')
+        else localError(res, 403, 'chatgpt_ultrafast_unavailable', 'This ChatGPT account does not currently offer GPT-6.2 Sol Ultrafast.')
         return
       }
       if (upstream.status >= 300 && upstream.status < 400) {

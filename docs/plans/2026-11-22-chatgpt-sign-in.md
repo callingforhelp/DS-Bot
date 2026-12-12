@@ -82,6 +82,15 @@ and low through max reasoning. It is the ordinary model, not a speed tier: GPT-6
 does not support Ultrafast and never receives the Sol Ultrafast rewrite. An explicit
 supported_in_api:false catalog entry suppresses the supplement, and an empty visible
 catalog still creates no picker entry.
+
+**GPT-6.3 Astra (Fast)** is a separate opt-in choice and may consume more plan usage.
+It requires Fast or priority in the account's 6.3 catalog. For a supplemented model
+without tier metadata, a visible, API-enabled Astra-family Fast offer is sufficient.
+An explicit empty tier list or disabled offer takes precedence over family evidence.
+The relay sends `gpt-6.3-astra` with `service_tier: "priority"` only for this alias,
+rechecking eligibility when credentials rotate. A withdrawn choice stays selected
+and reports an error rather than silently switching models. Standard Astra is unchanged.
+
 When the signed-in account's visible GPT-6.2 Sol catalog entry advertises Ultrafast,
 the model picker offers **GPT-6.2 Sol (Ultrafast)** alongside the standard choice.
 The relay maps this local picker entry to `gpt-6.2-sol` with `service_tier: "ultrafast"`.
