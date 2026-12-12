@@ -2296,10 +2296,15 @@ class LocalMacWorkerTest(unittest.TestCase):
             srv, mcp_url = self._start_fake_gateway(handle_tool, handle_get)
             try:
                 items = collect_local_waiting_items(mcp_url, "tok", dsbot_home=dsbot_home)
+                # A second collect inside the cache TTL must not refan-out to /v1/*.
+                items_again = collect_local_waiting_items(
+                    mcp_url, "tok", dsbot_home=dsbot_home
+                )
             finally:
                 srv.shutdown()
                 srv.server_close()
 
+            self.assertEqual(len(items_again), 5)
             self.assertEqual(
                 sorted(get_paths), ["/v1/bots", "/v1/bots/b1", "/v1/bots/b2"]
             )

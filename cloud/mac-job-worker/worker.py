@@ -826,6 +826,17 @@ def _dsbot_api_get(
     return data
 
 
+# The v1 fallback costs one GET /v1/bots plus one GET per Bot, and the Unified
+# API Gateway rate-limits every request (default 120/min per token). Pollers
+# call collect_local_waiting_items far more often than that budget allows, so
+# the raw API payload is cached briefly; state.json enrichment still reruns.
+_V1_WAITING_CACHE_TTL_SEC = 20.0
+_V1_WAITING_CACHE_LOCK = threading.Lock()
+_V1_WAITING_CACHE: dict[
+    tuple[str, str], tuple[float, list[dict[str, Any]], list[dict[str, Any]]]
+] = {}
+
+
 def _collect_waiting_via_v1_api(
     mcp_url: str, mcp_token: str, timeout: float = 15.0
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -834,6 +845,12 @@ def _collect_waiting_via_v1_api(
     Used when the MCP endpoint no longer serves the legacy list_waiting tool
     (DS Bot v0.4.0+): pending actions come from GET /v1/bots/:id.
     """
+    cache_key = (str(mcp_url), str(mcp_token))
+    now = time.monotonic()
+    with _V1_WAITING_CACHE_LOCK:
+        hit = _V1_WAITING_CACHE.get(cache_key)
+        if hit is not None and now < hit[0]:
+            return [dict(item) for item in hit[1]], list(hit[2])
     base_url = _api_base_from_mcp_url(mcp_url)
     resp = _dsbot_api_get(base_url, mcp_token, "/v1/bots", timeout=timeout)
     bots = resp.get("bots") or []
@@ -914,6 +931,12 @@ def _collect_waiting_via_v1_api(
                         "title": summary,
                     }
                 )
+    with _V1_WAITING_CACHE_LOCK:
+        _V1_WAITING_CACHE[cache_key] = (
+            now + _V1_WAITING_CACHE_TTL_SEC,
+            raw_waiting,
+            bots,
+        )
     return raw_waiting, bots
 
 
@@ -2254,7 +2277,14 @@ def run_dsbot_via_local_mcp(
             if str(item.get(match_key[0]) or "").strip().lower() == wanted
         ]
 
+    last_poll_at = 0.0
     while time.monotonic() < deadline:
+        # wait_for_reply returns at once for terminal/waiting_human runs; keep a
+        # minimum cycle time so fast paths cannot spin requests at the gateway.
+        gap = time.monotonic() - last_poll_at
+        if 0.0 < gap < poll_sleep_sec:
+            time.sleep(poll_sleep_sec - gap)
+        last_poll_at = time.monotonic()
         remaining = deadline - time.monotonic()
         wait_sec = min(25, max(1, int(remaining)))
         if idle_since is not None and idle_grace_sec > 0:
