@@ -89,3 +89,26 @@ test('monitor marks dormant after idle ticks threshold', () => {
 
   assert.equal(swarm.dormant, true)
 })
+
+
+test('an unstarted worker times out without replaying the brief or changing a live turn', async t => {
+  const { rt, monitor } = host(t)
+  let now = 0
+  rt.now = () => now
+  const model = { provider: 'test', model: 'mock' }
+  rt.cachedCatalog = () => [model]
+  rt.selectSessionModel = async () => ({ selected: model })
+  const stopped = []
+  rt.stopSession = async id => stopped.push(id)
+  const swarm = rt.swarm.createSwarm({ coordinatorSessionId: 'parent' })
+  const [worker] = await rt.swarm.addMembers(swarm.id, 'coordinator', { name: 'slow', brief: 'read', model })
+  now = 300_000
+  rt.live.set(worker.sessionId, { turn: 1 })
+  monitor.tick()
+  assert.equal(worker.status, 'starting')
+  rt.live.clear()
+  monitor.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(worker.status, 'stopped')
+  assert.deepEqual(stopped, [worker.sessionId])
+})

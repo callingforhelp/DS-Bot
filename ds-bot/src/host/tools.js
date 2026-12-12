@@ -2186,7 +2186,7 @@ export function install(rt) {
     // can move onto or off a local route after its Agent exists.
     const botId = owns ? rt.selfOf(id) : undefined
     const self = owns ? rt.botOf(botId) : undefined
-    const ref = self?.model ?? self?.appliedModel
+    const ref = rt.swarm?.scopeRef?.(id) ?? self?.model ?? self?.appliedModel
     const route = typeof ref === 'string' ? ref.split('/')[0] : undefined
     const localBot = rt.isLocalAgentRef?.(ref) === true
     // A Session that left the team, a scope of the wrong kind, or a fresh Agent

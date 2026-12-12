@@ -800,6 +800,7 @@ export function install(rt) {
     if (holder !== undefined) warn('ds-bot: %s', readOnly())
     const { migrated, stale } = adopt(readFileState())
     storeReady = true
+    rt.swarm?.restoreOwners()
     notifyStoreSync()
     if (holder !== undefined) return
     if (teamWriteAccess() === 'locked') {

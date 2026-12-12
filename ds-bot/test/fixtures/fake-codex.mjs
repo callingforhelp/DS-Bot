@@ -23,6 +23,11 @@ const exitAfterTurn = process.argv.includes('--exit-after-turn')
 const textOnly = process.argv.includes('--text-only')
 const holdCompact = process.argv.includes('--hold-compact')
 const failResume = process.argv.includes('--fail-resume')
+const astra = process.argv.includes('--astra')
+const snapshot = thread => astra && !process.argv.includes('--missing') ? {
+  model: process.argv.includes('--substitute') ? 'other' : thread.params.model,
+  reasoningEffort: process.argv.includes('--downgrade') ? 'high' : thread.params.config?.model_reasoning_effort,
+} : {}
 const failStart = process.argv.includes('--fail-start')
 const recordAt = process.argv.indexOf('--record')
 const recordPath = recordAt === -1 ? undefined : process.argv[recordAt + 1]
@@ -182,6 +187,10 @@ process.stdin.on('data', (chunk) => {
       case 'initialize': reply(id, { userAgent: 'fake-codex' }); break
       case 'initialized': break
       case 'model/list':
+        if (astra) {
+          reply(id, { data: [{ id: 'gpt-6.3-astra', model: 'gpt-6.3-astra', supportedReasoningEfforts: [{ reasoningEffort: 'persistent' }] }] })
+          break
+        }
         reply(id, {
           data: [{
             id: 'gpt-5.1-codex',
@@ -202,7 +211,7 @@ process.stdin.on('data', (chunk) => {
         if (extra !== undefined) { replyError(id, extra); break }
         const thread = { id: randomUUID(), params }
         threads.set(thread.id, thread)
-        reply(id, { thread: { id: thread.id } })
+        reply(id, { thread: { id: thread.id }, ...snapshot(thread) })
         break
       }
       case 'thread/resume': {
@@ -214,7 +223,7 @@ process.stdin.on('data', (chunk) => {
         // A warm resume uses the loaded thread's existing configuration (#2110).
         thread.params ??= params
         threads.set(thread.id, thread)
-        reply(id, { thread: { id: params.threadId } })
+        reply(id, { thread: { id: params.threadId }, ...snapshot(thread) })
         break
       }
       case 'thread/inject_items': reply(id, {}); break

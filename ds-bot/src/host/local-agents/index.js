@@ -290,7 +290,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     findExecutable,
     spawnEngine,
     prepareSecretEnvForSession: (sessionId, signal) => rt.prepareSecretEnvForSession?.(sessionId, signal),
-    secretEnvForSession: sessionId => rt.secretEnvForSession?.(sessionId),
+    secretEnvForSession: sessionId => rt.swarm?.isWorker?.(sessionId) ? {} : rt.secretEnvForSession?.(sessionId),
     usedModels: route => usedRefs().map(ref => splitRef(ref)).filter(used => used?.provider === route).map(used => used.model),
     record: sessionId => store().sessions[sessionId],
     saveRecord: (sessionId, record) => {
@@ -333,6 +333,11 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       const schemas = liveAgent !== undefined && typeof ctx.tools?.schemas === 'function'
         ? ctx.tools.schemas(liveAgent)
         : (options?.tools ?? [])
+      if (rt.swarm?.isWorker?.(sessionId)) {
+        // A helper can use the board and its own approval flow, not the owner's management tools.
+        const board = new Set(['post_message', 'read_board', 'swarm_wait', 'approve_agent_action'])
+        return schemas.filter(tool => board.has(tool.name))
+      }
       return schemas.filter(tool => names.has(tool.name))
     },
   })
@@ -417,6 +422,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     return live && localAgentBusy(sessionId) ? `${live.route}/default` : undefined
   }
   const isLocalAgentSession = (sessionId) => {
+    const worker = rt.swarm?.scopeRef?.(sessionId)
+    if (worker) return isLocalAgentRef(worker)
     const bot = rt.botOf(rt.selfOf(sessionId))
     if (bot !== undefined && localAgentBusy(sessionId)) return true
     if (modelChangeHeld(bot, engineOf)) {

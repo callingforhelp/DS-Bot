@@ -16,7 +16,7 @@ export function install(rt) {
   let timer
 
   function inspectSwarm(swarm) {
-    if (swarm.closed || swarm.halted) return { action: 'none' }
+    if (swarm.closed || swarm.halted || rt.readOnly?.() !== undefined) return { action: 'none' }
 
     const board = rt.swarm?.boardOf(swarm.id)
     const head = board ? board.lastSeq() : 0
@@ -35,6 +35,10 @@ export function install(rt) {
     let workingCount = 0
     let busyInLive = 0
     for (const member of Object.values(swarm.members)) {
+      if (member.status === 'starting' && member.role === 'worker' && liveSessions.get(member.sessionId)?.turn === undefined
+        && (rt.now?.() ?? Date.now()) - member.since >= DEFAULT_MONITOR_MS) {
+        rt.swarm?.expireStartup?.(member.sessionId)
+      }
       if (member.status === 'working') {
         workingCount += 1
         if (liveSessions.get(member.sessionId)?.turn !== undefined) busyInLive += 1

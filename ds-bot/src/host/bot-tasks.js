@@ -14,6 +14,7 @@ import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, MESSAGE_INLINE_MAX, SOURCE_KIND, STEER
 import { buildFallbackContext } from './context-pack.js'
 import { within } from './folders.js'
 import { absoluteLinks } from './links.js'
+import { ASTRA_MODEL, ASTRA_REF, CODEX_PROVIDER, codexOwner } from './local-agents/persistent-worker.js'
 import { textOf } from './text.js'
 import { activeTasksOf, addressedSession, isActiveTask, isCustomerTask, isLiveTask, retiredTaskSessionIds, returnAddress, taskSessionIds, threadCurrentOfPart, threadOfPart } from './threads.js'
 import { output } from './tools.js'
@@ -1138,7 +1139,7 @@ export function install(rt) {
   }
 
   // Starts a background task for a Bot from either its foreground own chat or a group member Session.
-  async function startTask(fromSessionId, { title, brief, workdir, review_result }, exec, options = {}) {
+  async function startTask(fromSessionId, { title, brief, workdir, review_result, model, effort }, exec, options = {}) {
     const api = options.api === true
     if (rt.isCustomerPart?.(fromSessionId)) {
       throw Object.assign(new Error('Customer conversations cannot start or control background tasks.'), { code: 'bot/invalid' })
@@ -1157,6 +1158,35 @@ export function install(rt) {
     const detail = String(brief ?? '').trim()
     if (name === '' || detail === '') {
       throw Object.assign(new Error('A task needs both a title and a brief.'), { code: 'bot/invalid' })
+    }
+
+    let workerRoute
+    if (model !== undefined || effort !== undefined) {
+      const session = ctx.get('agents')?.get(fromSessionId)?.session
+      const current = session?.requestHeader?.()?.config
+      if (String(model ?? '').trim() === ASTRA_REF && String(effort ?? '').trim().toLowerCase() === 'persistent') {
+        if (!codexOwner(bot) || current?.provider !== CODEX_PROVIDER || !rt.isLocalAgentAvailable?.(CODEX_PROVIDER)) {
+          throw new Error('Persistent workers require an active native Codex parent. No local CLI switch is allowed.')
+        }
+        // listModels also includes saved refs without advertised capabilities.
+        const models = await rt.localAgentModels(CODEX_PROVIDER)
+        if (!models.some(entry => entry.id === ASTRA_MODEL && entry.reasoning?.efforts?.some(level => level.id === 'persistent'))) {
+          throw new Error('Native Codex does not advertise Astra Persistent.')
+        }
+        workerRoute = { ref: ASTRA_REF, effort: 'persistent' }
+      } else {
+        if (isLocalCliBot(bot, session) || rt.isLocalAgentRef?.(bot.appliedModel) || bot.pendingModelChange || rt.isLocalAgentRef?.(String(model ?? '').trim())) {
+          throw new Error('Worker overrides require a DS Bot model and cannot switch local CLI engines or a pending model change.')
+        }
+        const ref = model === undefined
+          ? bot.appliedModel ?? bot.model ?? (current?.provider && current.model ? `${current.provider}/${current.model}` : rt.defaultRef())
+          : await rt.resolveModel(model)
+        if (!ref || rt.isLocalAgentRef?.(ref) || !(await rt.catalog()).some(entry => entry.ref === ref && !entry.needsKey)) {
+          throw new Error('Choose an available DS Bot worker model with a configured provider.')
+        }
+        if (effort !== undefined && !String(effort ?? '').trim()) throw new Error('Specify a thinking level or omit effort.')
+        workerRoute = { ref, ...(effort === undefined ? {} : { effort: await rt.resolveEffort(ref, effort) }) }
+      }
     }
 
     let resolvedDir
@@ -1220,6 +1250,7 @@ export function install(rt) {
     const baseTask = {
       id,
       title: name,
+      ...(workerRoute ? { workerRoute } : {}),
       brief: oneLine(detail, BRIEF_KEPT),
       from: fromSessionId,
       status: 'running',
@@ -3754,6 +3785,8 @@ export function install(rt) {
     parameters: {
       title: { type: 'string', required: true, description: `Short name for the task, at most ${TITLE_MAX} characters, in the user's language` },
       brief: { type: 'string', required: true, description: 'Clear goal, scope, and what to report back' },
+      model: { type: 'string', description: 'Worker provider/model. Codex parents only: local-codex-cli/gpt-6.3-astra with effort persistent.' },
+      effort: { type: 'string', description: 'Optional thinking level supported by the worker model. Alone, pins the current model with this level.' },
       workdir: { type: 'string', description: 'Optional separate working folder (e.g. a git worktree) for this task' },
       review_result: { type: 'boolean', description: 'Set true only when owner review was explicitly requested for this assignment. In your current own chat, the run still ends normally, but the result needs follow-up until you check the deliverable and use task_accept. Ignored in groups.' },
     },

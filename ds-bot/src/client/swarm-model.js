@@ -1,7 +1,7 @@
 import { t } from './i18n.js'
 
 // Pure model helpers for the native swarm UI (usable in Node unit tests without DOM/DSH primitives).
-export const WORKER_STATES = new Set(['working', 'waiting', 'stopped', 'killed'])
+export const WORKER_STATES = new Set(['starting', 'working', 'waiting', 'stopped', 'killed'])
 export const BOARD_POLL_MS = 2500
 
 // A worker waiting on a model quota counts under `quota`, not under its state.

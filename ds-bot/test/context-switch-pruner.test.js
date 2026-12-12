@@ -1610,6 +1610,25 @@ test('real DSH runtime: idle compactNow overflow wraps cause in ManualCompaction
   assert.equal(calls.filter(c => c.kind === 'note').length, 0, 'overflow switch must NOT invoke redundant writeNote LLM call')
 })
 
+test('fresh overflow recovery counts estimated setup once and still checks new growth', async t => {
+  const { rt, agent, agents, calls, archived, runTurn } = await bootRealDshBot(t, {
+    contextWindow: 30_000, defaultMaxTokens: 2_000, checkRatio: 0.4, withPruner: false,
+    onTurn: async step => step !== 1 && step !== 3 ? { text: 'Resumed.' }
+      : { text: 'Done.', usage: { inputTokens: step === 1 ? 16_000 : 20_000, outputTokens: 100 } },
+    onSteward: async () => ({ text: JSON.stringify({ action: 'compact', reason: 'condense' }) }),
+    onCheckpoint: async () => ({ error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Prompt is too long for the model' } }),
+  })
+  await runTurn('Analyze this spec.', agent)
+  const base = () => rt.contextRuntime.partBaseOf('part-1')
+  assert.ok(await waitFor(() => archived.includes('m1') && base() > 11_200, 10_000), 'opening setup exceeds the soft line')
+  assert.equal(rt.chatOf('m1'), 'part-1')
+  const checks = () => calls.filter(c => c.kind === 'steward').length
+  assert.equal(checks(), 1, 'the handoff alone must not trigger a second check')
+  await runTurn('Continue with new material.', agents.get('part-1'))
+  assert.ok(await waitFor(() => archived.includes('part-1') && rt.contextRuntime.partBaseOf('part-2') > 11_200, 10_000))
+  assert.equal(checks(), 2, 'real growth must still trigger maintenance exactly once')
+})
+
 test('real DSH runtime: pruneToolResults returns busy quietly without steward call when ReactLoopAgent is in maintenance', async (t) => {
   const warnings = []
   let holdMaintenance

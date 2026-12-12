@@ -60,6 +60,8 @@ export const TEAM_ENDPOINTS = new Set([
 
 // Exact endpoints that belong to the computer even though their names carry no prefix.
 export const COMPUTER_ONLY_ENDPOINTS = new Set([
+  // Saving a native default can authorize local Codex use for this swarm.
+  'swarm-set-default',
   // Opens the native folder chooser on the computer.
   'folder-pick',
   // Opens the computer's external browser for the ChatGPT sign-in flow.

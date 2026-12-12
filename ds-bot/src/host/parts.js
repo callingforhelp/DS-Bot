@@ -30,6 +30,7 @@ import { openTasksOf } from './tasks.js'
 import { fitPendingAssignmentAnchors, pendingAssignmentHeader, pendingAssignmentRefs } from './pending-work-scope.js'
 import { modelChangeHeld } from './pending-model-change.js'
 import { RESUME_DELAY_MS } from './resume.js'
+import { CODEX_PROVIDER, codexOwner, persistentWorker } from './local-agents/persistent-worker.js'
 import { clip, createClock, escapeRegExp, estimateTokens, messageFileRefs, reminderPrompts, splitRef, textOf } from './text.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
@@ -2365,6 +2366,9 @@ export function install(rt) {
   const rescued = new Map()
   // Parts that have not started a turn yet, with their handoff package's size.
   const freshParts = new Map()
+  // On an empty Session the first pre-step can run before DSH meters the system
+  // prompt and tools. They are part of the opening cost, not conversation growth.
+  const pendingOpeningCost = new WeakMap()
   // Context size where a part started, or where a checkpoint or a failed switch left
   // it (persisted in state.contextParts via ContextRuntime so restarts keep the baseline).
   const partBase = {
@@ -3616,12 +3620,13 @@ export function install(rt) {
         throw new Error('Customer conversations require an isolated hosted model route')
       }
       if (bot === undefined) await rt.selectRoomSession(freshId, room)
-      picked = bot === undefined ? undefined : await freshRoute(bot, session)
+      picked = bot === undefined ? undefined : taskEntry?.workerRoute ?? await freshRoute(bot, session)
       if (customerTask !== undefined && picked !== undefined
         && (rt.localAgentBadge?.(picked.ref) !== undefined || rt.isLocalAgentRef?.(picked.ref) === true)) {
         throw new Error('Customer conversations require an isolated hosted model route')
       }
-      if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
+      if (taskEntry?.workerRoute) await rt.selectWorkerModel(freshId, picked)
+      else if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
       if (bot !== undefined) {
         if (customerTask !== undefined) await rt.applyPermission(bot, freshId, effectiveRoom, { customer: true })
         else await rt.applyPermission(bot, freshId, effectiveRoom)
@@ -3635,6 +3640,7 @@ export function install(rt) {
         }
       }
     } catch (error) {
+      if (taskEntry?.workerRoute) await ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true }).catch(() => {})
       if (customerTask !== undefined) {
         pendingCustomerSessions.delete(freshId)
         rt.chatOwners.delete(freshId)
@@ -3794,7 +3800,7 @@ export function install(rt) {
     // A model the user picked until now went to the earlier part, which was still the
     // Bot's; from here on a change goes to the fresh one.
     const now = customerTask === undefined
-      ? bot === undefined ? undefined : await freshRoute(bot, session)
+      ? bot === undefined ? undefined : taskEntry?.workerRoute ?? await freshRoute(bot, session)
       : latestCustomerRoute
     if (now !== undefined && (now.ref !== picked?.ref || now.effort !== picked?.effort)) await selectRoute({ name }, freshId, now)
     if (job.failed !== undefined) rescued.set(freshId, job.bare ? 'bare' : 'carried')
@@ -4006,7 +4012,9 @@ export function install(rt) {
     const fresh = freshParts.get(agent.id)
     if (fresh !== undefined) {
       freshParts.delete(agent.id)
-      partBase.set(agent.id, (sizeOf(agent.session) ?? 0) + fresh)
+      const opening = sizeOf(agent.session) ?? 0
+      partBase.set(agent.id, opening + fresh)
+      if (opening === 0 && !localPart(agent.session)) pendingOpeningCost.set(agent.session, fresh)
     }
     if (!readOnly() && await folderMove(agent, { midTurn: payload.step > 1 }) !== undefined) return switchBeforeStep(agent, payload, { folder: true })
     // The group's own Session moves for its folder and for the shared transcript's size:
@@ -4322,6 +4330,17 @@ export function install(rt) {
     const lines = await contextLines(agent.session)
     const measured = measureOf(agent.session)
     const tokens = measured?.totalTokens
+    const opening = pendingOpeningCost.get(agent.session)
+    if (opening !== undefined) {
+      pendingOpeningCost.delete(agent.session)
+      // Only an estimate separates non-message overhead from the message surface.
+      // Never attribute provider-reported usage or a later checkpoint to setup.
+      if (measured?.baseline?.kind === 'estimated' && opening === partBase.get(agent.id)
+        && tokens < lines?.hard && agent.session.deriveMessages()[0]?.role === 'system') {
+        const overhead = tokens - measured.surfaceTokens + measured.nodes?.[0]?.tokens
+        if (Number.isFinite(overhead) && overhead > 0) partBase.set(agent.id, Math.min(tokens, opening + overhead))
+      }
+    }
     if (lines !== undefined && Number.isFinite(measured?.nodes?.[0]?.tokens)) {
       contextRuntime.checkPrefixShare(agent.id, { prefixTokens: measured.nodes[0].tokens, usable: lines.usable })
     }
@@ -5602,6 +5621,11 @@ export function install(rt) {
     const dir = workDir !== undefined ? (workDir ?? undefined) : defaultDir
     const capabilities = contextRuntime.capabilitiesFor({ bot, session: ctx.get('agents')?.get(fromSessionId)?.session })
     const isLocal = capabilities.isLocal
+    const nativeWorker = persistentWorker(task.workerRoute)
+    if (task.workerRoute && (isLocal !== nativeWorker || (nativeWorker && (!codexOwner(bot)
+      || ctx.get('agents')?.get(fromSessionId)?.session?.requestHeader?.()?.config?.provider !== CODEX_PROVIDER)))) {
+      throw new Error('A background worker cannot switch engines.')
+    }
     // Capture the parent session's last event seq before async creation/routing so a
     // non-forked inherited ref stays pinned strictly to branch time.
     const sourceSessionAtBranch = ctx.get?.('agents')?.get(fromSessionId)?.session
@@ -5640,9 +5664,18 @@ export function install(rt) {
       sessionId = await rt.createSession(`${bot.name} · ${task.title}`, { dir, bot })
     }
     const sourceAgent = ctx.get('agents')?.get(fromSessionId)
-    const picked = await freshRoute(bot, sourceAgent?.session)
-    if (picked !== undefined) await selectRoute({ name: bot.name }, sessionId, picked)
-    await rt.applyPermission(bot, sessionId, room)
+    const picked = task.workerRoute ?? await freshRoute(bot, sourceAgent?.session)
+    if (task.workerRoute) {
+      try {
+        await rt.selectWorkerModel(sessionId, picked)
+        if (nativeWorker) await rt.applyPermission(bot, sessionId, room)
+      } catch (error) {
+        rt.forgetSessionModel?.(sessionId)
+        await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
+        throw error
+      }
+    } else if (picked !== undefined) await selectRoute({ name: bot.name }, sessionId, picked)
+    if (!nativeWorker) await rt.applyPermission(bot, sessionId, room)
       .catch(error => rt.warn('ds-bot: permission for task %s of %s not applied: %s', task.id, bot.name, error))
     if (rt.botOf(bot.id) !== bot || (room !== undefined && (rt.roomOf(room.id) !== room || !room.members.includes(bot.id)))) {
       await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
@@ -5653,7 +5686,9 @@ export function install(rt) {
     // so a concurrent `pruneLocalAgentSessions(liveRaw)` pass can never delete the new record.
     rt.chatOwners.set(sessionId, bot.id)
     rt.taskOwners.set(sessionId, { botId: bot.id, taskId: task.id, ...(room ? { roomId: room.id } : {}) })
-    if (fork !== false && isLocal && dir === defaultDir && typeof rt.forkLocalAgentSession === 'function') {
+    // An explicit Persistent task starts with the summary, never a loaded parent
+    // fork whose existing model, permissions or effort could override its config.
+    if (!nativeWorker && fork !== false && isLocal && dir === defaultDir && typeof rt.forkLocalAgentSession === 'function') {
       const parsed = splitRef(picked?.ref ?? bot.model ?? bot.appliedModel)
       const canForkCli = capabilities.canFork === true
         || (parsed?.provider !== undefined && await rt.ensureLocalAgentForkCapability?.(parsed.provider) === true)
@@ -5713,7 +5748,7 @@ export function install(rt) {
       noteDefaultPresetPending(bot, sessionId)
     }
     await rt.save()
-    const now = await freshRoute(bot, sourceAgent?.session)
+    const now = task.workerRoute ?? await freshRoute(bot, sourceAgent?.session)
     if (now !== undefined && (now.ref !== picked?.ref || now.effort !== picked?.effort)) {
       await selectRoute({ name: bot.name }, sessionId, now)
     }

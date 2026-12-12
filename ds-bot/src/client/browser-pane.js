@@ -948,7 +948,7 @@ export function BotPanel({ pane, leaving, room, overlay, roster, actions, useSes
                 : roomSubject?.id === taskEntry.roomId && roomSubject.members?.includes(taskBot.id)),
             }))
             : view === 'swarm' && swarmEntry
-              ? h('div', { key: `swarm:${swarmEntry.id}`, className: 'bt-panel-view' }, h(SwarmBoardPanel, { swarmId: swarmEntry.id, roster, actions: panelActions }))
+              ? h('div', { key: `swarm:${swarmEntry.id}`, className: 'bt-panel-view' }, h(SwarmBoardPanel, { swarmId: swarmEntry.id, sessionId: pane.id === bot?.id ? bot.sessionId ?? pane.id : pane.id, roster, actions: panelActions }))
               : (hasSubjectDetails || workspace === undefined)
               ? h('div', { key: `details:${subjectId}:${pane.renaming ? 'rename' : ''}:${pane.tab ?? ''}`, className: 'bt-panel-view' },
                   h(DetailsDrawer, {
