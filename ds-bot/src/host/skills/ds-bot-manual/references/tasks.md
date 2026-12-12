@@ -8,6 +8,8 @@ Open **Settings → Scheduled tasks**. Tasks can belong to a Bot or group. A Bot
 
 Scheduling depends on DSH's optional schedule service. Use the schedule tools only if present in your actual catalog. DS Bot restricts a Bot's scheduled delivery to its own chat, not a new unrelated Session. There is no DS Bot wrapper tool for enabling the schedule service. The user manages the page and any missing service setup.
 
+Use the search field and status filter in Scheduled tasks to locate a reminder.
+
 Before scheduling, establish the prompt, timing and time zone. Explain whether it repeats. Do not create duplicate reminders because a response is slow. If scheduling is unavailable, say so rather than claiming a reminder was saved.
 
 ## Work now

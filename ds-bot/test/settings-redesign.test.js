@@ -1295,3 +1295,67 @@ test('search names a model by provider when two share a name, and offers no swit
   const local = [{ id: 'l', name: 'L', model: 'local-codex-cli/default' }]
   assert.equal(searchHits('deepseek chat', { roster: { bots: local, rooms: [], models } }).filter(hit => hit.kind === 'action').length, 0)
 })
+
+
+test('schedule filters match title or prompt and exact status', async () => {
+  const code = await loadBundle("export { matchesSchedule } from './src/client/schedules.js'")
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, () => makeStatefulReact().React)
+  const { matchesSchedule } = mod.exports
+  const task = { title: 'Hardware watch', prompt: 'Check public releases', status: 'active' }
+  assert.equal(matchesSchedule(task, '  HARDWARE ', 'all'), true)
+  assert.equal(matchesSchedule(task, 'releases', 'active'), true)
+  assert.equal(matchesSchedule(task, 'releases', 'paused'), false)
+  assert.equal(matchesSchedule(task, 'unknown', 'all'), false)
+  assert.equal(matchesSchedule(task, '', 'all'), true)
+})
+
+
+test('SchedulesPage filters tasks by search query and status and shows empty match message', async () => {
+  const code = await loadBundle("export { SchedulesPage } from './src/client/schedules.js'")
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const tasks = [
+      { id: 't-active', botId: 'chief', title: 'Morning briefing', prompt: 'Sum up yesterday', status: 'active', kind: 'daily', time: '09:00', scheduledAt: '2099-01-01T09:00:00Z' },
+      { id: 't-paused', botId: 'chief', title: 'Hardware watch', prompt: 'Check public releases', status: 'paused', kind: 'weekly', time: '10:00', weekdays: [1], scheduledAt: '2099-01-06T10:00:00Z' },
+    ]
+    const view = { available: true, tasks, canPause: true }
+    const actions = { schedules: async () => view }
+    const draw = () => harness.render(harness.React.createElement(mod.exports.SchedulesPage, { roster: baseRoster, actions }))
+    let tree = draw()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = draw()
+
+    const titles = () => findAll(tree, n => n.props?.className === 'bt-task-title').map(textOf)
+    assert.deepEqual(titles(), ['Morning briefing', 'Hardware watch'])
+
+    // The search field matches title or prompt, case-insensitively.
+    findAll(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.onChange({ target: { value: 'hardware' } })
+    tree = draw()
+    assert.deepEqual(titles(), ['Hardware watch'])
+
+    const statusMenu = () => findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Task status')[0]
+    const pickStatus = (label) => {
+      statusMenu().props.onClick()
+      tree = draw()
+      findAll(tree, n => n.props?.role === 'option' && textOf(n) === label)[0].props.onClick()
+      tree = draw()
+    }
+    pickStatus('Paused')
+    assert.deepEqual(titles(), ['Hardware watch'], 'paused filter keeps the paused match')
+
+    // Status 'Active' excludes the paused match: nothing matches, so the
+    // empty-match message shows; clearing the query restores the active task.
+    pickStatus('Active')
+    assert.equal(titles().length, 0)
+    assert.ok(textOf(tree).includes('No matching tasks.'))
+    findAll(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.onChange({ target: { value: '' } })
+    tree = draw()
+    assert.deepEqual(titles(), ['Morning briefing'], 'active filter alone keeps the active task')
+    harness.unmount()
+  })
+})

@@ -1927,6 +1927,10 @@ var JA = {
   "New task": "新しいタスク",
   "No scheduled tasks yet.": "定期タスクはまだありません。",
   "No scheduled tasks yet. Add one": "定期タスクはまだありません。追加する",
+  "Search scheduled tasks": "定期タスクを検索",
+  "Task status": "タスクの状態",
+  "All tasks": "すべてのタスク",
+  "No matching tasks.": "一致するタスクはありません。",
   "Automation tasks are off in DSH": "DSH の「自動化タスク」がオフになっています",
   "No such Bot": "該当する Bot がありません",
   "No such Bot or group chat": "該当する Bot またはグループチャットがありません",
@@ -5769,6 +5773,10 @@ var KO = {
   "New task": "새 작업",
   "No scheduled tasks yet.": "아직 예약 작업이 없습니다.",
   "No scheduled tasks yet. Add one": "아직 예약 작업이 없습니다. 추가하기",
+  "Search scheduled tasks": "예약 작업 검색",
+  "Task status": "작업 상태",
+  "All tasks": "모든 작업",
+  "No matching tasks.": "일치하는 작업이 없습니다.",
   "Automation tasks are off in DSH": 'DSH에서 "자동화 작업"이 꺼져 있습니다',
   "No such Bot": "해당 Bot이 없습니다",
   "No such Bot or group chat": "해당 Bot 또는 그룹 채팅이 없습니다",
@@ -9613,6 +9621,10 @@ var ES = {
   "New task": "Nueva tarea",
   "No scheduled tasks yet.": "Aún no hay tareas programadas.",
   "No scheduled tasks yet. Add one": "Aún no hay tareas programadas. Añade una",
+  "Search scheduled tasks": "Buscar tareas programadas",
+  "Task status": "Estado de la tarea",
+  "All tasks": "Todas las tareas",
+  "No matching tasks.": "No hay tareas coincidentes.",
   "Automation tasks are off in DSH": "Las tareas de automatización están desactivadas en DSH",
   "No such Bot": "No existe ese Bot",
   "No such Bot or group chat": "No existe ese Bot o chat grupal",
@@ -13414,6 +13426,10 @@ var FR = {
   "New task": "Nouvelle tâche",
   "No scheduled tasks yet.": "Aucune tâche planifiée pour le moment.",
   "No scheduled tasks yet. Add one": "Aucune tâche planifiée. En ajouter une",
+  "Search scheduled tasks": "Rechercher des tâches planifiées",
+  "Task status": "Statut de la tâche",
+  "All tasks": "Toutes les tâches",
+  "No matching tasks.": "Aucune tâche correspondante.",
   "Automation tasks are off in DSH": "Les « Tâches d’automatisation » sont désactivées dans DSH",
   "No such Bot": "Bot introuvable",
   "No such Bot or group chat": "Bot ou discussion de groupe introuvable",
@@ -17256,6 +17272,10 @@ var DE = {
   "New task": "Neue Aufgabe",
   "No scheduled tasks yet.": "Noch keine geplanten Aufgaben.",
   "No scheduled tasks yet. Add one": "Noch keine geplanten Aufgaben. Jetzt hinzufügen",
+  "Search scheduled tasks": "Geplante Aufgaben suchen",
+  "Task status": "Aufgabenstatus",
+  "All tasks": "Alle Aufgaben",
+  "No matching tasks.": "Keine passenden Aufgaben.",
   "Automation tasks are off in DSH": "„Automatisierungsaufgaben“ ist in DSH deaktiviert",
   "No such Bot": "Bot nicht gefunden",
   "No such Bot or group chat": "Bot oder Gruppenchat nicht gefunden",
@@ -21178,6 +21198,10 @@ var ZH = {
   "New task": "新建任务",
   "No scheduled tasks yet.": "还没有定时任务。",
   "No scheduled tasks yet. Add one": "还没有定时任务，去添加",
+  "Search scheduled tasks": "搜索定时任务",
+  "Task status": "任务状态",
+  "All tasks": "全部任务",
+  "No matching tasks.": "没有匹配的任务。",
   "Automation tasks are off in DSH": "DSH 的「自动化任务」没有打开",
   "No such Bot": "没有这个 Bot",
   "No such Bot or group chat": "没有这个 Bot 或群聊",
@@ -40564,6 +40588,10 @@ var FOLDER_CSS = `
 // src/client/schedules.js
 var import_react26 = require("react");
 var POLL_MS = 3e4;
+function matchesSchedule(task, query, status) {
+  const needle = query.trim().toLocaleLowerCase();
+  return (status === "all" || task.status === status) && (!needle || `${task.title ?? ""} ${task.prompt ?? ""}`.toLocaleLowerCase().includes(needle));
+}
 var shared = null;
 var listeners = /* @__PURE__ */ new Set();
 function publish(view) {
@@ -40875,15 +40903,18 @@ function SchedulesPage({ roster, actions, start }) {
   const [owner, setOwner] = (0, import_react26.useState)(() => start?.startsWith("bot:") ? start.slice(4) : start?.startsWith("room:") ? start.slice(5) : null);
   const filter = start?.startsWith("bot:") || start?.startsWith("room:");
   const [adding, setAdding] = (0, import_react26.useState)(Boolean(start) && !filter);
+  const [query, setQuery] = (0, import_react26.useState)("");
+  const [status, setStatus] = (0, import_react26.useState)("all");
   if (view === null) return (0, import_react26.createElement)("div", { className: "bt-set-hint" }, t("Loading…"));
   if (!view.available) return (0, import_react26.createElement)(AutomationOff, { actions });
   const shown = (next) => {
     publish(next);
     setAdding(false);
   };
+  const matching = view.tasks.filter((task) => matchesSchedule(task, query, status));
   const byChat = [
-    ...roster.bots.map((bot) => [bot.id, (0, import_react26.createElement)(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, view.tasks.filter((task) => task.botId === bot.id)]),
-    ...roster.rooms.map((room2) => [room2.id, (0, import_react26.createElement)(RoomAvatar, { room: room2, roster, size: 18 }), room2.name, view.tasks.filter((task) => task.botId === void 0 && task.roomId === room2.id)])
+    ...roster.bots.map((bot) => [bot.id, (0, import_react26.createElement)(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, matching.filter((task) => task.botId === bot.id)]),
+    ...roster.rooms.map((room2) => [room2.id, (0, import_react26.createElement)(RoomAvatar, { room: room2, roster, size: 18 }), room2.name, matching.filter((task) => task.botId === void 0 && task.roomId === room2.id)])
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner));
   const addBar = adding ? null : (0, import_react26.createElement)(
     "div",
@@ -40892,12 +40923,18 @@ function SchedulesPage({ roster, actions, start }) {
     owner !== null ? (0, import_react26.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setOwner(null) }, t("Show all")) : null
   );
   return [
+    (0, import_react26.createElement)(
+      "div",
+      { key: "filters", className: "bt-task-filters" },
+      (0, import_react26.createElement)("input", { className: "bt-input", type: "search", "aria-label": t("Search scheduled tasks"), placeholder: t("Search scheduled tasks"), value: query, onChange: (event) => setQuery(event.target.value) }),
+      (0, import_react26.createElement)(SelectMenu, { "aria-label": t("Task status"), value: status, options: [["all", "All tasks"], ["active", "Active"], ["paused", "Paused"], ["ended", "Finished"]].map(([value, label]) => ({ value, label: t(label) })), onChange: setStatus })
+    ),
     adding ? (0, import_react26.createElement)(TaskForm, { key: "form", roster, actions, start: owner ?? (filter ? void 0 : start), onDone: shown, onCancel: () => setAdding(false) }) : null,
     byChat.length === 0 ? !adding ? (0, import_react26.createElement)(
       "section",
       { key: "none", className: "bt-set-section" },
       (0, import_react26.createElement)("div", { className: "bt-la-sec-head" }, (0, import_react26.createElement)("h3", null, t("Scheduled tasks · {count}", { count: 0 })), addBar),
-      (0, import_react26.createElement)("div", { className: "bt-set-card" }, (0, import_react26.createElement)("div", { className: "bt-set-row" }, (0, import_react26.createElement)("span", { className: "bt-set-hint" }, t("No scheduled tasks yet."))))
+      (0, import_react26.createElement)("div", { className: "bt-set-card" }, (0, import_react26.createElement)("div", { className: "bt-set-row" }, (0, import_react26.createElement)("span", { className: "bt-set-hint" }, t(query.trim() || status !== "all" ? "No matching tasks." : "No scheduled tasks yet."))))
     ) : null : byChat.map(([id, avatar, name, tasks], index) => (0, import_react26.createElement)(
       "section",
       { key: id, className: "bt-set-section" },
@@ -40946,6 +40983,8 @@ function ScheduleSummary({ bot, actions }) {
   );
 }
 var SCHEDULE_CSS = `
+.bt-task-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 12px}
+.bt-task-filters .bt-input{flex:1;min-width:160px}
 .bt-task{gap:10px}
 .bt-task[data-done]{opacity:.6}
 .bt-task[data-busy]{opacity:.4}
