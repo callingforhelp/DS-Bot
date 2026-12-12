@@ -39444,11 +39444,11 @@ function filterModelGroups(models2, query) {
     return tokens.every((token) => hay.includes(token));
   })]).filter(([, list]) => list.length > 0);
 }
-function ModelRows({ roster, current: current2, onPick, query = "", filtering = false, opening = 0 }) {
+function ModelRows({ roster, current: current2, onPick, query = "", filtering = false, opening = 0, hasShortcut = false }) {
   const trimmed2 = typeof query === "string" ? query.trim() : "";
   const groups = filterModelGroups(roster.models, trimmed2);
   const [state, setState] = (0, import_react22.useState)({ opening, manual: NO_MANUAL });
-  if (groups.length === 0) return (0, import_react22.createElement)("div", { className: "bt-model-none", role: "status" }, t("No matching models."));
+  if (groups.length === 0) return hasShortcut ? null : (0, import_react22.createElement)("div", { className: "bt-model-none", role: "status" }, t("No matching models."));
   const manual = manualFor(state, opening);
   return (0, import_react22.createElement)(ModelGroupList, {
     groups,
@@ -39688,12 +39688,38 @@ var modelSearch = ({ models: models2, query, setQuery }, menu) => {
     })
   ) : null;
 };
-var modelScroll = ({ roster, models: models2, current: current2, local, reading, opening, query }, pick2) => (0, import_react22.createElement)(
-  "div",
-  { className: "bt-model-scroll" },
-  models2.length > 0 ? (0, import_react22.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening }) : local ? null : (0, import_react22.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
-  reading ? (0, import_react22.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null
-);
+function modelResults({ roster, models: models2, current: current2, local, reading, opening, query }, pick2, shortcut) {
+  return (0, import_react22.createElement)(
+    import_react22.Fragment,
+    null,
+    shortcut,
+    (0, import_react22.createElement)(
+      "div",
+      { className: "bt-model-scroll" },
+      models2.length > 0 ? (0, import_react22.createElement)(ModelRows, { roster: { ...roster, models: models2 }, current: current2, onPick: pick2, query, opening, hasShortcut: Boolean(shortcut) }) : local ? null : (0, import_react22.createElement)("div", { className: "bt-model-none" }, t("No models are set up in DeepSeek Harness yet.")),
+      reading ? (0, import_react22.createElement)("div", { className: "bt-model-none" }, t("Reading models…")) : null
+    )
+  );
+}
+function persistentPath(picker, bot, actions, close, custom) {
+  if (custom || picker.local || picker.roster.readOnly || !bot.id || !actions.openSettings) return null;
+  if (!picker.query.trim().toLowerCase().split(/\s+/).every((word) => "gpt-6.3-astra persistent codex local".includes(word))) return null;
+  return (0, import_react22.createElement)(
+    "button",
+    {
+      type: "button",
+      role: "menuitem",
+      className: "bt-persistent-path",
+      style: { display: "flex", flexDirection: "column", alignItems: "flex-start", flexShrink: 0, padding: "8px 12px", whiteSpace: "normal", textAlign: "left" },
+      onClick: () => {
+        close();
+        actions.openSettings("bots", bot.id);
+      }
+    },
+    (0, import_react22.createElement)("strong", null, "GPT-6.3 Astra Persistent"),
+    (0, import_react22.createElement)("span", { style: { fontSize: "12px", color: "var(--bt-ink-2)" } }, `${t("Engine")} → ${t("Switch")} → ${t("Local agent")} → Codex`)
+  );
+}
 var manageButton = (manage, close) => (0, import_react22.createElement)(
   "button",
   { type: "button", role: "menuitem", onClick: () => {
@@ -39743,7 +39769,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
       "div",
       { ref: menu, className: `bt-menu bt-model-menu${shownPlace.bottom !== void 0 ? " bt-menu-up" : ""}`, "data-wide": wide || void 0, role: "menu", "aria-label": modelMenuLabel(bot), style: shownPlace, "data-leaving": leaving || void 0 },
       modelSearch(picker, menu),
-      modelScroll(picker, pick2),
+      modelResults(picker, pick2, persistentPath(picker, bot, actions, close, onPick || !withEfforts)),
       hasEfforts || manage ? (0, import_react22.createElement)(
         "div",
         { className: "bt-model-foot" },
@@ -39782,7 +39808,7 @@ function InlineModelMenu({ bot, roster, actions, run: run2, wide = false, onPick
         "div",
         { ref: menu, className: "bt-menu bt-model-menu bt-model-inline-menu", role: "menu", "aria-label": modelMenuLabel(bot) },
         modelSearch(picker, menu),
-        modelScroll(picker, pick2),
+        modelResults(picker, pick2, persistentPath(picker, bot, actions, close, onPick || !withEfforts)),
         manage ? (0, import_react22.createElement)("div", { className: "bt-model-foot" }, manageButton(manage, close)) : null
       )
     ),
@@ -68896,7 +68922,9 @@ var modelText = (model) => {
   return model.model ? `${model.provider ? `${model.provider}/` : ""}${model.model}` : "";
 };
 var healthLabel = (value) => value === "available" ? t("available") : value === "unavailable" ? t("unavailable") : t("unknown");
-var routeLabel = (route) => route?.reasoningEffort ? `${modelText(route)} · ${route.reasoningEffort}` : modelText(route);
+var nativeAstra = "local-codex-cli/gpt-6.3-astra";
+var isPersistent = (row) => (row?.id ?? modelText(row)) === nativeAstra && row?.reasoningEffort === "persistent";
+var routeLabel = (route) => isPersistent(route) ? "GPT-6.3 Astra Persistent · Codex" : route?.reasoningEffort ? `${modelText(route)} · ${route.reasoningEffort}` : modelText(route);
 function SwarmIslandPod({ swarms = [], targetId, actions }) {
   const box = (0, import_react83.useRef)(null);
   const live = swarms.filter(isLiveSwarm);
@@ -69025,7 +69053,8 @@ function ModelSwitcher({ swarm, worker, actions, sessionId }) {
       if (!live) return;
       const rows2 = result?.models ?? result;
       if (result?.error || !Array.isArray(rows2)) throw new Error("Invalid catalog");
-      setModels(rows2.filter((row) => typeof row === "string" ? row.trim() : row && (typeof row.id === "string" ? row.id.trim() : row.provider && row.model)));
+      const choices = rows2.filter((row) => typeof row === "string" ? row.trim() : row && (typeof row.id === "string" ? row.id.trim() : row.provider && row.model));
+      setModels(choices.sort((a, b2) => Number(isPersistent(b2)) - Number(isPersistent(a))));
     }).catch(() => {
       if (!live) return;
       setError(t("Request failed"));
@@ -69104,7 +69133,7 @@ function ModelSwitcher({ swarm, worker, actions, sessionId }) {
           return (0, import_react83.createElement)(
             "option",
             { key, value: key, "data-route": id, "data-effort": effort, disabled: limited || model.disabled === true || defaults && health === "unavailable" },
-            `${label2 === id ? label2 : `${label2} (${id})`}${effort ? ` · ${effort}` : ""}${account} · ${healthLabel(health)}${limited ? ` · ${t("Quota")}` : ""}`
+            isPersistent(model) ? `GPT-6.3 Astra Persistent${account} · ${healthLabel(health)}${limited ? ` · ${t("Quota")}` : ""}` : `${label2 === id ? label2 : `${label2} (${id})`}${effort ? ` · ${effort}` : ""}${account} · ${healthLabel(health)}${limited ? ` · ${t("Quota")}` : ""}`
           );
         });
       })
@@ -69248,6 +69277,7 @@ function SwarmBoardPanel({ swarmId, sessionId, roster, actions }) {
   return (0, import_react83.createElement)(
     "div",
     { className: "bt-swarm", "data-closed": closed || void 0 },
+    (0, import_react83.createElement)("style", { "data-bt-board": "swarm" }, boardCss),
     (0, import_react83.createElement)(
       "div",
       { className: "bt-swarm-head" },
@@ -69402,6 +69432,24 @@ var SWARM_CSS = `
 .bt-swarm-error{padding:4px 16px;font-size:12px;line-height:16px;color:var(--bt-danger)}
 @media (prefers-reduced-motion:reduce){.bt-swarm-close,.bt-swarm-send,.bt-swarm-member{transition:none}}
 `;
+var boardCss = scaleCss(SWARM_CSS + `
+.bt-swarm{display:flex;flex-direction:column;box-sizing:border-box;flex:1;min-width:0;width:100%;height:100%;min-height:0;overflow:auto;color:var(--bt-ink);font:13px/1.45 system-ui,sans-serif}
+.bt-swarm *{box-sizing:border-box}
+.bt-swarm .bt-swarm-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;padding:14px 14px 10px}
+.bt-swarm .bt-swarm-title{display:contents}
+.bt-swarm .bt-swarm-name{grid-area:1/1;font-size:16px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-swarm .bt-swarm-sub,.bt-swarm .bt-swarm-title>[role=status]{grid-column:1/-1;font-size:12px;line-height:1.45;overflow-wrap:anywhere;color:var(--bt-ink-2)}
+.bt-swarm .bt-swarm-title>.bt-swarm-error{color:var(--bt-warn);padding:0}
+.bt-swarm .bt-swarm-head>.bt-swarm-close{grid-area:1/2;max-width:155px;white-space:normal;height:auto;padding:6px 9px;background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-swarm .bt-swarm-confirm{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px}
+.bt-swarm .bt-swarm-switch{padding:10px 14px;background:var(--bt-hover);gap:6px;min-width:0}
+.bt-swarm .bt-swarm-select{width:100%;min-width:0;height:34px;font-size:13px;padding:4px 8px}
+.bt-swarm .bt-swarm-roster,.bt-swarm .bt-swarm-tabs{flex:none;overflow-x:auto}
+.bt-swarm .bt-swarm-body{min-height:140px}
+.bt-swarm .bt-swarm-composer{padding:10px 12px;border-top:1px solid var(--bt-line);align-items:center}
+.bt-swarm .bt-swarm-input{min-width:0;resize:vertical;font:inherit}
+.bt-swarm :is(button,select,textarea):focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+`);
 
 // src/client/composer-guards.js
 var PROMPT_TIMEOUT_MS = 2e4;
