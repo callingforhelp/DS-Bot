@@ -11,6 +11,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { MAIN, createBoard } from './swarm-board.js'
+import { safeFailure, swarmRoutes } from './swarm-routes.js'
 
 const run = promisify(execFile)
 
@@ -18,9 +19,9 @@ export const MAX_SWARM_HOPS = 24
 export const COORDINATOR = 'coordinator'
 export const QUOTA_CODES = new Set(['429', 'QUOTA', 'ACCOUNT_QUOTA', 'LOCAL_AGENT_QUOTA'])
 export const QUOTA_TTL_MS = 10 * 60_000
-export const STATUSES = ['working', 'waiting', 'stopped', 'killed']
+export const STATUSES = ['starting', 'working', 'waiting', 'stopped', 'killed']
 const WORKSPACES = ['inherit', 'share', 'branch']
-const DEFAULT_WORKER_MODEL = { provider: 'sub2api-codex', model: 'sub2api/codex' }
+const DEFAULT_WORKER_MODEL = { provider: 'local-codex-cli', model: 'gpt-6.3-astra', reasoningEffort: 'persistent' }
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/i
 const WAKE_TEXT_MAX = 1500
 const SHA = /\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/g
@@ -34,6 +35,10 @@ export function install(rt) {
   /** @type {Map<string, { swarmId: string, memberName: string, role: string, ownerBotId?: string }>} */
   const owners = rt.swarmOwners ??= new Map()
   const boards = new Map()
+  const closing = new Map()
+  const savingDefault = new Map()
+  // Do not let an in-flight save grant account access before the write succeeds.
+  const authorized = swarm => savingDefault.has(swarm.id) ? savingDefault.get(swarm.id) : swarm.localCodexChosen === true
   const quotaMap = new Map()
   const failed = new Set()
   const now = () => rt.now?.() ?? Date.now()
@@ -68,6 +73,8 @@ export function install(rt) {
     if (typeof rt.swarmDeliver === 'function') return rt.swarmDeliver(sessionId, text)
     const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
     const agent = await rt.resolveAgent(sessionId)
+    const at = hooked(sessionId)
+    if (!at || !active(at.swarm, at.member) || at.member.status === 'stopped') return
     agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'swarm' } }))
     await ctx.sessions?.flush?.(agent.session)
   }
@@ -76,12 +83,12 @@ export function install(rt) {
   // Rings the doorbell of every member a post names. A member that is working gets it as
   // a follow-up for its next turn; one that is waiting starts a turn.
   async function ring(swarm, record) {
-    if (swarm.closed || record.wake === undefined) return []
+    if (swarm.closed || closing.has(swarm.id) || record.wake === undefined) return []
     const rung = []
     for (const name of record.wake) {
       const member = swarm.members[name]
       if (member === undefined || member.status === 'killed') continue
-      if (member.status === 'stopped' && swarm.members[record.agent]?.role !== 'coordinator' && record.agent !== 'user') continue
+      if (member.status === 'stopped' && member.role === 'worker') continue
       if (record.agent !== 'user' && record.agent !== 'monitor') {
         swarm.hops = (swarm.hops ?? 0) + 1
         if (swarm.hops > MAX_SWARM_HOPS) {
@@ -93,16 +100,17 @@ export function install(rt) {
           return rung
         }
       }
-      if (member.status !== 'working') { member.status = 'working'; member.since = now() }
+      if (selecting.has(member.sessionId) || !active(swarm, member)) continue
+      if (member.status !== 'working') { member.status = member.role === 'worker' ? 'starting' : 'working'; member.since = now() }
       const text = `[swarm "${swarm.title}" · board #${record.seq} from ${record.agent}${record.channel === MAIN ? '' : ` on #${record.channel}`}]\n${clip(record.text)}`
       try {
+        if (member.role === 'worker' && member.model && !await allowed(swarm, member, member.model)) throw Object.assign(new Error('Selection unavailable'), { code: 'SELECTION' })
+        if (!active(swarm, member) || member.status === 'stopped') continue
         await deliver(member.sessionId, text)
         member.lastBellSeq = record.seq
         rung.push(name)
       } catch (error) {
-        member.status = 'stopped'
-        member.failure = { message: String(error?.message ?? error).slice(0, 200), at: now() }
-        warn('ds-bot: swarm bell to %s failed: %s', name, error)
+        if (active(swarm, member)) hooks.turnFailure(member.sessionId, error)
       }
     }
     return rung
@@ -111,9 +119,10 @@ export function install(rt) {
   /** A post on the board, by a member (or `user`), with its doorbells rung. */
   async function post(swarmId, { agent, text, channel }) {
     const swarm = swarmOf(swarmId)
+    if (rt.readOnly?.() !== undefined || rt.isCustomerPart?.(swarm.coordinatorSessionId)) throw new Error('Board is read-only')
     const external = agent === 'user' || agent === 'monitor' || (typeof agent === 'string' && agent.startsWith('mcp:'))
     if (!external) memberOf(swarm, agent)
-    if (swarm.closed) throw new Error(`Swarm "${swarm.title}" is closed`)
+    if (swarm.closed || closing.has(swarm.id)) throw new Error(`Swarm "${swarm.title}" is closed`)
     if (agent === 'user') { swarm.hops = 0; swarm.halted = false; swarm.dormant = false; swarm.idleTicks = 0 }
     const kind = agent === 'user' ? 'user' : agent === 'monitor' ? 'system' : 'post'
     const record = boardOf(swarmId).post({ agent, text, channel, kind, members: roster(swarm) })
@@ -162,16 +171,19 @@ export function install(rt) {
   }
 
   // ── public operations ───────────────────────────────────────────────────────
-  function createSwarm({ coordinatorSessionId, ownerBotId, title, name = COORDINATOR }) {
+  function createSwarm({ coordinatorSessionId, ownerBotId, title, name = COORDINATOR }, localCodexChosen = false) {
     if (typeof coordinatorSessionId !== 'string' || coordinatorSessionId === '') throw new Error('A swarm needs a coordinator Session')
     const held = owners.get(coordinatorSessionId)
     if (held !== undefined) return state.swarms[held.swarmId]
     const id = randomUUID()
-    const hasDefault = listModelsWithQuota().some(({ provider, model }) => provider === DEFAULT_WORKER_MODEL.provider && model === DEFAULT_WORKER_MODEL.model)
+    if (rt.readOnly?.() !== undefined || rt.isCustomerPart?.(coordinatorSessionId)) throw new Error('Swarm creation unavailable in this Session.')
+    const actual = rt.selfOf?.(coordinatorSessionId)
+    if (actual && ownerBotId && actual !== ownerBotId) throw new Error('Coordinator owner mismatch')
+    ownerBotId = actual ?? ownerBotId
     const swarm = {
       id, title: String(title ?? 'swarm').slice(0, 80) || 'swarm', coordinatorSessionId, ...(ownerBotId === undefined ? {} : { ownerBotId }),
       createdAt: now(), hops: 0, members: {},
-      ...(hasDefault ? { defaultWorkerModel: { ...DEFAULT_WORKER_MODEL } } : {}),
+      defaultWorkerModel: { ...DEFAULT_WORKER_MODEL }, localCodexChosen,
     }
     swarm.members[name] = { name, sessionId: coordinatorSessionId, role: 'coordinator', addedBy: 'user', status: 'working', since: now(), lastPostSeq: 0, workspace: 'inherit' }
     state.swarms[id] = swarm
@@ -187,7 +199,7 @@ export function install(rt) {
    */
   async function addMembers(swarmId, caller, { name, brief, model, n, tasks, fork, workspace = 'inherit' } = {}) {
     const swarm = swarmOf(swarmId)
-    if (swarm.closed) throw new Error(`Swarm "${swarm.title}" is closed`)
+    if (swarm.closed || closing.has(swarm.id)) throw new Error(`Swarm "${swarm.title}" is closed`)
     own(swarm, caller)
     if (!NAME.test(String(name ?? ''))) throw new Error('A member name is 1-32 letters, digits, "_" or "-"')
     if (name.toLowerCase() === 'all' || name.toLowerCase() === 'user' || name.toLowerCase() === 'monitor') throw new Error(`"${name}" is reserved`)
@@ -197,35 +209,44 @@ export function install(rt) {
     const count = slices?.length ?? (Number.isInteger(n) && n > 0 ? n : 1)
     if (count > 12) throw new Error('At most 12 members at once')
     const names = memberNames(swarm, name, count)
-    const workerModel = model === undefined ? swarm.defaultWorkerModel : model
+    if (rt.readOnly?.() !== undefined || rt.isCustomerPart?.(swarm.coordinatorSessionId) || rt.isCustomerPart?.(memberOf(swarm, caller).sessionId)) throw new Error('Worker creation unavailable')
+    if (model === undefined && savingDefault.has(swarm.id)) throw new Error('Worker default is being saved. Try again.')
+    const workerModel = parseModelArg(model === undefined ? swarm.defaultWorkerModel ?? DEFAULT_WORKER_MODEL : model)
+    if (typeof workerModel?.provider !== 'string' || typeof workerModel.model !== 'string') throw new Error('Model needs provider and model')
+    if (native(workerModel) && workspace !== 'inherit') throw new Error('Native Codex needs the same confirmed workspace. Choose an explicit model or inherit the workspace.')
     const added = []
     for (const [at, memberName] of names.entries()) {
+      if (swarm.closed || closing.has(swarm.id)) break
       let tree
-      let dir
+      let dir = native(workerModel) && swarm.ownerBotId ? rt.workDirOf?.({ botId: swarm.ownerBotId }) : undefined
       if (workspace !== 'inherit') {
         tree = await worktree(swarm, memberName, workspace)
         dir = tree.path
       }
       let started
       try {
-        started = await startSession(swarm, memberName, { fork, dir })
+        started = await startSession(swarm, memberName, { fork: native(workerModel) ? undefined : fork, dir })
+        if (swarm.closed || closing.has(swarm.id) || !started.sessionId || owners.has(started.sessionId) || swarm.members[memberName]) throw new Error('Independent worker Session unavailable')
       } catch (error) {
         if (tree !== undefined) await run('git', ['-C', tree.repo, 'worktree', 'remove', tree.path], { timeout: 30_000 }).catch(() => {})
         throw error
       }
       const member = {
         name: memberName, sessionId: started.sessionId, role: 'worker', addedBy: caller, status: 'waiting', since: now(), lastPostSeq: 0, workspace,
-        warm: started.warm, ...(workerModel === undefined ? {} : { model: workerModel }),
+        warm: started.warm, model: { provider: workerModel.provider, model: workerModel.model,
+          ...(workerModel.reasoningEffort === undefined ? {} : { reasoningEffort: workerModel.reasoningEffort }) },
         ...(tree === undefined ? {} : { worktree: tree.path, repo: tree.repo, ...(tree.branch === undefined ? {} : { branch: tree.branch }) }),
       }
       swarm.members[memberName] = member
+      workerIds.add(member.sessionId)
       register(swarm, member)
-      if (tree !== undefined) await Promise.resolve(rt.preauthorizeDir?.(member.sessionId, tree.path)).catch(error => warn('ds-bot: swarm folder not pre-authorized: %s', error))
-      if (workerModel !== undefined && typeof workerModel === 'object') await rt.selectSessionModel?.(member.sessionId, workerModel, { force: true })
+      if (tree !== undefined && !native(workerModel)) await Promise.resolve(rt.preauthorizeDir?.(member.sessionId, tree.path)).catch(error => warn('ds-bot: swarm folder not pre-authorized: %s', error))
+      try { await choose(swarm, member, workerModel) } catch { added.push(member); continue }
       const intro = [
         slices === undefined ? brief.trim() : `${brief.trim()}\n\nYour slice: ${slices[at]}`,
         started.warm ? '' : await coldStartContext(member, swarm),
       ].filter(Boolean).join('\n\n')
+      if (!active(swarm, member)) break
       await post(swarmId, { agent: caller, text: `@${memberName} ${intro}` })
       added.push(member)
     }
@@ -247,6 +268,13 @@ export function install(rt) {
   function statusView(swarmId, viewer) {
     const swarm = swarmOf(swarmId)
     const board = boardOf(swarmId)
+    const model = swarm.defaultWorkerModel ?? DEFAULT_WORKER_MODEL
+    const health = routes.defaultInfo({ ...swarm, defaultWorkerModel: model })
+    if (native(model)) {
+      const row = listModelsWithQuota({ swarmId }).find(item => native(item))
+      health.availability = row?.availability ?? 'unavailable'
+      health.requiresChoice = !authorized(swarm) || health.limited || health.availability === 'unavailable'
+    }
     return {
       id: swarm.id, title: swarm.title, head: board.lastSeq(), channels: board.channelNames(),
       status: swarm.closed === true ? 'closed' : 'active',
@@ -254,50 +282,161 @@ export function install(rt) {
       ownerSessionId: swarm.coordinatorSessionId,
       ownerBotId: swarm.ownerBotId ?? null,
       ...(swarm.defaultWorkerModel === undefined ? {} : { defaultWorkerModel: swarm.defaultWorkerModel }),
+      defaultWorkerHealth: { ...health, model },
+      canSetDefault: canSetDefault(swarm),
+      needsLocalConsent: native(model) && !authorized(swarm),
       createdAt: swarm.createdAt,
       updatedAt: swarm.lastPostAt ?? swarm.createdAt,
       members: Object.values(swarm.members).map(member => ({
         name: member.name, role: member.role, status: member.status, state: member.status, model: member.model, addedBy: member.addedBy,
         lastPostSeq: member.lastPostSeq ?? 0, workspace: member.workspace, ...(member.worktree === undefined ? {} : { worktree: member.worktree }),
-        ...(member.failure === undefined ? {} : { failure: member.failure }),
+        ...(member.failure === undefined ? {} : { failure: safeFailure(member.failure, member.failure.at) }),
         ...(member.quota === undefined ? {} : { quota: member.quota }),
         ...(viewer !== undefined && member.name === viewer ? { you: true } : {}),
       })),
     }
   }
 
-  // The models to choose from: DSH's catalog, with those that returned a quota failure
-  // lately marked `limited`.
-  function listModelsWithQuota({ all = false } = {}) {
-    const raw = rt.cachedCatalog?.()
-    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.models) ? raw.models : []
-    const rows = []
-    for (const entry of list) {
-      const provider = entry.provider ?? entry.providerId
-      const model = entry.model ?? entry.id
-      if (provider === undefined || model === undefined) continue
-      if (!all && entry.hidden === true) continue
-      const at = quotaMap.get(`${provider}/${model}`)
-      const limited = at !== undefined && now() - at < QUOTA_TTL_MS
-      const label = entry.name ?? entry.label ?? model
-      rows.push({ id: `${provider}/${model}`, name: label, provider, model, label, limited, quota: limited ? 'limited' : 'ok', ...(limited ? { limitedAt: at } : {}) })
-    }
-    return rows
+  const routes = swarmRoutes(rt, now, quotaMap)
+  const selecting = new Map()
+  const scopeRef = id => {
+    const at = hooked(id)
+    if (at?.member.role !== 'worker') return undefined
+    const route = selecting.get(id) ?? (at.member.workerRoute || at.member.status !== 'stopped' ? at.member.model : undefined)
+    return route ? `${route.provider}/${route.model}` : undefined
   }
-
-  async function switchMemberModel(swarmId, caller, name, route) {
+  const native = route => Object.keys(DEFAULT_WORKER_MODEL).every(key => route?.[key] === DEFAULT_WORKER_MODEL[key])
+  const active = (swarm, member) => !swarm.closed && !closing.has(swarm.id) && member.status !== 'killed'
+    && owners.get(member.sessionId)?.swarmId === swarm.id && rt.readOnly?.() === undefined
+  function nativeWorker(sessionId) {
+    const at = hooked(sessionId)
+    if (!at || at.member.role !== 'worker' || !native(at.member.model) || !active(at.swarm, at.member) || !['starting', 'working'].includes(at.member.status) || !authorized(at.swarm)) return
+    const workerRoute = at.member.workerRoute
+    if (workerRoute?.ref !== 'local-codex-cli/gpt-6.3-astra' || workerRoute.effort !== 'persistent') return
+    return { from: at.swarm.coordinatorSessionId, workerRoute }
+  }
+  function listModelsWithQuota(options = {}) {
+    const rows = routes.listModelsWithQuota(options)
+    const raw = rt.cachedCatalog?.()
+    const entries = Array.isArray(raw) ? raw : raw?.models ?? []
+    const byRef = new Map(entries.map(item => [`${item?.provider ?? item?.providerId}/${item?.model ?? item?.id}`, item]))
+    // Local CLI discovery is lazy. Offer a check, never a claim of availability.
+    if (rt.isLocalAgentAvailable?.(DEFAULT_WORKER_MODEL.provider) && !byRef.has('local-codex-cli/gpt-6.3-astra')) {
+      rows.push({ ...DEFAULT_WORKER_MODEL, id: 'local-codex-cli/gpt-6.3-astra', name: 'Check Astra Persistent', availability: 'unknown' })
+    }
+    return rows.map(row => {
+      if (!row.provider.startsWith('local-')) {
+        const entry = byRef.get(row.id)
+        const efforts = entry?.reasoning?.efforts?.map(level => level.id).filter(id => typeof id === 'string' && id.toLowerCase() !== 'persistent')
+        return efforts?.length ? { ...row, efforts } : row
+      }
+      if (row.provider !== DEFAULT_WORKER_MODEL.provider || row.model !== DEFAULT_WORKER_MODEL.model
+        || typeof rt.selectWorkerModel !== 'function' || rt.isLocalAgentAvailable?.(row.provider) !== true) {
+        return { ...row, disabled: true, availability: 'unavailable' }
+      }
+      return { ...row, reasoningEffort: 'persistent' }
+    })
+  }
+  function canSetDefault(swarm) {
+    const id = swarm.coordinatorSessionId
+    const owner = owners.get(id)
+    return !!swarm.ownerBotId && owner?.swarmId === swarm.id && owner.role === 'coordinator'
+      && rt.chatOwners?.get(id) === swarm.ownerBotId && !rt.taskOwners?.has(id) && !rt.groupOwners?.has(id)
+      && !rt.isCustomerPart?.(id) && !swarm.closed && !closing.has(swarm.id) && rt.readOnly?.() === undefined
+  }
+  async function setDefault({ swarmId, sessionId, model, localCodexChosen }) {
+    const swarm = swarmOf(swarmId)
+    if (!canSetDefault(swarm) || sessionId !== swarm.coordinatorSessionId || savingDefault.has(swarmId)) {
+      throw new Error('Change the default from the active coordinator chat.')
+    }
+    const row = listModelsWithQuota({ swarmId }).find(item => item.provider === model?.provider && item.model === model?.model)
+    if (!row || row.disabled || row.limited || row.availability === 'unavailable') throw new Error('Worker model unavailable.')
+    const effort = model.reasoningEffort
+    if (row.provider.startsWith('local-')) {
+      if (!native(model) || localCodexChosen !== true) throw new Error('Confirm local Codex usage for this swarm.')
+    } else if (effort !== undefined && !row.efforts?.includes(effort)) throw new Error('Unsupported worker effort.')
+    const route = native(model) ? { ...DEFAULT_WORKER_MODEL } : routes.validate(swarm, model)
+    const previous = { defaultWorkerModel: swarm.defaultWorkerModel, workerDefaultChosen: swarm.workerDefaultChosen, localCodexChosen: swarm.localCodexChosen }
+    savingDefault.set(swarmId, swarm.localCodexChosen === true)
+    swarm.defaultWorkerModel = route
+    swarm.workerDefaultChosen = true
+    if (native(route)) swarm.localCodexChosen = true
+    try {
+      await rt.save({ required: true })
+    } catch {
+      Object.assign(swarm, previous)
+      throw new Error('Could not save the worker default.')
+    } finally { savingDefault.delete(swarmId) }
+    return { defaultWorkerModel: route }
+  }
+  async function allowed(swarm, member, route, userPicker = false) {
+    const from = swarm.coordinatorSessionId
+    if (!active(swarm, member) || rt.isCustomerPart?.(from) || rt.isCustomerPart?.(member.sessionId)) return false
+    if (!native(route)) return !route?.provider?.startsWith('local-') && String(route?.reasoningEffort).toLowerCase() !== 'persistent'
+    if (rt.taskOwners?.has(from) || rt.groupOwners?.has(from) || (!userPicker && !authorized(swarm)) || member.warm || !swarm.ownerBotId || rt.chatOwners?.get(from) !== swarm.ownerBotId || rt.isLocalAgentAvailable?.(route.provider) !== true
+      || typeof rt.selectWorkerModel !== 'function' || !rt.ctx.tools?.schemas || !rt.resolveAgent) return false
+    const [parent, child] = await Promise.all([rt.resolveAgent(from), rt.resolveAgent(member.sessionId)])
+    const bot = rt.botOf?.(swarm.ownerBotId) ?? state.bots?.[swarm.ownerBotId]
+    if (!bot || bot.pendingModelChange || bot.permission === 'review' || parent.session.id !== from || child.session.id !== member.sessionId) return false
+    const cwd = parent.session.header?.cwd
+    if (!cwd || child.session.header?.cwd !== cwd || member.workspace !== 'inherit') return false
+    rt.hideBotUnusedTools?.(child)
+    const approval = ctx.get?.('approval')
+    if (!approval?.request || !approval.overrideOf || approval.overrideOf(parent.session) !== undefined || approval.overrideOf(child.session) !== undefined) return false
+    const policy = ctx.get?.('sandboxPolicy')
+    const mode = policy?.resolve({ session: parent.session })?.mode
+    if ((bot.permission ?? rt.permissionCatalog?.()?.defaultPreset) !== mode || !['workspace-write', 'danger-full-access'].includes(mode) || policy.resolve({ session: child.session })?.mode !== mode) return false
+    const tools = agent => new Set(ctx.tools.schemas(agent).map(tool => tool.name))
+    const source = tools(parent)
+    const target = tools(child)
+    return source.has('swarm') && target.has('approve_agent_action') && target.has('post_message') && target.has('read_board') && active(swarm, member)
+  }
+  async function choose(swarm, member, requested, userPicker = false) {
+    const id = member.sessionId
+    if (selecting.has(id)) throw new Error('Worker selection in progress')
+    selecting.set(id, requested)
+    try {
+      const route = native(requested) ? { ...DEFAULT_WORKER_MODEL } : routes.validate(swarm, requested)
+      const wanted = () => active(swarm, member) && rt.live?.get(id)?.turn === undefined && !rt.localAgentBusy?.(id)
+      if (!wanted() || !await allowed(swarm, member, route, userPicker)) throw new Error('Worker access unavailable')
+      const workerRoute = { ref: `${route.provider}/${route.model}`, ...(route.reasoningEffort ? { effort: route.reasoningEffort } : {}) }
+      if (native(route)) {
+        const models = await rt.localAgentModels(route.provider)
+        if (!models.some(entry => entry.id === route.model && entry.reasoning?.efforts?.some(level => level.id === 'persistent'))
+          || !wanted() || !await allowed(swarm, member, route, userPicker)) throw new Error('Native Persistent unavailable')
+        await rt.catalog?.({ fresh: true })
+        routes.validate(swarm, route)
+        if (!wanted()) throw new Error('Worker stopped')
+        await rt.selectWorkerModel(id, workerRoute)
+        if (!wanted()) throw new Error('Worker stopped')
+        if (userPicker) swarm.localCodexChosen = true
+      } else {
+        if (native(member.model)) await rt.closeLocalAgentSession?.(id, 'worker model changed')
+        const result = await rt.selectSessionModel(id, route, { force: true, stillWanted: wanted, confirmSelected: selected => matches(route, selected) })
+        if (!wanted() || !matches(route, result?.selected)) throw new Error('Unconfirmed worker selection')
+      }
+      member.workerRoute = workerRoute
+      member.model = route
+      delete member.quota
+      delete member.failure
+      member.status = 'waiting'
+      failed.delete(id)
+    } catch (error) {
+      if (active(swarm, member)) hooks.turnFailure(id, { code: 'SELECTION' })
+      throw new Error('Select an available worker model and check Session access.', { cause: error })
+    } finally { selecting.delete(id) }
+  }
+  function matches(route, selected) {
+    return selected?.provider === route.provider && selected.model === route.model
+      && (route.reasoningEffort === undefined || selected.reasoningEffort === route.reasoningEffort)
+  }
+  async function switchMemberModel(swarmId, caller, name, route, userPicker = false) {
     const swarm = swarmOf(swarmId)
     const actor = own(swarm, caller)
     const member = memberOf(swarm, name)
-    if (member.status === 'killed') throw new Error(`${member.name} was killed`)
-    if (actor.role !== 'coordinator' && actor.name !== member.name && member.addedBy !== actor.name) throw new Error(`${actor.name} may switch only itself or the members it added`)
-    if (member.status === 'working' && actor.name !== member.name) throw new Error(`${member.name} is working; switch a waiting member`)
-    if (typeof route?.provider !== 'string' || typeof route?.model !== 'string') throw new Error('model needs provider and model')
-    await rt.selectSessionModel(member.sessionId, route, { force: true })
-    member.model = route
-    delete member.quota
-    if (member.status === 'stopped') member.status = 'waiting'
-    failed.delete(member.sessionId)
+    if (member.role !== 'worker' || !active(swarm, member) || !['waiting', 'stopped'].includes(member.status)) throw new Error('Choose an idle worker')
+    if (actor.role !== 'coordinator' && actor.name !== member.name && member.addedBy !== actor.name) throw new Error('Not your worker')
+    await choose(swarm, member, route, userPicker)
     await save()
     return member
   }
@@ -309,8 +448,13 @@ export function install(rt) {
     if (member.role === 'coordinator') throw new Error('The coordinator cannot be killed; close the swarm instead')
     if (actor.role !== 'coordinator' && member.addedBy !== actor.name) throw new Error(`${actor.name} may kill only the members it added`)
     if (member.status === 'killed') return { member, workspace: 'kept' }
-    try { await rt.stopSession?.(member.sessionId) } catch (error) { warn('ds-bot: swarm member not stopped: %s', error) }
+    if (!active(swarm, member)) throw new Error('Worker cannot be stopped here')
     member.status = 'killed'
+    try { await stopWorker(member.sessionId) } catch {
+      member.status = 'stopped'
+      await save()
+      throw new Error('Worker cancellation not confirmed. Try again.')
+    }
     member.since = now()
     owners.delete(member.sessionId)
     let workspace = member.worktree === undefined ? 'none' : 'kept'
@@ -340,12 +484,39 @@ export function install(rt) {
     return swarm.title
   }
 
+  async function stopWorker(sessionId) {
+    await rt.closeLocalAgentSession?.(sessionId, 'swarm stopped')
+    if (rt.stopSession) return rt.stopSession(sessionId)
+    const agent = await rt.resolveAgent?.(sessionId)
+    if (!agent) return
+    // A queued doorbell could otherwise restart the helper after cancellation.
+    for (const message of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
+      if (message.source?.kind === 'swarm') agent.inbox.remove(message.id)
+    }
+    agent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' })
+    await rt.stopSubagents?.(sessionId)
+  }
+
   // Closing keeps what the swarm decided: each `[done]` post goes to memory as an
   // observation, and each commit it names as provenance.
   async function closeSwarm(swarmId, caller) {
+    if (rt.readOnly?.() !== undefined) throw new Error('Host is read-only.')
     const swarm = swarmOf(swarmId)
     if (caller !== 'user' && own(swarm, caller).role !== 'coordinator') throw new Error('Only the coordinator closes the swarm')
+    if (closing.has(swarmId)) return closing.get(swarmId)
     if (swarm.closed) return { decisions: 0, shas: 0 }
+    const result = finishClose(swarm).finally(() => closing.delete(swarmId))
+    closing.set(swarmId, result)
+    return result
+  }
+
+  async function finishClose(swarm) {
+    const swarmId = swarm.id
+    for (const member of Object.values(swarm.members)) {
+      if (member.role !== 'worker' || member.status === 'killed' || member.sessionId === swarm.coordinatorSessionId) continue
+      await stopWorker(member.sessionId)
+      member.status = 'stopped'
+    }
     const dones = rt.ledger.records(boardOf(swarmId).book).filter(record => Number.isInteger(record.seq) && /^\s*(?:@[\w#-]+\s+)*\[done\]/i.test(record.text))
     let decisions = 0
     let shas = 0
@@ -359,7 +530,6 @@ export function install(rt) {
     swarm.closed = true
     swarm.closedAt = now()
     for (const member of Object.values(swarm.members)) {
-      if (member.role !== 'coordinator' && member.status !== 'killed') { try { await rt.stopSession?.(member.sessionId) } catch { /* already idle */ } member.status = 'stopped' }
       owners.delete(member.sessionId)
     }
     await save()
@@ -375,9 +545,10 @@ export function install(rt) {
     return swarm === undefined || member === undefined || member.status === 'killed' ? undefined : { swarm, member }
   }
   const hooks = {
-    turnStart(sessionId) {
+    turnStart(sessionId, nativeAccepted = false) {
       const at = hooked(sessionId)
-      if (at === undefined) return
+      if (at === undefined || (at.member.role === 'worker' && at.member.status === 'stopped') || !active(at.swarm, at.member)) return
+      if (native(at.member.model) && !nativeAccepted) return
       failed.delete(sessionId)
       at.member.status = 'working'
       at.member.since = now()
@@ -388,38 +559,68 @@ export function install(rt) {
     turnEnd(sessionId) {
       const at = hooked(sessionId)
       if (at === undefined || failed.has(sessionId) || at.member.status === 'stopped') return
+      if (at.member.status === 'starting') return hooks.turnFailure(sessionId, { code: 'SELECTION' })
+      if (at.member.status !== 'working') return
+      delete at.member.quota
+      routes.observe(at.swarm, at.member)
       at.member.status = 'waiting'
       at.member.since = now()
       void save()
     },
     turnFailure(sessionId, failure = {}) {
       const at = hooked(sessionId)
-      if (at === undefined) return
+      if (at === undefined || !active(at.swarm, at.member)) return
       failed.add(sessionId)
       at.member.status = 'stopped'
       at.member.since = now()
-      at.member.failure = { code: failure.code, status: failure.status, message: String(failure.message ?? '').slice(0, 200), at: now() }
-      if (isQuota(failure)) {
-        at.member.quota = { code: String(failure.code ?? failure.status), at: now() }
-        const route = at.member.model
-        if (route?.provider && route?.model) quotaMap.set(`${route.provider}/${route.model}`, now())
-        if (!at.swarm.closed) {
-          try {
-            const record = boardOf(at.swarm.id).post({ agent: 'monitor', kind: 'system', text: `[quota] ${at.member.name} stopped on ${at.member.quota.code}. @${COORDINATOR} switch its model (swarm action "model") or kill it.`, members: roster(at.swarm) })
-            void ring(at.swarm, record)
-          } catch (error) { warn('ds-bot: quota notice not posted: %s', error) }
-        }
+      at.member.failure = safeFailure(failure, now())
+      delete at.member.quota
+      if (isQuota(at.member.failure)) at.member.quota = { code: at.member.failure.code, at: now() }
+      routes.observe(at.swarm, at.member, at.member.failure)
+      if (at.member.role === 'worker' && active(at.swarm, at.member)) {
+        const tag = at.member.quota ? 'quota' : 'failed'
+        const text = `[${tag}] ${at.member.name} stopped. ${at.member.failure.message} @coordinator choose a model and send a new mention.`
+        try {
+          const record = boardOf(at.swarm.id).post({ agent: 'monitor', kind: 'system', text, members: roster(at.swarm) })
+          void ring(at.swarm, record).catch(() => warn('Swarm notice failed'))
+        } catch { warn('Swarm notice failed') }
       }
       void save()
     },
   }
 
   // A restart leaves no turn running: whatever was working is stopped, not working.
-  for (const swarm of Object.values(state.swarms)) {
-    for (const member of Object.values(swarm.members)) {
-      if (member.status === 'working' && member.role !== 'coordinator') member.status = 'stopped'
-      if (member.status !== 'killed' && !swarm.closed) register(swarm, member)
+  const workerIds = new Set()
+  function restoreOwners() {
+    for (const swarm of Object.values(state.swarms)) {
+      for (const member of Object.values(swarm.members)) {
+        if (member.role === 'worker') {
+          workerIds.add(member.sessionId)
+          if (['starting', 'working'].includes(member.status)) member.status = 'stopped'
+        }
+        if (member.status !== 'killed' && !swarm.closed) register(swarm, member)
+      }
     }
+  }
+  restoreOwners()
+
+  function expireStartup(id) {
+    const at = hooked(id)
+    if (!at || at.member.status !== 'starting' || !active(at.swarm, at.member)) return
+    hooks.turnFailure(id, { code: 'SELECTION' })
+    selecting.set(id, at.member.model)
+    void stopWorker(id).catch(() => warn('Worker cancellation not confirmed')).finally(() => selecting.delete(id))
+  }
+
+  async function checkStep(options) {
+    if (!workerIds.has(options.sessionId)) return undefined
+    const at = hooked(options.sessionId)
+    if (!at || !['starting', 'working'].includes(at.member.status)) return false
+    const route = at.member.model
+    if (native(route) && !nativeWorker(options.sessionId)) return false
+    if (!active(at.swarm, at.member) || (String(options.reasoningEffort).toLowerCase() === 'persistent' && !native(route))) return false
+    if (!route) return !options.provider?.startsWith('local-')
+    return matches(route, options) && await allowed(at.swarm, at.member, route) && active(at.swarm, at.member)
   }
 
   // ── views and endpoint for the MCP server and the channel ───────────────────
@@ -437,7 +638,7 @@ export function install(rt) {
     return value
   }
 
-  async function swarmEndpoint(endpoint, body = {}) {
+  async function swarmEndpoint(endpoint, body = {}, { userPicker = false, userStart = false, userDefault = false } = {}) {
     try {
       switch (endpoint) {
         case 'list':
@@ -464,15 +665,18 @@ export function install(rt) {
             ownerBotId: body.ownerBotId,
             title: body.title,
             name: body.name,
-          })
+          }, userStart && body.localCodexChosen === true)
           return { swarm: statusView(created.id) }
         }
         case 'add':
         case 'swarm-add':
           return { added: await addMembers(body.swarmId, body.agent ?? COORDINATOR, body) }
+        case 'swarm-set-default':
+          if (!userDefault) throw new Error('Only the user can set the worker default.')
+          return await setDefault(body)
         case 'switch-model':
         case 'swarm-switch-model': {
-          const updated = await switchMemberModel(body.swarmId, body.agent ?? COORDINATOR, body.name, parseModelArg(body.model))
+          const updated = await switchMemberModel(body.swarmId, body.agent ?? COORDINATOR, body.name, parseModelArg(body.model), userPicker)
           return { member: updated }
         }
         case 'close':
@@ -490,7 +694,7 @@ export function install(rt) {
 
   const swarm = {
     createSwarm, addMembers, statusView, listModelsWithQuota, switchMemberModel, killMember, channelOp, closeSwarm, setTitle,
-    post, ring, boardOf, swarmOf, memberOf, roster, hooks, quotaMap,
+    post, ring, boardOf, swarmOf, memberOf, roster, hooks, quotaMap, nativeWorker, restoreOwners, checkStep, expireStartup, scopeRef, isWorker: id => workerIds.has(id),
     readBoard: (swarmId, options) => boardOf(swarmId).readBoard({ coordinator: COORDINATOR, ...options }),
   }
   Object.assign(rt, {

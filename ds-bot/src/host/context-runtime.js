@@ -66,6 +66,8 @@ export function install(rt) {
 
   const providerOf = (target, explicitRoute) => {
     if (explicitRoute?.provider) return explicitRoute.provider
+    const worker = rt.swarm?.scopeRef?.(sessionIdOf(target))
+    if (worker) return splitRef(worker)?.provider
     if (target !== null && typeof target === 'object') {
       if (typeof target.provider === 'string' && target.provider !== '') return target.provider
       const fromHeader = target.session?.requestHeader?.()?.config?.provider ?? target.requestHeader?.()?.config?.provider
@@ -117,6 +119,8 @@ export function install(rt) {
 
   async function resolveRoute(target, explicitRoute) {
     if (explicitRoute?.provider && explicitRoute?.model) return explicitRoute
+    const worker = rt.swarm?.scopeRef?.(sessionIdOf(target))
+    if (worker) return splitRef(worker)
     if (target !== null && typeof target === 'object') {
       const fromSession = routeFromSession(target.session ?? target)
       if (fromSession?.provider && fromSession?.model) return fromSession

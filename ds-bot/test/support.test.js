@@ -331,10 +331,9 @@ test('staff definitions remain byte-identical to the reviewed integration; the p
   t.after(() => ctx.dispose())
   await rt.load()
   const defs = JSON.stringify(rt.teamTools.filter(tool => !['message_bot', 'support_policy'].includes(tool.name)))
-  // The reviewed coordination and result-reader additions are the only changes to the
-  // PR16 staff snapshot: continuous_run is added; ask_user and read_own_chat are updated.
-  assert.equal(Buffer.byteLength(defs), 54527)
-  assert.equal(createHash('sha256').update(defs).digest('hex'), 'b28a064cd26ff0b6b5be802d95a96dab38f1ee9a326a540a89787311ba5d591e')
+  // Includes task_start model/effort and the coordinator-only swarm close action and its user_requested flag.
+  assert.equal(Buffer.byteLength(defs), 55017)
+  assert.equal(createHash('sha256').update(defs).digest('hex'), '5ee9546972f84aa969149df34b41fede2783f895cb9193c27c283e4be886342f')
   const tool = rt.teamTools.find(tool => tool.name === 'support_policy')
   assert.match(await tool.execute({ action: 'search', query: 'policy' }, { agent: { id: 'staff' } }), /Only customer/)
 })

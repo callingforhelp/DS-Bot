@@ -5582,7 +5582,17 @@ test('92. W122 CM-9DCF-01: a copy the first remove() could not take out keeps th
   h2.ctx.sessions.flush = async (session) => { flushed.push(session?.id) }
   current.inbox.nextTurn.length = 0
   h2.emit('planner', 'user/message', { source: w83Src('ex-w122-03'), content: [{ type: 'text', text: 'x' }] })
-  await new Promise(resolve => setTimeout(resolve, 40))
+  const journal = join(home, 'withdrawal-flushes.json')
+  const receiptKey = receiptKeyOf(w83Src('ex-w122-03'))
+  const journaled = () => {
+    if (!existsSync(journal)) return false
+    const data = JSON.parse(readFileSync(journal, 'utf8'))
+    return data.version === 2 && data.sessions?.[prior.id]?.some(item =>
+      item.exchangeId === 'ex-w122-03' && item.receiptKey === receiptKey &&
+      item.settle?.sessionId === 'planner' && item.settle.receiptKey === receiptKey)
+  }
+  await h2.waitUntil(journaled)
+  assert.equal(journaled(), true, 'the prior part must journal this receipt and its settlement')
   assert.notEqual(h2.rt.coordination.deliveryStatus('ex-w122-03'), 'consumed', 'a runnable copy remains: the row is not consumed')
   assert.equal(existsSync(join(home, 'withdrawal-flushes.json')), true, 'the obligation is journaled')
   assert.equal(await h2.rt.flushPendingWithdrawals(), false, 'the copy is still queued')

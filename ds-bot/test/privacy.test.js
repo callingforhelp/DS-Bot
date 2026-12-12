@@ -1228,6 +1228,101 @@ test('run_code allows workspace api-*/mcp.json files while guardApiFiles still b
   }
 })
 
+test('API resource fields allow ordinary workspace operations', async (t) => {
+  const { run, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  agentOf('b').session.header.cwd = project
+  const cases = [
+    ['bash', { command: 'pwd', description: 'Review api-client and mcp.json' }],
+    ['bash', { command: 'git status', workdir: 'Sub2API-source' }],
+    ['bash', { command: 'git -C Sub2API-source status' }],
+    ['bash', { command: 'ls src/api-client.ts' }],
+    ['pwsh', { command: 'Get-Item src/api-client.ts' }],
+    ['terminal_open', { type: 'shell', cwd: 'Sub2API-source' }],
+    ['grep', { pattern: 'api-token|mcp.json', include: '*.js' }],
+    ['glob', { pattern: 'src/api-*.ts' }],
+    ['run_code', { code: 'return 1', description: 'Review ../api-tokens.json' }],
+    ['terminal_open', { type: 'shell', name: 'api-tools' }],
+    ['bash', { command: 'pwd', description: 'api-client '.repeat(10000) }],
+  ]
+  const failures = []
+  for (const [name, args] of cases) {
+    if (!(await run(name, args, 'b')).ran) failures.push([name, Object.keys(args)])
+  }
+  assert.deepEqual(failures, [])
+})
+
+test('API guard permits literal project directory creation only in a known workspace', async t => {
+  const { run, agentOf, project, team, home, diary, stop } = await start()
+  t.after(stop)
+  const header = agentOf('b').session.header
+  const command = 'mkdir -p sub2api-launchagent'
+  for (const cwd of [team, project]) {
+    header.cwd = cwd
+    for (const text of [command, 'mkdir api-client', 'mkdir -p ./src/api-client/dist']) {
+      assert.deepEqual(await run('bash', { command: text }, 'b'), { ran: true })
+    }
+  }
+  symlinkSync(home, join(project, 'host'), 'junction')
+  symlinkSync(diary, join(project, 'private'), 'junction')
+  symlinkSync(join(project, 'missing'), join(project, 'dangling'), 'junction')
+  mkdirSync(join(project, 'src'))
+  assert.deepEqual(await run('bash', { command, workdir: 'src' }, 'b'), { ran: true })
+  for (const text of [
+    'mkdir -p dangling/api-client', 'mkdir -p api-tokens.json.bak',
+    'mkdir -p host/api-client', 'mkdir -p private/api-client', 'mkdir -p ../api-client',
+    'mkdir -p api-audit.jsonl.old', 'mkdir -p api-client/mcp.json', 'mkdir -p api-client/telemetry.json',
+    'mkdir -p api-client other', 'mkdir -m 777 api-client', 'mkdir -p api-client && pwd',
+    'mkdir -p $dir/api-client', 'mkdir -p /api-client',
+  ]) assert.equal((await run('bash', { command: text }, 'b')).ran, false, text)
+  for (const workdir of [home, diary, 'host', 'private', '..']) {
+    assert.equal((await run('bash', { command, workdir }, 'b')).ran, false)
+  }
+  header.cwd = 'relative'
+  assert.equal((await run('bash', { command }, 'b')).ran, false)
+})
+
+test('API guard distinguishes opening a terminal in an ancestor from walking it', async t => {
+  const { run, root, home, dsh, stop } = await start({ privateBot: false })
+  t.after(stop)
+  assert.deepEqual(await run('terminal_open', { type: 'shell', cwd: root }, 'b'), { ran: true })
+  for (const cwd of [home, dsh]) assert.equal((await run('terminal_open', { cwd }, 'b')).ran, false)
+  assert.equal((await run('grep', { path: root, pattern: 'api-client' }, 'b')).ran, false)
+})
+
+test('API resource fields reject host targets, copies and uncertain commands', async (t) => {
+  const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  agentOf('b').session.header.cwd = project
+  symlinkSync(home, join(project, 'alias'), 'junction')
+  for (const [name, args] of [
+    ['grep', { path: home, pattern: 'ordinary' }],
+    ['grep', { path: dirname(home), pattern: 'api-client' }],
+    ['glob', { pattern: 'alias/api-*.json' }],
+    ['grep', { pattern: 'x', include: 'alias/mcp.json.bak' }],
+    ['grep', { pattern: 'x', glob: 'alias/telemetry.json.old' }],
+    ['glob', { pattern: '**/../api-*.json' }],
+    ['terminal_open', { cwd: 'alias' }],
+    ['terminal_send', { text: 'cat api-tokens.json' }],
+    ['bash', { command: 'ls alias/api-client.ts' }],
+    ['bash', { command: 'cat alias/telemetry.json' }],
+    ['bash', { command: `ls ${'api-client.ts '.repeat(40)}` }],
+    ['bash', { command: `ls api-${'x'.repeat(4096)}` }],
+    ['grep', { path: 'alias', pattern: 'ordinary' }],
+    ['glob', { pattern: 'alias/api-audit.jsonl.old' }],
+    ['bash', { command: 'ls api-tokens.json.bak' }],
+    ['bash', { command: 'ls "$dir/api-client.ts"' }],
+    ['bash', { command: 'cd alias && ls api-client.ts' }],
+    ['pwsh', { command: 'Get-Item mcp.json', workdir: home }],
+    ['bash', { command: 'ls telemetry.json', workdir: 'alias' }],
+  ]) {
+    const result = await run(name, args, 'b')
+    assert.equal(result.ran, false, `${name}: ${Object.keys(args)}`)
+    assert.match(result.error, /API token/)
+    assert.ok(!result.error.includes(home))
+  }
+})
+
 test('privacy shell and run_code guards normalize Windows UNC and repeated slashes consistently', async (t) => {
   const { run, rt, diary, agentOf, stop } = await start()
   t.after(stop)

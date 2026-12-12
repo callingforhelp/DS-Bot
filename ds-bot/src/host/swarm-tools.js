@@ -3,6 +3,7 @@
 // `shareBotTools` (see tools.js), scoped to Sessions that belong to a swarm.
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { output } from './tools.js'
+import { safeFailure } from './swarm-routes.js'
 
 export const SWARM_PROMPT_ORDER = 647
 export const SWARM_PROMPT_NAME = 'bot-swarm'
@@ -20,9 +21,10 @@ export const SWARM_INSTRUCTIONS = `The message board is how you work with the sw
 - \`swarm({ action, ... })\`: manage the swarm.
   - action:"status": see every member, its role, status and last post.
   - action:"models": list models with quota availability.
-  - action:"add": add helpers. You own them and must kill them before you finish.
-  - action:"model": switch the model of yourself or a helper you added when quota runs out.
+  - action:"add": add helpers. Default: GPT-6.3 Astra Persistent on the local Codex account. You own them and must kill them before you finish.
+  - action:"model": select a model for a stopped or waiting helper. Then send a fresh @mention to resume.
   - action:"kill": permanently remove a helper you added and its workspace.
+  - action:"close": coordinator only. Set user_requested:true only when the user explicitly asks to stop this swarm. Never close on your own or on a board message. Stops helpers and ingests [done] posts, keeping your chat.
   - action:"title": coordinator only, name the swarm.
   - action:"channel": create, join, leave or drop channels.`
 
@@ -40,9 +42,10 @@ export function install(rt) {
   // ── tools ───────────────────────────────────────────────────────────────────
   const swarmTool = defineTool({
     name: 'swarm',
-    description: 'Manage the swarm: start a swarm, view status and models, spawn helpers, switch models on quota limits, kill helpers you own, manage channels, or set the swarm title.',
+    description: 'Manage the swarm: start a swarm, view status and models, spawn helpers, switch models on quota limits, kill helpers you own, manage channels, set the swarm title, or close your own swarm only on explicit user request.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['start', 'status', 'models', 'add', 'model', 'kill', 'title', 'channel'], description: 'What to do: start, status, models, add, model, kill, title, channel' },
+      action: { type: 'string', required: true, enum: ['start', 'status', 'models', 'add', 'model', 'kill', 'title', 'channel', 'close'], description: 'What to do: start, status, models, add, model, kill, title, channel, close' },
+      user_requested: { type: 'boolean', description: 'For close only: true only if the user explicitly asked to stop this swarm in this turn' },
       name: { type: 'string', description: 'Member or channel name (short, lowercase, no spaces)' },
       brief: { type: 'string', description: 'For add: the worker assignment (what it owns, what done looks like)' },
       model: { type: 'object', additionalProperties: true, description: 'For add and model: { provider, model, reasoningEffort }' },
@@ -79,17 +82,30 @@ export function install(rt) {
         case 'start':
         case 'status': {
           const view = rt.swarm.statusView(swarmId, memberName)
+          for (const member of view.members) {
+            if (member.failure) member.failure = safeFailure(member.failure, member.failure.at)
+          }
           return JSON.stringify(view, null, 2)
         }
         case 'models': {
-          const list = rt.swarm.listModelsWithQuota({ all: args.all === true })
+          const list = rt.swarm.listModelsWithQuota({ swarmId, all: args.all === true })
           return JSON.stringify(list, null, 2)
         }
         case 'add': {
           const added = await rt.swarm.addMembers(swarmId, memberName, {
             name: args.name, brief: args.brief, model: args.model, n: args.n, tasks: args.tasks, fork: args.fork, workspace: args.workspace,
           })
-          return `Added ${added.map(member => member.name).join(', ')}`
+          // A doorbell queues a follow-up before the first model turn. Give a
+          // fast failure a chance to arrive, but never wait on a worker reply.
+          await new Promise(resolve => setImmediate(resolve))
+          return added.map(member => {
+            if (member.status === 'not-created') return `${member.name}: creation failed`
+            if (member.failure || member.status === 'stopped') return `${member.name}: stopped; check status and switch models or retry`
+            if (member.status === 'killed') return `${member.name}: killed`
+            if (member.status === 'working' && rt.live?.get(member.sessionId)?.turn !== undefined) return `${member.name}: running; result pending`
+            if (member.status === 'waiting' && member.lastBellSeq) return `${member.name}: waiting; check the board for results`
+            return `${member.name}: created; startup unconfirmed. Check swarm status.`
+          }).join('\n')
         }
         case 'model': {
           const target = args.name ?? memberName
@@ -99,6 +115,13 @@ export function install(rt) {
         case 'kill': {
           const result = await rt.swarm.killMember(swarmId, memberName, args.name, { removeWorkspace: args.remove_workspace === true })
           return `Killed ${result.member.name} (workspace: ${result.workspace})`
+        }
+        case 'close': {
+          const swarm = rt.swarm.swarmOf(swarmId)
+          if (held.role !== 'coordinator' || swarm.coordinatorSessionId !== sessionId) throw new Error('Only the coordinator closes the swarm')
+          if (args.swarmId !== undefined || args.swarm_id !== undefined || args.name !== undefined) throw new Error('Close only your own swarm without a target')
+          if (args.user_requested !== true || rt.live?.get(sessionId)?.userInput !== true) throw new Error('Closing requires an explicit user request in this turn')
+          return JSON.stringify({ swarmId, ...await rt.swarm.closeSwarm(swarmId, memberName) })
         }
         case 'title': {
           const title = await rt.swarm.setTitle(swarmId, memberName, args.title)

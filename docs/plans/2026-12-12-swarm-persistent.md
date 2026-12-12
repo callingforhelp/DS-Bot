@@ -1,0 +1,9 @@
+# Swarm worker selection and recovery
+
+New helpers default to native local Codex, GPT-6.3 Astra with Persistent effort. This uses the local account's allowance. Keep stored defaults and explicit worker choices. Never change the coordinator, ordinary task routes or permissions. A fresh native helper gets a cold Session, not copied parent history. No alternate route is tried.
+
+The Swarm route gate runs before enqueue and again before a model step. Only a disclosed Start or native picker choice from the user channel admits the local account for that swarm. Neither task tools nor MCP payload fields confer consent. Check actual Session tools, approval overrides and sandbox parity before discovery. The adapter obtains `rt.swarm.nativeWorker(sessionId)` at stream time and supplies the strict open arguments to the native Codex engine. This depends on the native task lane's `rt.selectWorkerModel` and Codex engine checks (independent thread, confirmed effective model and effort before prompt, no shim). Without this integration the route stays unavailable. Do not synthesize a task or change task ownership.
+
+On the active coordinator's board, the user can save a model and effort for new workers in that swarm only. Choosing an option does not save it. Saving a native default explicitly authorizes the local account for this swarm; it does not invoke Codex, verify availability, change permissions or restart workers. Changing the default later does not revoke consent from running workers. The setting is computer-only, not a team tool or remote action.
+
+Starting means queued, not working. Only actual turn completion establishes availability. Failed or interrupted helpers stop; the picker confirms a replacement or retry, then the coordinator or user sends a fresh mention. Never automatically replay a possibly executed assignment. Keep only categorized errors on the board and in status. Health expires per owner after ten minutes.

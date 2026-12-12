@@ -533,6 +533,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     swarmRead: (swarmId, flags = {}) => call('swarm-read', { swarmId, ...flags }),
     swarmPost: (swarmId, post) => after(call('swarm-post', { swarmId, ...post })),
     swarmModels: swarmId => call('swarm-models', { swarmId }),
+    swarmSetDefault: (swarmId, sessionId, model, localCodexChosen) => after(call('swarm-set-default', { swarmId, sessionId, model, localCodexChosen })),
     swarmSwitchModel: (swarmId, name, model) => after(call('swarm-switch-model', { swarmId, name, model })),
     closeSwarm: swarmId => after(call('swarm-close', { swarmId })),
     diagnostics: payload => call('diagnostics', payload),

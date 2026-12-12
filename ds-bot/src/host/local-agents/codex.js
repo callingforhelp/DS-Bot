@@ -1,11 +1,22 @@
 // The Codex app-server engine: `codex app-server --listen stdio://`.
 // Each live Session has its own process and resumable thread. Turns stream
 // item notifications back.
+import { ASTRA_MODEL, CODEX_PROVIDER } from './persistent-worker.js'
 import { JsonRpcPeer, wireProcess, EventQueue } from './jsonrpc.js'
 import { PROBE_FORCE_KILL_AFTER_MS, cleanEnv, findEngineExecutable, probeEnv, spawnAgent, terminateChild } from './discover.js'
 
 // The name the loopback MCP server is registered under in each thread's config.
 const MCP_SERVER = 'dsbot'
+
+function selectionError() {
+  return Object.assign(new Error('Codex could not confirm an independent GPT-6.3 Astra Persistent thread. No fallback was used.'), { code: 'INVALID_REQUEST' })
+}
+
+async function requirePersistent(peer, signal) {
+  const reply = await peer.request('model/list', {}, { timeout: 30_000, signal })
+  if (!reply?.data?.some(entry => entry.id === ASTRA_MODEL && entry.model === ASTRA_MODEL
+    && entry.supportedReasoningEfforts?.some(option => option.reasoningEffort === 'persistent'))) throw selectionError()
+}
 
 export class CodexEngine {
   constructor(route, engine, { findExecutable }) {
@@ -103,6 +114,16 @@ export class CodexEngine {
   onNotice(method, params) {
     const thread = [...this.threads.values()].find(entry => entry.threadId === params?.threadId)
     switch (method) {
+      case 'model/rerouted':
+      case 'thread/settings/updated': {
+        const settings = params?.threadSettings
+        if (thread?.persistentConfirmed && (method === 'model/rerouted' || settings?.model !== ASTRA_MODEL || settings.effort !== 'persistent')) {
+          thread.persistentConfirmed = false
+          thread.push({ type: 'error', error: selectionError() })
+          void this.cancel(thread)
+        }
+        break
+      }
       case 'turn/started':
         if (thread !== undefined) this.activateTurn(thread, params?.turn?.id)
         break
@@ -250,7 +271,7 @@ export class CodexEngine {
     return Promise.reject({ code: -32601, message: `method not found: ${method}` })
   }
 
-  async open(dshSessionId, { cwd, mcp, resumeId, resumeOnly = false, mode, instructions, model, review, ephemeral }) {
+  async open(dshSessionId, { cwd, mcp, resumeId, resumeOnly = false, mode, instructions, model, review, ephemeral, persistentWorker = false, parentId }) {
     const peer = await this.ensure()
     const prior = this.threads.get(dshSessionId)
     const created = prior === undefined || prior.dead
@@ -267,17 +288,31 @@ export class CodexEngine {
       ...(mode ? { sandbox: mode, approvalPolicy: mode === 'danger-full-access' && !review ? 'never' : 'on-request' } : {}),
       ...(mcp !== undefined ? { config: { mcp_servers: { [MCP_SERVER]: { url: mcp.url, http_headers: { Authorization: `Bearer ${mcp.token}` } } } } } : {}),
     }
+    if (persistentWorker) {
+      if (this.route !== CODEX_PROVIDER || model !== ASTRA_MODEL || (parentId && parentId === thread.threadId)) throw selectionError()
+      await requirePersistent(peer)
+      params.config = { ...params.config, model_reasoning_effort: 'persistent' }
+    }
+    const confirm = reply => {
+      if (!persistentWorker) return
+      const id = reply?.thread?.id
+      if (typeof id !== 'string' || !id.trim() || id === parentId || (thread.threadId !== undefined && id !== thread.threadId)
+        || reply.model !== ASTRA_MODEL || reply.reasoningEffort !== 'persistent' || this.peer !== peer || thread.dead) throw selectionError()
+      thread.persistentConfirmed = true
+    }
     if (thread.threadId !== undefined) {
       thread.awaitingFirstPrompt = true
       thread.lastTotal = undefined
       try {
         // thread/resume takes the same params, plus the thread id. The instructions it
         // was started with stay: they are not sent again here.
-        await peer.request('thread/resume', { threadId: thread.threadId, ...params }, { timeout: 30_000 })
+        const reply = await peer.request('thread/resume', { threadId: thread.threadId, ...params }, { timeout: 30_000 })
+        confirm(reply)
         thread.cwd = cwd
         thread.resumed = true
         return thread
-      } catch {
+      } catch (error) {
+        if (persistentWorker && (error?.code === 'INVALID_REQUEST' || !resumeOnly)) throw error
         thread.awaitingFirstPrompt = false
         thread.lastTotal = undefined
         thread.threadId = undefined
@@ -289,6 +324,7 @@ export class CodexEngine {
     }
     const resolvedInstructions = typeof instructions === 'function' ? instructions() : instructions
     const reply = await peer.request('thread/start', { ...params, ...(resolvedInstructions ? { developerInstructions: resolvedInstructions } : {}), ...(ephemeral ? { ephemeral: true } : {}) }, { timeout: 60_000 })
+    confirm(reply)
     thread.threadId = reply?.thread?.id ?? reply?.threadId
     thread.cwd = cwd
     thread.resumed = false
@@ -339,8 +375,15 @@ export class CodexEngine {
 
   async prompt(thread, blocks, { signal, effort }) {
     const peer = await this.ensure()
+    if (thread.persistentConfirmed !== undefined) {
+      if (!thread.persistentConfirmed || effort !== 'persistent') throw selectionError()
+      await requirePersistent(peer, signal)
+      signal?.throwIfAborted()
+      if (!thread.persistentConfirmed || this.peer !== peer || thread.dead || this.threads.get(thread.dshSessionId) !== thread) throw selectionError()
+    }
     thread.awaitingFirstPrompt = false
     const reply = await peer.request('turn/start', {
+      ...(thread.persistentConfirmed ? { model: ASTRA_MODEL } : {}),
       threadId: thread.threadId,
       input: codexInput(blocks),
       // The app-server takes the level per turn and keeps it for the next ones.

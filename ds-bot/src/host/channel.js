@@ -1034,6 +1034,10 @@ export function install(rt) {
           if (result.status >= 400) throw Object.assign(new Error(result.body.error), { code: result.body.code ?? 'bot/invalid' })
           return ok(result.body)
         }
+        case 'swarm-set-default':
+          if (remote) return fail('Change worker defaults on this computer.', 'bot/refused')
+          await rt.load()
+          return ok(await rt.swarmEndpoint(endpoint, body, { userDefault: true }))
         case 'swarm-create':
         case 'swarm-post':
         case 'swarm-read':
@@ -1045,7 +1049,7 @@ export function install(rt) {
         case 'swarm-add':
         case 'swarm-kill':
           await rt.load()
-          return ok(await rt.swarmEndpoint(endpoint, body))
+          return ok(await rt.swarmEndpoint(endpoint, body, { userPicker: endpoint === 'swarm-switch-model', userStart: endpoint === 'swarm-create' }))
         case 'learning-answer':
           await rt.load()
           return ok(await rt.learningEndpoint(endpoint, body))

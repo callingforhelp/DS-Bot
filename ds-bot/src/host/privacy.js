@@ -2,6 +2,7 @@
 // what it sends out waits for the user. DSH does not fence reads, so this closes the
 // tools DS Bot owns and checks the paths that the file tools and the shell are given;
 // a shell can still reach any file the account can (see docs/plans).
+import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { manualDirectory } from './manual-skills.js'
@@ -1000,7 +1001,31 @@ export function install(rt) {
     join(rt.home, 'telemetry.json'),
   ].map(file => spellings(file, memo)))).flat()
 
-  async function guardApiFiles(exec, memo = new Map()) {
+  async function projectDirectory(base, cwd, target, self, memo) {
+    if (!isAbsolute(base ?? '') || target === cwd || !within(target, cwd)) return false
+    const rootDir = resolve(base)
+    if (!within(cwd, rootDir)) return false
+    const roots = await spelledDataRoots(memo)
+    const workspace = await spellings(teamFolder(), memo)
+    const own = isPrivate(self) ? await spellings(rt.botOf(self).workDir, memo) : undefined
+    const keys = await spellings(target, memo)
+    if (keys.some(key => (own && !own.some(dir => within(key, dir)))
+      || roots.some(root => within(root, key) || (within(key, root) && !workspace.some(dir => within(key, dir)))))) return false
+    if (await ownerOfPath(target, { self, search: true, memo })) return false
+    // realBeyond resolves existing links but cannot distinguish a dangling link
+    // from a missing directory. Refuse links even in a not-yet-created suffix.
+    for (let at = target; ; at = dirname(at)) {
+      try {
+        if (!(await lstat(at)).isDirectory()) return false
+      } catch (error) {
+        if (error.code !== 'ENOENT' || at === cwd || at === rootDir) return false
+      }
+      if (at === rootDir) return true
+      if (at === dirname(at)) return false
+    }
+  }
+
+  async function guardApiFiles(exec, self, memo = new Map()) {
     const args = exec.arguments ?? {}
     const name = exec.name
     const folder = () => rt.sessionFolder(exec.agent?.session ?? exec.agent)
@@ -1040,20 +1065,31 @@ export function install(rt) {
     }
     if (SEARCH_TOOLS.includes(name)) {
       const where = typeof args.path === 'string' && args.path !== '' ? args.path : '.'
-      const pattern = typeof args.pattern === 'string' ? fold(args.pattern) : ''
-      if (pattern.includes('api-') || pattern.includes('mcp.json')) throw closedApi()
       const base = folder()
-      const [keys, protectedPaths] = await Promise.all([
-        spellings(base === undefined ? where : resolve(base, where), memo),
-        apiProtectedFiles(memo),
-      ])
-      if (keys.some(key => protectedPaths.some(file => within(file, key) || key.startsWith(file.endsWith('api-') ? file : `${file}.`)))) throw closedApi()
+      if (!isAbsolute(where) && !base) throw closedApi()
+      const root = resolve(base ?? where, where)
+      const protectedPaths = await apiProtectedFiles(memo)
+      const checkRoot = async (path) => {
+        const keys = await spellings(path, memo)
+        if (keys.some(key => protectedPaths.some(file => within(file, key) || key.startsWith(file.endsWith('api-') ? file : `${file}.`)))) throw closedApi()
+      }
+      await checkRoot(root)
+      // grep.pattern is content. Only the filters and glob.pattern select files.
+      for (const pattern of name === 'glob' ? [args.pattern] : [args.include, args.glob]) {
+        if (typeof pattern !== 'string' || !pattern) continue
+        const path = normalizeSlashes(pattern)
+        const wildcard = path.search(/[*?[{]/)
+        if (/api-|mcp\.json|telemetry\.json/i.test(path) && (/(?:^|\/)\.\.(?:\/|$)/.test(path) || /^(?:~|\/|[a-z]:)/i.test(path))) throw closedApi()
+        const prefix = wildcard < 0 ? path : path.slice(0, path.lastIndexOf('/', wildcard) + 1)
+        if (prefix) await checkRoot(resolve(root, prefix))
+      }
       return
     }
     if (SHELL_TOOLS.includes(name)) {
-      const rawText = strings(args).join('\n')
+      const command = name === 'terminal_send' ? args.text : args.command
+      const dir = name === 'terminal_open' ? args.cwd : args.workdir
+      const rawText = name === 'run_code' ? strings(args.code).join('\n') : strings([command, dir]).join('\n')
       const flat = fold(normalizeSlashes(rawText))
-      if (name !== 'run_code' && (flat.includes('api-') || flat.includes('mcp.json'))) throw closedApi()
       const protectedPaths = await apiProtectedFiles(memo)
       for (const file of protectedPaths) {
         if (asShell(file).some(spelled => flat.includes(spelled))) throw closedApi()
@@ -1071,11 +1107,39 @@ export function install(rt) {
         }
         return
       }
-      if (flat.includes('telemetry.json')) {
-        const base = folder()
-        const homeKeys = await spellings(rt.home, memo)
-        const baseKeys = base === undefined ? [] : await spellings(base, memo)
-        if (base === undefined || baseKeys.some(k => homeKeys.some(h => overlap(k, h)))) throw closedApi()
+      const sensitive = /api-|mcp\.json|telemetry\.json/i
+      if (name !== 'terminal_open' && !sensitive.test(flat)) return
+      // A persistent terminal can change directories between sends.
+      if (name === 'terminal_send') throw closedApi()
+      const base = folder()
+      if (!isAbsolute(base ?? '') && !isAbsolute(dir || '')) throw closedApi()
+      const cwd = resolve(base ?? dir, dir || '.')
+      const homeKeys = await spellings(rt.home, memo)
+      const checkTarget = async (path, opening = false) => {
+        const keys = await spellings(path, memo)
+        if (keys.some(key => protectedPaths.some(file =>
+          key === file || key.startsWith(file.endsWith('api-') ? file : `${file}.`)))) throw closedApi()
+        if (!keys.some(key => homeKeys.some(home => within(home, key)))) return
+        // Opening a shell in an ancestor outside the data roots is not a recursive search.
+        if (!opening || keys.length !== 1 || (await spelledDataRoots(memo)).some(root => within(keys[0], root))) throw closedApi()
+      }
+      await checkTarget(cwd, name === 'terminal_open' && !command && !sensitive.test(flat))
+      if (!command || !sensitive.test(command)) return
+      if (flat.includes('telemetry.json') && (await spellings(cwd, memo)).some(k => homeKeys.some(h => overlap(k, h)))) throw closedApi()
+      // Only relax the substring rule for bounded, literal commands. No shell
+      // expansion, redirects, directory changes, quoting tricks or nested scripts.
+      if (!/api-|mcp\.json|[\\/]telemetry\.json/i.test(command)) return
+      if (command.length > 4096 || /[^a-z0-9_./ -]/i.test(command)) throw closedApi()
+      const words = command.trim().split(/ +/)
+      const gitStatus = words.length === 4 && words[0] === 'git' && words[1] === '-C' && words[3] === 'status'
+      const mkdir = name === 'bash' && words[0] === 'mkdir' && (words.length === 2 || (words.length === 3 && words[1] === '-p'))
+      if (words.length > 32 || (!mkdir && !gitStatus && !/^(ls|cat|stat|head|tail|Get-Item|Get-Content)$/i.test(words[0]))) throw closedApi()
+      for (const word of mkdir ? words.slice(-1) : gitStatus ? [words[2]] : words.slice(1)) {
+        if (word.startsWith('-') || word.split('/').includes('..')) throw closedApi()
+        if (/(?:^|\/)(?:api-[^/]*\.jsonl?|mcp\.json|telemetry\.json)(?:\.|\/|$)/i.test(word)) throw closedApi()
+        const target = resolve(cwd, word)
+        await checkTarget(target)
+        if (mkdir && (isAbsolute(word) || dir?.split(/[\\/]/).includes('..') || !await projectDirectory(base, cwd, target, self, memo))) throw closedApi()
       }
     }
   }
@@ -1393,7 +1457,7 @@ export function install(rt) {
     }
     if (self !== undefined) {
       const memo = new Map()
-      await guardApiFiles(exec, memo)
+      await guardApiFiles(exec, self, memo)
       await guardSecretFiles(exec, self, memo)
       await guardPresentData(exec)
     }

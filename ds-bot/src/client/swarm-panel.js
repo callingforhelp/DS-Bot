@@ -47,12 +47,15 @@ export {
 const BADGES = { done: 'Done', stall: 'Stalled', quota: 'Quota' }
 
 const stateOf = worker => (isQuotaWorker(worker) ? 'quota' : (worker.state ?? worker.status ?? 'waiting'))
-const stateLabel = state => (state === 'working' ? t('Working') : state === 'quota' ? t('Quota') : state === 'stopped' ? t('Stopped') : t('Waiting'))
+const stateLabel = state => (state === 'starting' ? t('Starting') : state === 'working' ? t('Working') : state === 'quota' ? t('Quota') : state === 'stopped' ? t('Stopped') : t('Waiting'))
 const modelText = (model) => {
   if (!model) return ''
   if (typeof model === 'string') return model
   return model.model ? `${model.provider ? `${model.provider}/` : ''}${model.model}` : ''
 }
+
+const healthLabel = value => value === 'available' ? t('available') : value === 'unavailable' ? t('unavailable') : t('unknown')
+const routeLabel = route => route?.reasoningEffort ? `${modelText(route)} · ${route.reasoningEffort}` : modelText(route)
 
 export function SwarmIslandPod({ swarms = [], targetId, actions }) {
   const box = useRef(null)
@@ -78,6 +81,33 @@ export function SwarmIslandPod({ swarms = [], targetId, actions }) {
   h('span', { className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon)))
 }
 
+function StopSwarm({ swarm, actions, label, setError }) {
+  const [confirming, setConfirming] = useState(false)
+  const [closing, setClosing] = useState(false)
+  const pending = useRef(false)
+  const stop = async () => {
+    if (pending.current) return
+    pending.current = true
+    setClosing(true)
+    setError('')
+    try {
+      const result = await actions.closeSwarm(swarm.id)
+      if (result?.error) throw new Error(result.error)
+    } catch (err) {
+      setError(hostText(err?.message ?? String(err)))
+    } finally {
+      pending.current = false
+      setConfirming(false)
+      setClosing(false)
+    }
+  }
+  if (!confirming) return h('button', { type: 'button', className: 'bt-swarm-close', onClick: () => setConfirming(true) }, label)
+  return h('div', { className: 'bt-swarm-confirm' },
+    h('span', null, t('Stop workers and save [done] posts to memory? Your chat stays open.')),
+    h('button', { type: 'button', className: 'bt-swarm-close', disabled: closing, onClick: () => setConfirming(false) }, t('Cancel')),
+    h('button', { type: 'button', className: 'bt-swarm-close', disabled: closing, onClick: stop }, closing ? t('Closing…') : t('Confirm stop')))
+}
+
 export function SwarmDetails({ bot, sessionId, roster, actions }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -91,7 +121,7 @@ export function SwarmDetails({ bot, sessionId, roster, actions }) {
     setBusy(true)
     setError('')
     try {
-      const result = await actions.swarmCreate({ sessionId: coordinatorSessionId, ownerBotId: bot.id, title: bot.name })
+      const result = await actions.swarmCreate({ sessionId: coordinatorSessionId, ownerBotId: bot.id, title: bot.name, localCodexChosen: true })
       if (!result?.swarm?.id) throw new Error(result?.error ?? t('Unable to start swarm.'))
       actions.openSwarm(sessionId, result.swarm.id)
     } catch (failure) {
@@ -103,13 +133,15 @@ export function SwarmDetails({ bot, sessionId, roster, actions }) {
   }
   return h('div', null,
     h('div', { className: 'bt-section-title' }, t('Swarms')),
-    ...swarms.map(swarm => h('button', {
-      key: swarm.id, type: 'button', className: 'bt-kv bt-drawer-swarm-row',
-      onClick: () => actions.openSwarm(sessionId, swarm.id),
-    }, h('span', null, swarm.title ?? t('Swarm')), h('span', { className: 'bt-chip' }, t('Open')))),
+    ...swarms.map(swarm => h('div', { key: swarm.id, className: 'bt-swarm-controls' },
+      h('button', {
+        type: 'button', className: 'bt-kv bt-drawer-swarm-row',
+        onClick: () => actions.openSwarm(sessionId, swarm.id),
+      }, h('span', null, swarm.title ?? t('Swarm')), h('span', { className: 'bt-chip' }, t('Open'))),
+      !roster.readOnly && actions.closeSwarm ? h(StopSwarm, { swarm, actions, label: t('Stop Swarm'), setError }) : null)),
     !roster.readOnly && swarms.length === 0 ? h('button', {
       type: 'button', className: 'bt-kv bt-drawer-swarm-row', disabled: busy, onClick: start,
-    }, h('span', null, t('Swarm')), h('span', { className: 'bt-chip' }, t('Start'))) : null,
+    }, h('span', null, t('Swarm · Astra Persistent uses your local Codex account and its usage limits.')), h('span', { className: 'bt-chip' }, t('Start'))) : null,
     error ? h('div', { className: 'bt-swarm-error', role: 'alert' }, error) : null)
 }
 
@@ -123,34 +155,99 @@ function PostText({ text, onJump }) {
   }))
 }
 
-function ModelSwitcher({ swarm, worker, actions }) {
+function ModelSwitcher({ swarm, worker, actions, sessionId }) {
+  const defaults = !worker
+  const label = defaults ? t('New workers in this swarm') : t('Switch model')
+  const [draft, setDraft] = useState(null)
+  const local = modelText(draft?.route) === 'local-codex-cli/gpt-6.3-astra'
   const [models, setModels] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const pending = useRef(false)
   useEffect(() => {
     let live = true
-    void Promise.resolve(actions.swarmModels?.(swarm.id)).then(result => { if (live) setModels(result?.models ?? result ?? []) }).catch(() => { if (live) setModels([]) })
+    setModels(null)
+    setError('')
+    void Promise.resolve().then(() => actions.swarmModels(swarm.id)).then(result => {
+      if (!live) return
+      const rows = result?.models ?? result
+      if (result?.error || !Array.isArray(rows)) throw new Error('Invalid catalog')
+      setModels(rows.filter(row => typeof row === 'string' ? row.trim() : row && (typeof row.id === 'string' ? row.id.trim() : row.provider && row.model)))
+    }).catch(() => {
+      if (!live) return
+      setError(t('Request failed'))
+      setModels([])
+    })
     return () => { live = false }
-  }, [swarm.id, worker.name])
+  }, [swarm.id, worker?.name, attempt])
+  if (models?.length === 0) return h('div', { className: 'bt-swarm-switch' },
+    h('span', { role: 'status' }, error || t('No models')),
+    h('button', { type: 'button', className: 'bt-soft-sm', onClick: () => setAttempt(value => value + 1) }, t('Try again')))
   const choose = (event) => {
-    const model = event.target.value
-    if (model === '' || busy) return
+    const option = event.target.selectedOptions[0]
+    const model = option?.dataset.route ?? event.target.value
+    if (!model && defaults) setDraft(null)
+    if (!model || pending.current || event.target.selectedOptions[0]?.disabled) return
+    setError('')
+    if (defaults) {
+      const slash = model.indexOf('/')
+      const reasoningEffort = option.dataset.effort || undefined
+      setDraft({ value: option.value, route: { provider: model.slice(0, slash), model: model.slice(slash + 1), reasoningEffort } })
+      return
+    }
+    pending.current = true
+    setBusy(true)
+    // A retry of the current route must not reset an explicitly selected effort.
+    // Never carry it over to a different model that may not support it.
+    const current = worker.model
+    const effort = option.dataset.effort
+    const slash = model.indexOf('/')
+    const route = effort ? { provider: model.slice(0, slash), model: model.slice(slash + 1), reasoningEffort: effort }
+      : current?.reasoningEffort && modelText(current) === model
+      ? { provider: current.provider, model: current.model, reasoningEffort: current.reasoningEffort } : model
+    void Promise.resolve().then(() => actions.swarmSwitchModel(swarm.id, worker.name, route))
+      .then(result => {
+        const selected = result?.member?.model
+        if (result?.error || modelText(selected) !== model || (route.reasoningEffort && selected.reasoningEffort !== route.reasoningEffort)) throw new Error('Model switch not confirmed')
+      })
+      .catch(() => setError(`${t('Switch model')}: ${t('Request failed')}. ${t('Try again')}`))
+      .finally(() => { pending.current = false; setBusy(false) })
+  }
+  const saveDefault = async () => {
+    if (pending.current || !draft) return
+    pending.current = true
     setBusy(true)
     setError('')
-    void Promise.resolve(actions.swarmSwitchModel(swarm.id, worker.name, model))
-      .catch(err => setError(hostText(err?.message ?? String(err))))
-      .finally(() => setBusy(false))
+    try {
+      const result = await actions.swarmSetDefault(swarm.id, sessionId, draft.route, local)
+      const saved = result?.defaultWorkerModel
+      if (result?.error || modelText(saved) !== modelText(draft.route) || saved.reasoningEffort !== draft.route.reasoningEffort) throw new Error('Not confirmed')
+      setDraft(null)
+    } catch {
+      setError(t('Default not confirmed. Refresh the board and check model access.'))
+    } finally { pending.current = false; setBusy(false) }
   }
-  return h('label', { className: 'bt-swarm-switch' },
-    h('span', null, t('Switch model')),
-    h('select', { className: 'bt-swarm-select', value: '', disabled: busy || models === null, onChange: choose, 'aria-label': t('Switch model') },
+  return h('div', { className: 'bt-swarm-switch' },
+    h('span', null, label),
+    h('select', { className: 'bt-swarm-select', value: draft?.value ?? '', disabled: busy || models === null, onChange: choose, 'aria-label': label },
       h('option', { value: '' }, models === null ? t('Loading…') : t('Choose a model')),
-      (models ?? []).map(model => {
+      (models ?? []).flatMap(model => {
         const id = typeof model === 'string' ? model : (model.id ?? `${model.provider}/${model.model}`)
         const limited = typeof model === 'object' && (model.quota === true || model.quota === 'limited' || model.limited === true)
         const label = typeof model === 'object' ? (model.name ?? model.label ?? id) : id
-        return h('option', { key: id, value: id, disabled: limited }, limited ? `${label} · ${t('Quota')}` : label)
+        const health = model.availability ?? 'unknown'
+        const levels = model.reasoningEffort ? [model.reasoningEffort] : ['', ...(model.efforts ?? [])]
+        return levels.map(effort => {
+          const key = effort ? JSON.stringify([id, effort]) : id
+          const account = id === 'local-codex-cli/gpt-6.3-astra' ? t(' · Use local Codex account for this swarm') : ''
+          return h('option', { key, value: key, 'data-route': id, 'data-effort': effort, disabled: limited || model.disabled === true || (defaults && health === 'unavailable') },
+            `${label === id ? label : `${label} (${id})`}${effort ? ` · ${effort}` : ''}${account} · ${healthLabel(health)}${limited ? ` · ${t('Quota')}` : ''}`)
+        })
       })),
+    defaults && local ? h('span', null, t('This swarm will use your local Codex account and its usage limits.')) : null,
+    defaults && draft ? h('button', { type: 'button', className: 'bt-soft-sm', disabled: busy, onClick: saveDefault },
+      local ? t('Allow Codex and save default') : t('Save default')) : null,
     error ? h('span', { className: 'bt-swarm-error', role: 'alert' }, error) : null)
 }
 
@@ -158,28 +255,50 @@ function Roster({ swarm, selected, onSelect }) {
   const workers = workersOf(swarm)
   return h('div', { className: 'bt-swarm-roster', role: 'tablist', 'aria-label': t('Swarm members') }, workers.map(worker => {
     const state = stateOf(worker)
-    const label = modelText(worker.model)
+    const label = routeLabel(worker.model)
     return h('button', {
       key: worker.name, type: 'button', role: 'tab', 'aria-selected': selected === worker.name, className: 'bt-swarm-member',
       'data-state': state, title: `${worker.name} · ${stateLabel(state)}`, onClick: () => onSelect(selected === worker.name ? null : worker.name),
     },
     h('span', { className: 'bt-swarm-dot', 'data-state': state, 'aria-hidden': true }),
     h('span', { className: 'bt-swarm-member-name' }, worker.name),
+    state === 'starting' || state === 'stopped' || state === 'quota' ? h('span', { className: 'bt-chip' }, stateLabel(state)) : null,
     label ? h('span', { className: 'bt-chip bt-swarm-model' }, label) : null)
   }))
 }
 
+// Older hosts send raw provider messages. Render only known categories, and
+// ignore stale failures left on a worker after a successful model switch.
+function workerProblem(worker) {
+  const failure = worker.failure
+  if (isQuotaWorker(worker)) return t('Quota')
+  if (stateOf(worker) !== 'stopped') return ''
+  if (!failure) return t('Stopped before finishing')
+  const code = String(failure.code ?? '').toUpperCase()
+  if ([401, 403].includes(failure.status) || ['AUTH', 'UNAUTHORIZED', 'FORBIDDEN', '401', '403'].includes(code)) return t('The model service refused the request')
+  if (failure.status === 429 || code === '429') return t('Too many requests to the model')
+  if (['TRANSPORT', 'NETWORK', 'ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT'].includes(code)) return t('Could not reach the model service')
+  if (code === 'SELECTION') return t('Choose a model')
+  return t('Run failed')
+}
+
 function Inspector({ swarm, worker, roster, actions }) {
+  const problem = workerProblem(worker)
   const bot = worker.botId ? roster.byId?.[worker.botId] : undefined
   const task = bot && worker.taskId ? (bot.tasks ?? []).find(item => item?.id === worker.taskId) : undefined
   return h('div', { className: 'bt-swarm-inspect' },
-    !roster.readOnly && isQuotaWorker(worker) ? h(ModelSwitcher, { swarm, worker, actions }) : null,
+    worker.role === 'worker' && worker.model ? h('div', null, routeLabel(worker.model)) : null,
+    worker.role === 'worker' && stateOf(worker) === 'waiting' ? h('div', null, t('Send a new @mention on the board to resume.')) : null,
+    problem ? h('div', { className: 'bt-swarm-error', role: 'status' }, problem) : null,
+    !roster.readOnly && isLiveSwarm(swarm) && worker.role === 'worker' && actions.swarmModels && actions.swarmSwitchModel &&
+      ['stopped', 'waiting', 'quota'].includes(worker.state ?? worker.status)
+      ? h(ModelSwitcher, { key: `${swarm.id}:${worker.name}`, swarm, worker, actions }) : null,
     bot && task
       ? h('div', { className: 'bt-swarm-reader' }, h(TaskReaderView, { bot, task, actions }))
       : h('div', { className: 'bt-swarm-empty' }, t('No transcript for this member yet.')))
 }
 
-export function SwarmBoardPanel({ swarmId, roster, actions }) {
+export function SwarmBoardPanel({ swarmId, sessionId, roster, actions }) {
   const swarm = roster.swarms?.[swarmId]
   const [messages, setMessages] = useState([])
   const [channel, setChannel] = useState('all')
@@ -188,7 +307,6 @@ export function SwarmBoardPanel({ swarmId, roster, actions }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [flash, setFlash] = useState(null)
-  const [closing, setClosing] = useState(false)
   const feed = useRef(null)
   const body = useRef(null)
   const seen = useRef(0)
@@ -251,24 +369,25 @@ export function SwarmBoardPanel({ swarmId, roster, actions }) {
       setBusy(false)
     }
   }
-  const closeAndIngest = async () => {
-    if (readOnly || closing) return
-    setClosing(true)
-    setError('')
-    try { await actions.closeSwarm(swarmId) } catch (err) { setError(hostText(err?.message ?? String(err))) } finally { setClosing(false) }
-  }
   const selected = member ? workersOf(swarm).find(worker => worker.name === member) : undefined
   const counts = swarmCounts(swarm)
+  const health = swarm.defaultWorkerHealth
+  const warnDefault = !closed && (health?.requiresChoice || health?.limited || health?.availability === 'unavailable')
 
   return h('div', { className: 'bt-swarm', 'data-closed': closed || undefined },
     h('div', { className: 'bt-swarm-head' },
       h('div', { className: 'bt-swarm-title' },
         h('span', { className: 'bt-swarm-name' }, swarm.title ?? t('Swarm')),
         h('span', { className: 'bt-swarm-sub' }, closed ? t('Closed') : swarmPodLabel(counts)),
-      swarm.defaultWorkerModel ? h('span', { className: 'bt-swarm-sub' }, t('Default worker model: {model}', { model: modelText(swarm.defaultWorkerModel) })) : null),
-      closed || readOnly ? null : h('button', {
-        type: 'button', className: 'bt-swarm-close', disabled: closing, onClick: closeAndIngest,
-      }, closing ? t('Closing…') : t('Close & Ingest Swarm'))),
+        h('span', { className: warnDefault ? 'bt-swarm-error' : 'bt-swarm-sub', role: 'status' },
+          t('Default worker model: {model}', { model: routeLabel(swarm.defaultWorkerModel ?? health?.model) || t('Not set') }),
+          ` · ${healthLabel(health?.availability)}`,
+          health?.limited ? ` · ${t('Quota')}` : null,
+          swarm.needsLocalConsent ? t(' · Local Codex use needs your approval.') :
+          modelText(swarm.defaultWorkerModel ?? health?.model) === 'local-codex-cli/gpt-6.3-astra' ? t(' · Uses your local Codex account and its usage limits.') : null)),
+      closed || readOnly || !actions.closeSwarm ? null : h(StopSwarm, { key: swarmId, swarm, actions, label: t('Close & Ingest Swarm'), setError })),
+    !closed && !readOnly && swarm.canSetDefault && sessionId && sessionId === swarm.ownerSessionId && actions.swarmModels && actions.swarmSetDefault
+      ? h(ModelSwitcher, { key: swarmId, swarm, sessionId, actions }) : null,
     h(Roster, { swarm, selected: member, onSelect: setMember }),
     h('div', { ref: body, className: 'bt-swarm-body' },
       selected
@@ -307,6 +426,11 @@ export function SwarmBoardPanel({ swarmId, roster, actions }) {
 }
 
 export const SWARM_CSS = `
+.bt-swarm-controls,.bt-swarm-confirm{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.bt-swarm-controls .bt-drawer-swarm-row{flex:1;min-width:0}
+.bt-swarm-controls .bt-drawer-swarm-row>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-swarm-confirm{flex-basis:100%;font-size:12px}
+.bt-swarm-head:has(.bt-swarm-confirm){flex-wrap:wrap}
 .bt-drawer-swarm-row{width:100%;text-align:left;cursor:pointer;background:transparent;border:0;color:inherit;font:inherit}
 .bt-drawer-swarm-row:disabled{cursor:default;opacity:.6}
 .bt-drawer-swarm-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
@@ -360,8 +484,8 @@ export const SWARM_CSS = `
 .bt-swarm-input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-1px}
 .bt-swarm-inspect{flex:1;min-height:0;display:flex;flex-direction:column}
 .bt-swarm-reader{flex:1;min-height:0;display:flex;flex-direction:column}
-.bt-swarm-switch{display:flex;align-items:center;gap:8px;padding:8px 16px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
-.bt-swarm-select{height:28px;border:.5px solid var(--bt-line);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px;padding:0 8px}
+.bt-swarm-switch{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 16px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-swarm-select{max-width:100%;min-width:0;height:28px;border:.5px solid var(--bt-line);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px;padding:0 8px}
 .bt-swarm-empty{padding:16px;font-size:12px;line-height:16px;color:var(--bt-ink-3);text-align:center}
 .bt-swarm-error{padding:4px 16px;font-size:12px;line-height:16px;color:var(--bt-danger)}
 @media (prefers-reduced-motion:reduce){.bt-swarm-close,.bt-swarm-send,.bt-swarm-member{transition:none}}

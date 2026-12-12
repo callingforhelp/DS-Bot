@@ -2,9 +2,10 @@
 // only in its settings or by a Main Bot. The team's first Main Bot has none until the
 // user picks one in its chat. The Session keeps the selection durably.
 import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
+import { CODEX_PROVIDER, codexOwner, persistentWorker } from './local-agents/persistent-worker.js'
 import { normalize, splitRef } from './text.js'
 import { serviceOf } from './services.js'
-import { isMissingSessionError, ownChatSessions } from './threads.js'
+import { isMissingSessionError, ownChatSessions, taskOfSession } from './threads.js'
 import { CHATGPT_ASTRA_FAST_REF, CHATGPT_SOL_ULTRAFAST_REF } from './chatgpt.js'
 import { effectiveModelRef, legacyModelMismatch, modelChangeHeld } from './pending-model-change.js'
 
@@ -336,6 +337,12 @@ export function install(rt) {
     try { return (await describe(credentials))?.configured !== false } catch { return true }
   }
 
+  // Codex Persistent requires a native execution mode, not an inference effort.
+  const persistentUnavailable = 'Persistent needs native Codex execution and is unavailable on DS Bot model routes.'
+  const persistent = value => typeof value === 'string' && value.trim().toLowerCase() === 'persistent'
+  const workerOf = (bot, id) => taskOfSession(bot, id)?.workerRoute
+  const sharedSessions = bot => ownChatSessions(bot).filter(id => !workerOf(bot, id))
+
   // The thinking levels a model serves: `{efforts: [{id, name, description?}],
   // defaultEffort?}`, or undefined when it has none or the provider cannot say.
   async function reasoningOf(ref) {
@@ -347,8 +354,8 @@ export function install(rt) {
     if (service === undefined) return undefined
     const info = route === undefined ? undefined : await service.resolveModelInfo?.(route.provider, route.model).catch(() => undefined)
     const value = info?.reasoning === undefined ? undefined : {
-      efforts: (info.reasoning.efforts ?? []).map(effort => ({ id: effort.id, name: effort.name ?? effort.id, ...(effort.description ? { description: effort.description } : {}) })),
-      ...(info.reasoning.defaultEffort === undefined ? {} : { defaultEffort: info.reasoning.defaultEffort }),
+      efforts: (info.reasoning.efforts ?? []).filter(level => isLocal(ref) || !persistent(level.id)).map(effort => ({ id: effort.id, name: effort.name ?? effort.id, ...(effort.description ? { description: effort.description } : {}) })),
+      ...(info.reasoning.defaultEffort === undefined || (!isLocal(ref) && persistent(info.reasoning.defaultEffort)) ? {} : { defaultEffort: info.reasoning.defaultEffort }),
     }
     const at = Date.now()
     for (const [key, entry] of reasoningCache) {
@@ -527,6 +534,7 @@ export function install(rt) {
   // never sent: an explicit effort a provider does not know is a hard refusal there.
   async function supportedEffort(wanted, ref) {
     if (wanted === undefined || ref === undefined) return undefined
+    if (!isLocal(ref) && persistent(wanted)) throw new Error(persistentUnavailable)
     const reasoning = await reasoningOf(ref)
     return reasoning?.efforts?.some(effort => effort.id === wanted) ? wanted : undefined
   }
@@ -541,6 +549,7 @@ export function install(rt) {
   async function resolveEffort(ref, text) {
     const wanted = String(text ?? '').trim()
     if (wanted === '') return undefined
+    if (!isLocal(ref) && persistent(wanted)) throw new Error(persistentUnavailable)
     const reasoning = await reasoningOf(ref)
     const efforts = reasoning?.efforts ?? []
     if (efforts.length === 0) throw new Error(`Model ${ref} has no thinking levels`)
@@ -650,7 +659,8 @@ export function install(rt) {
   function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, stillWanted = () => true, pendingModelChange, confirmSelected } = {}) {
     if (readOnly()) return Promise.resolve()
     const target = `${provider}/${model}`
-    const ownerOf = () => rt.botOf?.(rt.selfOf?.(sessionId))
+    // An independent worker is not a partially applied parent model change.
+    const ownerOf = () => rt.swarm?.isWorker?.(sessionId) ? undefined : rt.botOf?.(rt.selfOf?.(sessionId))
     const owns = owner => rt.modelChangeOwnsSelection?.(owner, pendingModelChange) === true
     const checkFence = () => {
       const owner = ownerOf()
@@ -764,6 +774,14 @@ export function install(rt) {
     for (const [sessionId, record] of sessionRetry) if (state.bots?.[record.botId] === undefined) sessionRetry.delete(sessionId)
   }
 
+  async function selectWorkerModel(sessionId, { ref, effort }) {
+    if (!persistentWorker({ ref, effort }) && (isLocal(ref) || persistent(effort))) throw new Error(persistent(effort) ? persistentUnavailable : 'A worker cannot switch to a local CLI.')
+    const route = { ...splitRef(ref), reasoningEffort: effort }
+    const result = await selectSessionModel(sessionId, route, { force: true, confirmSelected: selected =>
+      selected?.provider === route.provider && selected.model === route.model && (effort === undefined || selected.reasoningEffort === effort) })
+    if (!result?.selected) throw new Error(`Could not confirm worker model ${ref} and its thinking level. No fallback was used.`)
+  }
+
   async function syncBotRooms(botId) {
     for (const room of Object.values(state.rooms ?? {})) {
       if (room.members?.includes(botId)) await selectRoomSession(rt.sessionOfRoom?.(room) ?? room.sessionId ?? room.id, room)
@@ -781,7 +799,7 @@ export function install(rt) {
     const effort = await desiredEffort(bot, ref, pendingModelChange)
     if (bot.appliedEffort !== effort) return false
     const wanted = { ...splitRef(ref), reasoningEffort: effort }
-    for (const id of [...ownChatSessions(bot), ...rt.groupSessionsOf(bot.id)]) {
+    for (const id of [...sharedSessions(bot), ...rt.groupSessionsOf(bot.id)]) {
       try {
         const agent = await rt.resolveAgent(id)
         // A live selection is authoritative; absent it, a saved witness alone
@@ -816,7 +834,7 @@ export function install(rt) {
     if (llm() === undefined || readOnly() || !stillWanted()) return
     const ownChanged = force || bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
     const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
-    const own = ownChatSessions(bot)
+    const own = sharedSessions(bot)
     const groups = rt.groupSessionsOf(bot.id)
     // A Session of a group this Bot left, or a part moved on to a fresh one, owes nothing.
     pruneSessionRetries(bot.id, new Set([...own, ...groups]))
@@ -1246,6 +1264,8 @@ export function install(rt) {
   async function reapplyModel(bot, sessionId) {
     if (readOnly() || bot === undefined || llm() === undefined || bot.pendingModelChange !== undefined) return
     if (sessionId === undefined) return applyModel(bot, { force: true })
+    const worker = workerOf(bot, sessionId)
+    if (worker) return selectWorkerModel(sessionId, worker)
     goneParts.delete(sessionId)
     if (bot.sessionMissing === sessionId) {
       delete bot.sessionMissing
@@ -1425,11 +1445,35 @@ export function install(rt) {
     return (async function* routeOrchestratorStep() {
       reroutedRefusals.delete(options.sessionId)
       await rt.load?.()
+      if (!isLocal(`${options.provider}/${options.model}`) && persistent(options.reasoningEffort)) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST', message: persistentUnavailable } } }
+        return
+      }
+      const swarmStep = await rt.swarm?.checkStep?.(options)
+      if (swarmStep !== undefined) {
+        if (swarmStep) yield* next()
+        else yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SELECTION', message: 'Worker selection or permissions changed. No fallback was used.' } } }
+        return
+      }
       if (rt.roomOf?.(options.sessionId) !== undefined) {
         yield* next()
         return
       }
       const bot = rt.botOf?.(rt.selfOf?.(options.sessionId))
+      const worker = workerOf(bot, options.sessionId)
+      if (worker) {
+        // Explicit workers never adopt the parent executor, failover or quota settings.
+        const available = persistentWorker(worker)
+          ? codexOwner(bot) && rt.isLocalAgentAvailable?.(CODEX_PROVIDER) === true
+          : !isLocal(worker.ref) && (await catalog()).some(entry => entry.ref === worker.ref && !entry.needsKey)
+        if (!available || `${options.provider}/${options.model}` !== worker.ref
+          || (worker.effort !== undefined && worker.effort !== options.reasoningEffort)) {
+          yield { type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST', message: `Worker selection ${worker.ref} is unavailable or changed. No fallback was used.` } } }
+          return
+        }
+        yield* next()
+        return
+      }
       const routedPrimary = bot?.model
       if (isPlanTier(routedPrimary) && !(await catalog()).some(entry => entry.ref === routedPrimary)) {
         yield { type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST', message: tierUnavailable(routedPrimary) } } }
@@ -1496,7 +1540,7 @@ export function install(rt) {
     hostClosing: () => llm() === undefined,
     catalog, cachedCatalog: () => answerable(catalogCache.value), cachedDefault: () => pickDefault(catalogCache.value),
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, desiredExecutorModel, reasoningOf, resolveEffort, desiredEffort,
-    selectSessionModel, applyModel, modelSelectionMatches, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, takeReroutedRefusal, dropCatalog, assembleLlm, forgetSessionModel,
+    selectSessionModel, selectWorkerModel, applyModel, modelSelectionMatches, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, takeReroutedRefusal, dropCatalog, assembleLlm, forgetSessionModel,
     noteFreshModelSession: sessionId => freshModelSessions.add(sessionId),
     conflictingSessionRoute, sanitizeFailedEffort,
     quotaModelChangeAllowed: async (bot, from, to) => !!from && !!to && rt.engineOf?.(from) !== rt.engineOf?.(to)

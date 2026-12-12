@@ -1704,6 +1704,7 @@ export function install(rt) {
   sessionEventHandler = (session, event, bound) => {
     const id = session?.id
     if (id === undefined) return
+    const swarmWorker = rt.swarm?.isWorker?.(id) === true
     const reroutedRefusal = event.type === 'turn/end' ? rt.takeReroutedRefusal?.(id) : undefined
     const switchedEnd = event.type === 'turn/end' && live.get(id)?.switched === true && rt.pastOwners?.has(id)
     // A DSH Agent's plain Session is only watched for its running turn, for the phone's Stop.
@@ -1798,7 +1799,7 @@ export function install(rt) {
       case 'turn/start':
         // A model that could not be applied before is tried again now that a turn has
         // proved its Session can be reached; the first try may have come too early (#1937).
-        if (rt.readOnly?.() === undefined) void rt.retryModel?.(rt.selfOf?.(id))
+        if (!swarmWorker && rt.readOnly?.() === undefined) void rt.retryModel?.(rt.selfOf?.(id))
         setActivity(id, 'thinking')
         rt.swarmHooks?.turnStart?.(id)
         entry.turn = event.data.turn
@@ -2419,7 +2420,8 @@ export function install(rt) {
         if (failure !== undefined) noteTurnFailure(id, failure)
         // A route that is not a model endpoint refuses every generation. A rerouted
         // step does not change the Session's selection, so it needs no re-selection.
-        if (failure?.code === 'HOSTED_ENGINE_ROUTE') {
+        const pinnedWorker = swarmWorker || rt.taskBySession?.(id)?.task?.workerRoute !== undefined
+        if (!pinnedWorker && failure?.code === 'HOSTED_ENGINE_ROUTE') {
           const config = session.requestHeader?.()?.config
           const headerRef = config?.provider && config?.model ? `${config.provider}/${config.model}` : undefined
           const ref = reroutedRefusal ?? headerRef
@@ -2464,8 +2466,8 @@ export function install(rt) {
         rt.noteCutOffTurn?.(id, { withoutText: wroteNothing, premature })
         if (cutOff) noteCutOffTurn(id, { session, wroteNothing, ...(premature ? { outputTokens } : {}) })
         if (failure !== undefined) {
-          if (watched) rememberFailure(id, turn, failure, session)
-          if (watched && failure.code === 'UNSUPPORTED_REASONING_EFFORT' && rt.readOnly?.() === undefined) {
+          if (!swarmWorker && watched) rememberFailure(id, turn, failure, session)
+          if (!pinnedWorker && watched && failure.code === 'UNSUPPORTED_REASONING_EFFORT' && rt.readOnly?.() === undefined) {
             const bot = rt.botOf(rt.selfOf(id))
             const repair = {}
             entry.effortRepair = repair
@@ -2487,12 +2489,12 @@ export function install(rt) {
                 .finally(() => { if (entry.effortRepair === repair) entry.effortRepair = undefined })
             } else entry.effortRepair = undefined
           }
-          if (blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
+          if (!pinnedWorker && blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
           rt.swarmHooks?.turnFailure?.(id, failure)
         } else if (reason?.kind === 'completed') {
           forgetFailure(id)
-          unblockBot(rt.selfOf(id))
+          if (!pinnedWorker) unblockBot(rt.selfOf(id))
           // A turn picked up after a restart that did not touch its tasks leaves them in doubt,
           // and an explicit [PASS] with no work tools does not clear an existing task block.
           const rawReply = texts.join('\n\n').trim()
@@ -2502,7 +2504,7 @@ export function install(rt) {
           // A turn the user opened, or the Retry that answers the user.
           if (owner !== undefined && !rt.taskOwners?.has(id) && (info === undefined || info.role === 'continue')) rt.userAnswered(owner)
           rt.swarmHooks?.turnEnd?.(id)
-        }
+        } else if (swarmWorker && watched) rt.swarmHooks?.turnFailure?.(id, { code: 'INTERRUPTED' })
         if (owner !== undefined && info?.role === 'kickoff') rt.clearSentKickoff?.(owner)
         // A model that writes its tool call as text ends the turn as if it were done,
         // though nothing ran. It gets one more turn on the same trigger, so a waiting

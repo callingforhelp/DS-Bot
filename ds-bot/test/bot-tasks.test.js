@@ -2811,3 +2811,145 @@ for (const api of ['openai-responses', 'openai-completions']) test(`real DS Bot 
   assert.equal(owner, 'a', 'usage journal retains the actual child session')
   assert.equal(previewRequest({ input: [] }, { cacheRoot: 'parent' }).prompt_cache_key, undefined)
 })
+
+async function workerEnv(t) {
+  const env = await startEnv()
+  t.after(env.stop)
+  const { ctx, rt } = env
+  const bot = rt.botOf('a')
+  const model = 'openai-chatgpt/gpt-6.3-astra'
+  Object.assign(bot, { model: 'mock/parent', appliedModel: 'mock/parent', effort: 'low', appliedEffort: 'low' })
+  Object.assign(ctx.llm, {
+    listProviders: () => [{ id: 'mock' }, { id: 'openai-chatgpt' }],
+    listModels: async provider => provider === 'mock' ? [{ id: 'parent' }] : [{ id: 'gpt-6.3-astra' }, { id: 'gpt-6.3-astra-dsbot-fast' }],
+    resolveModelInfo: async () => ({ reasoning: { efforts: ['low', 'high', 'persistent'].map(id => ({ id })) } }),
+  })
+  rt.missingKeys = async () => new Set()
+  rt.dropCatalog()
+  const selections = []
+  ctx.sessionController.selectModel = async ({ sessionId, ...selected }) => {
+    selections.push({ sessionId, ...selected })
+    return { selected }
+  }
+  const start = args => env.tool('task_start').execute({ title: 'Worker', brief: 'Test only', ...args }, execOf(env.agentMap.get('dm-a')))
+  return { ...env, bot, model, selections, start }
+}
+
+test('worker override pins only the fork, including reapply, without changing parent or cache root', async t => {
+  const { rt, bot, model, selections, start } = await workerEnv(t)
+  assert.match(await start({ model, effort: 'high' }), /Started background task/)
+  const task = bot.tasks.at(-1)
+  const expected = { sessionId: task.sessionId, provider: 'openai-chatgpt', model: 'gpt-6.3-astra', reasoningEffort: 'high' }
+  assert.deepEqual(selections, [expected])
+  assert.deepEqual(task.workerRoute, { ref: model, effort: 'high' })
+  assert.equal(task.cacheAffinity.root, 'dm-a')
+  await rt.applyModel(bot, { force: true })
+  assert.deepEqual(selections.filter(s => s.sessionId === task.sessionId), [expected])
+  await rt.reapplyModel(bot, task.sessionId)
+  assert.deepEqual(selections.at(-1), expected)
+  assert.deepEqual([bot.model, bot.effort, bot.appliedModel, bot.appliedEffort], ['mock/parent', 'low', 'mock/parent', 'low'])
+})
+
+test('worker overrides allow effort alone or Fast alone; omission inherits as before', async t => {
+  const { model, selections, start, bot } = await workerEnv(t)
+  for (const args of [{ effort: 'high' }, { model: `${model}-dsbot-fast` }, {}]) assert.match(await start(args), /Started background task/)
+  assert.deepEqual(selections.map(s => [s.model, s.reasoningEffort]), [['parent', 'high'], ['gpt-6.3-astra-dsbot-fast', undefined], ['parent', 'low']])
+  assert.equal(bot.tasks.at(-1).workerRoute, undefined)
+})
+
+test('worker and regular Bot reject Persistent even if advertised; no unsupported or CLI fallback', async t => {
+  const { rt, bot, model, start, selections, forkedCalls } = await workerEnv(t)
+  await assert.rejects(rt.resolveEffort(model, 'persistent'), /native Codex/)
+  assert.deepEqual((await rt.reasoningOf(model)).efforts.map(e => e.id), ['low', 'high'])
+  assert.match(await start({ model, effort: 'Persistent' }), /native Codex/)
+  assert.match(await start({ model, effort: 'max' }), /not available/)
+  assert.match(await start({ model: 'mock/missing' }), /not available/)
+  assert.match(await start({ model: 'local-codex-cli/default' }), /local CLI/)
+  bot.model = 'local-codex-cli/default'
+  assert.match(await start({ model }), /local CLI/)
+  assert.deepEqual(selections, [])
+  assert.deepEqual(forkedCalls, [])
+})
+
+test('worker rejects a downgraded selection and archives the unused session', async t => {
+  const { ctx, start, model, bot, archivedSessions, deliveries } = await workerEnv(t)
+  ctx.sessionController.selectModel = async () => ({ selected: { provider: 'openai-chatgpt', model: 'gpt-6.3-astra' } })
+  assert.match(await start({ model, effort: 'high' }), /No fallback/)
+  assert.equal(archivedSessions.length, 1)
+  assert.equal(bot.tasks?.length ?? 0, 0)
+  assert.equal(deliveries.length, 0)
+})
+
+test('worker stream refuses drift and Persistent before dispatch and never adopts a quota peer', async t => {
+  const { ctx, bot, model, start } = await workerEnv(t)
+  assert.match(await start({ model, effort: 'high' }), /Started background task/)
+  const sessionId = bot.tasks.at(-1).sessionId
+  const calls = []
+  const invoke = async patch => {
+    const options = { sessionId, provider: 'openai-chatgpt', model: 'gpt-6.3-astra', reasoningEffort: 'high', messages: [], ...patch }
+    const chain = ctx.listeners.get('llm/stream') ?? []
+    const run = i => i < chain.length ? chain[i](options, () => run(i + 1)) : (async function* () {
+      calls.push(options)
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'QUOTA_EXCEEDED' } } }
+    })()
+    return (await Array.fromAsync(run(0))).at(-1).reason.failure
+  }
+  assert.match((await invoke({ reasoningEffort: 'persistent', sessionId: 'dm-a' })).message, /native Codex/)
+  assert.match((await invoke({ reasoningEffort: undefined })).message, /No fallback/)
+  assert.match((await invoke({ provider: 'mock', model: 'parent' })).message, /No fallback/)
+  assert.equal(calls.length, 0)
+  assert.equal((await invoke({})).code, 'QUOTA_EXCEEDED')
+  assert.equal(calls.length, 1)
+  assert.equal(bot.model, 'mock/parent')
+})
+
+test('only a native Codex parent can pin an independent Astra Persistent worker', async t => {
+  const { rt, ctx, bot, agentMap, start, selections, presetApplies, forkedCalls, tool } = await workerEnv(t)
+  const provider = 'local-codex-cli'
+  const model = `${provider}/gpt-6.3-astra`
+  const request = { model, effort: 'persistent' }
+  const parent = agentMap.get('dm-a')
+  bot.permission = 'read-only'
+  rt.isLocalAgentAvailable = route => route === provider
+  rt.localAgentModels = async () => [{ id: 'gpt-6.3-astra' }]
+  assert.match(await start(request), /native Codex parent/)
+  bot.model = bot.appliedModel = `${provider}/default`
+  parent.session.requestHeader = () => ({ config: { provider: 'local-grok-cli' } })
+  assert.match(await start(request), /native Codex parent/)
+  parent.session.requestHeader = () => ({ config: { provider, model: 'default' } })
+  assert.match(await start({ model: 'local-grok-cli/default', effort: 'persistent' }), /local CLI/)
+  assert.match(await start({ model, effort: 'high' }), /local CLI/)
+  assert.deepEqual(selections, [])
+  assert.match(await start(request), /does not advertise/)
+  rt.localAgentModels = async route => {
+    assert.equal(route, provider)
+    return [{ id: 'gpt-6.3-astra', reasoning: { efforts: [{ id: 'persistent' }] } }]
+  }
+  let forks = 0
+  rt.localAgentSupportsFork = () => true
+  rt.forkLocalAgentSession = () => { forks++ }
+  assert.match(await start(request), /Started background task/)
+  const task = bot.tasks.at(-1)
+  const expected = { sessionId: task.sessionId, provider, model: 'gpt-6.3-astra', reasoningEffort: 'persistent' }
+  assert.deepEqual(task.workerRoute, { ref: model, effort: 'persistent' })
+  assert.notEqual(task.sessionId, parent.id)
+  assert.equal(forks, 0)
+  assert.deepEqual(forkedCalls, [])
+  assert.ok(presetApplies.some(p => p.sessionId === task.sessionId && p.preset === 'read-only'))
+  await rt.reapplyModel(bot, task.sessionId)
+  const stream = async reasoningEffort => {
+    const chain = ctx.listeners.get('llm/stream') ?? []
+    const opts = { ...expected, reasoningEffort, messages: [] }
+    const run = i => i < chain.length ? chain[i](opts, () => run(i + 1)) : (async function* () {
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })()
+    return (await Array.fromAsync(run(0))).at(-1).reason
+  }
+  assert.equal((await stream('persistent')).kind, 'stop')
+  assert.equal((await stream('high')).failure.code, 'INVALID_REQUEST')
+  assert.deepEqual(selections, [expected, expected])
+  assert.deepEqual([bot.model, bot.appliedModel, bot.effort], [`${provider}/default`, `${provider}/default`, 'low'])
+  await tool('task_stop').execute({ task: task.id }, execOf(parent))
+  assert.equal(task.status, 'stopped')
+  assert.deepEqual(parent.cancelled, [])
+})

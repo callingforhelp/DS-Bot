@@ -148,6 +148,20 @@ var JA = {
   "Search memory": "メモリを検索",
   "Unable to start swarm.": "スウォームを開始できません。",
   "Swarms": "スウォーム",
+  "Starting": "起動中",
+  "Swarm · Astra Persistent uses your local Codex account and its usage limits.": "スウォーム · Astra Persistent はローカルの Codex アカウントとその利用枠を使用します。",
+  "New workers in this swarm": "このスウォームの新規ワーカー",
+  "Default not confirmed. Refresh the board and check model access.": "既定の設定を確認できません。ボードを更新し、モデルへのアクセス権を確認してください。",
+  "This swarm will use your local Codex account and its usage limits.": "このスウォームはローカルの Codex アカウントとその利用枠を使用します。",
+  "Allow Codex and save default": "Codex を許可して既定に設定",
+  "Save default": "既定に設定",
+  "Send a new @mention on the board to resume.": "再開するにはボードで再度 @メンションしてください。",
+  " · Local Codex use needs your approval.": " · ローカル Codex の使用には承認が必要です。",
+  " · Uses your local Codex account and its usage limits.": " · ローカルの Codex アカウントとその利用枠を使用します。",
+  " · Use local Codex account for this swarm": " · このスウォームでローカルの Codex アカウントを使用",
+  "available": "利用可能",
+  "unavailable": "利用不可",
+  "unknown": "不明",
   "Default worker model: {model}": "既定のワーカーモデル：{model}",
   "Could not load this audio": "この音声を読み込めませんでした",
   "Play audio": "音声を再生",
@@ -3082,6 +3096,8 @@ var JA = {
   "Branch + summary": "ブランチ + 要約",
   "CLI installed": "CLI をインストールしました",
   "Channels": "チャンネル",
+  "Stop Swarm": "スウォームを停止",
+  "Stop workers and save [done] posts to memory? Your chat stays open.": "ワーカーを停止し、[done] の投稿をメモリに保存しますか？チャットは開いたままです。",
   "Close & Ingest Swarm": "スウォームを終了して取り込む",
   "Closed": "終了",
   "Cloud (AWS)": "クラウド (AWS)",
@@ -3951,6 +3967,20 @@ var KO = {
   "Search memory": "메모리 검색",
   "Unable to start swarm.": "스웜을 시작할 수 없습니다.",
   "Swarms": "스웜",
+  "Starting": "시작 중",
+  "Swarm · Astra Persistent uses your local Codex account and its usage limits.": "스웜 · Astra Persistent는 로컬 Codex 계정과 해당 사용 한도를 사용합니다.",
+  "New workers in this swarm": "이 스웜의 새 워커",
+  "Default not confirmed. Refresh the board and check model access.": "기본값을 확인하지 못했습니다. 보드를 새로 고치고 모델 접근 권한을 확인하세요.",
+  "This swarm will use your local Codex account and its usage limits.": "이 스웜은 로컬 Codex 계정과 해당 사용 한도를 사용합니다.",
+  "Allow Codex and save default": "Codex 허용 및 기본값 저장",
+  "Save default": "기본값 저장",
+  "Send a new @mention on the board to resume.": "다시 시작하려면 보드에서 새로 @멘션하세요.",
+  " · Local Codex use needs your approval.": " · 로컬 Codex 사용에는 승인이 필요합니다.",
+  " · Uses your local Codex account and its usage limits.": " · 로컬 Codex 계정과 해당 사용 한도를 사용합니다.",
+  " · Use local Codex account for this swarm": " · 이 스웜에서 로컬 Codex 계정 사용",
+  "available": "사용 가능",
+  "unavailable": "사용 불가",
+  "unknown": "알 수 없음",
   "Default worker model: {model}": "기본 워커 모델: {model}",
   "Could not load this audio": "이 오디오를 불러올 수 없습니다",
   "Play audio": "오디오 재생",
@@ -6929,6 +6959,8 @@ var KO = {
   "Branch + summary": "브랜치 + 요약",
   "CLI installed": "CLI 설치됨",
   "Channels": "채널",
+  "Stop Swarm": "스웜 중지",
+  "Stop workers and save [done] posts to memory? Your chat stays open.": "작업자를 중지하고 [done] 게시물을 메모리에 저장할까요? 채팅은 열린 상태로 유지됩니다.",
   "Close & Ingest Swarm": "스웜 종료 및 수집",
   "Closed": "종료됨",
   "Cloud (AWS)": "클라우드 (AWS)",
@@ -7799,6 +7831,20 @@ var ES = {
   "Search memory": "Buscar en la memoria",
   "Unable to start swarm.": "No se pudo iniciar el enjambre.",
   "Swarms": "Enjambres",
+  "Starting": "Iniciando",
+  "Swarm · Astra Persistent uses your local Codex account and its usage limits.": "Enjambre · Astra Persistent usa tu cuenta local de Codex y su cuota.",
+  "New workers in this swarm": "Nuevos agentes de este enjambre",
+  "Default not confirmed. Refresh the board and check model access.": "No se confirmó el valor predeterminado. Actualiza el tablero y comprueba el acceso al modelo.",
+  "This swarm will use your local Codex account and its usage limits.": "Este enjambre usará tu cuenta local de Codex y su cuota.",
+  "Allow Codex and save default": "Permitir Codex y guardar como predeterminado",
+  "Save default": "Guardar como predeterminado",
+  "Send a new @mention on the board to resume.": "Para reanudar, envía una nueva @mención en el tablero.",
+  " · Local Codex use needs your approval.": " · Se necesita tu aprobación para usar Codex local.",
+  " · Uses your local Codex account and its usage limits.": " · Usa tu cuenta local de Codex y su cuota.",
+  " · Use local Codex account for this swarm": " · Usar la cuenta local de Codex en este enjambre",
+  "available": "disponible",
+  "unavailable": "no disponible",
+  "unknown": "desconocido",
   "Default worker model: {model}": "Modelo de agente predeterminado: {model}",
   "Could not load this audio": "No se pudo cargar este audio",
   "Play audio": "Reproducir audio",
@@ -10777,6 +10823,8 @@ var ES = {
   "Branch + summary": "Rama + resumen",
   "CLI installed": "CLI instalada",
   "Channels": "Canales",
+  "Stop Swarm": "Detener enjambre",
+  "Stop workers and save [done] posts to memory? Your chat stays open.": "¿Detener a los agentes y guardar los mensajes [done] en la memoria? El chat seguirá abierto.",
   "Close & Ingest Swarm": "Cerrar e ingerir enjambre",
   "Closed": "Cerrado",
   "Cloud (AWS)": "Nube (AWS)",
@@ -11647,6 +11695,20 @@ var FR = {
   "Search memory": "Rechercher dans la mémoire",
   "Unable to start swarm.": "Impossible de démarrer l’essaim.",
   "Swarms": "Essaims",
+  "Starting": "Démarrage",
+  "Swarm · Astra Persistent uses your local Codex account and its usage limits.": "Essaim · Astra Persistent utilise votre compte Codex local et son quota.",
+  "New workers in this swarm": "Nouveaux agents de cet essaim",
+  "Default not confirmed. Refresh the board and check model access.": "Choix par défaut non confirmé. Actualisez le tableau et vérifiez l’accès au modèle.",
+  "This swarm will use your local Codex account and its usage limits.": "Cet essaim utilisera votre compte Codex local et son quota.",
+  "Allow Codex and save default": "Autoriser Codex et enregistrer par défaut",
+  "Save default": "Enregistrer par défaut",
+  "Send a new @mention on the board to resume.": "Pour reprendre, envoyez une nouvelle @mention sur le tableau.",
+  " · Local Codex use needs your approval.": " · L’utilisation de Codex en local nécessite votre accord.",
+  " · Uses your local Codex account and its usage limits.": " · Utilise votre compte Codex local et son quota.",
+  " · Use local Codex account for this swarm": " · Utiliser le compte Codex local pour cet essaim",
+  "available": "disponible",
+  "unavailable": "indisponible",
+  "unknown": "inconnu",
   "Default worker model: {model}": "Modèle par défaut des agents : {model}",
   "Could not load this audio": "Impossible de charger cet audio",
   "Play audio": "Lire l’audio",
@@ -14581,6 +14643,8 @@ var FR = {
   "Branch + summary": "Branche + résumé",
   "CLI installed": "CLI installée",
   "Channels": "Canaux",
+  "Stop Swarm": "Arrêter l’essaim",
+  "Stop workers and save [done] posts to memory? Your chat stays open.": "Arrêter les agents et enregistrer les messages [done] en mémoire ? La conversation restera ouverte.",
   "Close & Ingest Swarm": "Fermer et ingérer l'essaim",
   "Closed": "Fermé",
   "Cloud (AWS)": "Cloud (AWS)",
@@ -15450,6 +15514,20 @@ var DE = {
   "Search memory": "Gedächtnis durchsuchen",
   "Unable to start swarm.": "Der Schwarm konnte nicht gestartet werden.",
   "Swarms": "Schwärme",
+  "Starting": "Wird gestartet",
+  "Swarm · Astra Persistent uses your local Codex account and its usage limits.": "Schwarm · Astra Persistent nutzt dein lokales Codex-Konto und dessen Kontingent.",
+  "New workers in this swarm": "Neue Agenten in diesem Schwarm",
+  "Default not confirmed. Refresh the board and check model access.": "Standard nicht bestätigt. Aktualisiere das Board und prüfe den Modellzugriff.",
+  "This swarm will use your local Codex account and its usage limits.": "Dieser Schwarm nutzt dein lokales Codex-Konto und dessen Kontingent.",
+  "Allow Codex and save default": "Codex erlauben und als Standard speichern",
+  "Save default": "Als Standard speichern",
+  "Send a new @mention on the board to resume.": "Sende zum Fortsetzen eine neue @Erwähnung auf dem Board.",
+  " · Local Codex use needs your approval.": " · Lokales Codex erfordert deine Zustimmung.",
+  " · Uses your local Codex account and its usage limits.": " · Nutzt dein lokales Codex-Konto und dessen Kontingent.",
+  " · Use local Codex account for this swarm": " · Lokales Codex-Konto für diesen Schwarm verwenden",
+  "available": "verfügbar",
+  "unavailable": "nicht verfügbar",
+  "unknown": "unbekannt",
   "Default worker model: {model}": "Standardmodell der Agenten: {model}",
   "Could not load this audio": "Dieses Audio konnte nicht geladen werden",
   "Play audio": "Audio abspielen",
@@ -18428,6 +18506,8 @@ var DE = {
   "Branch + summary": "Branch + Zusammenfassung",
   "CLI installed": "CLI installiert",
   "Channels": "Kanäle",
+  "Stop Swarm": "Schwarm stoppen",
+  "Stop workers and save [done] posts to memory? Your chat stays open.": "Helfer stoppen und [done]-Beiträge im Gedächtnis speichern? Der Chat bleibt geöffnet.",
   "Close & Ingest Swarm": "Schwarm schließen & aufnehmen",
   "Closed": "Geschlossen",
   "Cloud (AWS)": "Cloud (AWS)",
@@ -19299,6 +19379,20 @@ var ZH = {
   "Search memory": "搜索记忆",
   "Unable to start swarm.": "无法启动蜂群。",
   "Swarms": "蜂群",
+  "Starting": "正在启动",
+  "Swarm · Astra Persistent uses your local Codex account and its usage limits.": "蜂群 · Astra Persistent 会使用你的本地 Codex 账号并消耗其额度。",
+  "New workers in this swarm": "此蜂群的新工作成员",
+  "Default not confirmed. Refresh the board and check model access.": "未能确认默认设置。请刷新看板并检查模型访问权限。",
+  "This swarm will use your local Codex account and its usage limits.": "此蜂群将使用你的本地 Codex 账号并消耗其额度。",
+  "Allow Codex and save default": "允许使用 Codex 并保存为默认设置",
+  "Save default": "保存为默认设置",
+  "Send a new @mention on the board to resume.": "在看板上重新 @提及该成员以继续。",
+  " · Local Codex use needs your approval.": " · 使用本地 Codex 需要你的批准。",
+  " · Uses your local Codex account and its usage limits.": " · 使用你的本地 Codex 账号并消耗其额度。",
+  " · Use local Codex account for this swarm": " · 允许此蜂群使用本地 Codex 账号",
+  "available": "可用",
+  "unavailable": "不可用",
+  "unknown": "未知",
   "Default worker model: {model}": "默认工作成员模型：{model}",
   "Could not load this audio": "无法加载此音频",
   "Play audio": "播放音频",
@@ -22422,6 +22516,8 @@ var HOST_ZH = {
   "Branch + summary": "分支 + 摘要",
   "CLI installed": "CLI 已安装",
   "Channels": "频道",
+  "Stop Swarm": "停止蜂群",
+  "Stop workers and save [done] posts to memory? Your chat stays open.": "停止所有工作成员并将 [done] 帖子保存到记忆中？当前聊天会保留。",
   "Close & Ingest Swarm": "关闭并归档蜂群",
   "Closed": "已关闭",
   "Cloud (AWS)": "云端（AWS）",
@@ -24591,6 +24687,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live, cards, hel
     swarmRead: (swarmId, flags = {}) => call2("swarm-read", { swarmId, ...flags }),
     swarmPost: (swarmId, post) => after(call2("swarm-post", { swarmId, ...post })),
     swarmModels: (swarmId) => call2("swarm-models", { swarmId }),
+    swarmSetDefault: (swarmId, sessionId, model, localCodexChosen) => after(call2("swarm-set-default", { swarmId, sessionId, model, localCodexChosen })),
     swarmSwitchModel: (swarmId, name, model) => after(call2("swarm-switch-model", { swarmId, name, model })),
     closeSwarm: (swarmId) => after(call2("swarm-close", { swarmId })),
     diagnostics: (payload) => call2("diagnostics", payload),
@@ -68740,7 +68837,7 @@ var SETTINGS_SHELL_CSS = `
 `;
 
 // src/client/swarm-model.js
-var WORKER_STATES = /* @__PURE__ */ new Set(["working", "waiting", "stopped", "killed"]);
+var WORKER_STATES = /* @__PURE__ */ new Set(["starting", "working", "waiting", "stopped", "killed"]);
 var BOARD_POLL_MS = 2500;
 var isQuotaWorker = (worker) => worker?.quota === true || typeof worker?.quota === "object" && worker.quota !== null || worker?.state === "quota";
 var workersOf = (swarm) => (swarm?.workers ?? swarm?.members ?? []).filter((worker) => worker && worker.state !== "killed" && worker.status !== "killed");
@@ -68792,12 +68889,14 @@ function mergePosts(known, page) {
 var import_react83 = require("react");
 var BADGES = { done: "Done", stall: "Stalled", quota: "Quota" };
 var stateOf2 = (worker) => isQuotaWorker(worker) ? "quota" : worker.state ?? worker.status ?? "waiting";
-var stateLabel = (state) => state === "working" ? t("Working") : state === "quota" ? t("Quota") : state === "stopped" ? t("Stopped") : t("Waiting");
+var stateLabel = (state) => state === "starting" ? t("Starting") : state === "working" ? t("Working") : state === "quota" ? t("Quota") : state === "stopped" ? t("Stopped") : t("Waiting");
 var modelText = (model) => {
   if (!model) return "";
   if (typeof model === "string") return model;
   return model.model ? `${model.provider ? `${model.provider}/` : ""}${model.model}` : "";
 };
+var healthLabel = (value) => value === "available" ? t("available") : value === "unavailable" ? t("unavailable") : t("unknown");
+var routeLabel = (route) => route?.reasoningEffort ? `${modelText(route)} · ${route.reasoningEffort}` : modelText(route);
 function SwarmIslandPod({ swarms = [], targetId, actions }) {
   const box = (0, import_react83.useRef)(null);
   const live = swarms.filter(isLiveSwarm);
@@ -68824,6 +68923,35 @@ function SwarmIslandPod({ swarms = [], targetId, actions }) {
     (0, import_react83.createElement)("span", { className: "bt-goal-chev", "aria-hidden": true }, (0, import_react83.createElement)(ChevronDownIcon))
   );
 }
+function StopSwarm({ swarm, actions, label, setError }) {
+  const [confirming, setConfirming] = (0, import_react83.useState)(false);
+  const [closing, setClosing] = (0, import_react83.useState)(false);
+  const pending = (0, import_react83.useRef)(false);
+  const stop = async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setClosing(true);
+    setError("");
+    try {
+      const result = await actions.closeSwarm(swarm.id);
+      if (result?.error) throw new Error(result.error);
+    } catch (err) {
+      setError(hostText(err?.message ?? String(err)));
+    } finally {
+      pending.current = false;
+      setConfirming(false);
+      setClosing(false);
+    }
+  };
+  if (!confirming) return (0, import_react83.createElement)("button", { type: "button", className: "bt-swarm-close", onClick: () => setConfirming(true) }, label);
+  return (0, import_react83.createElement)(
+    "div",
+    { className: "bt-swarm-confirm" },
+    (0, import_react83.createElement)("span", null, t("Stop workers and save [done] posts to memory? Your chat stays open.")),
+    (0, import_react83.createElement)("button", { type: "button", className: "bt-swarm-close", disabled: closing, onClick: () => setConfirming(false) }, t("Cancel")),
+    (0, import_react83.createElement)("button", { type: "button", className: "bt-swarm-close", disabled: closing, onClick: stop }, closing ? t("Closing…") : t("Confirm stop"))
+  );
+}
 function SwarmDetails({ bot, sessionId, roster, actions }) {
   const [busy, setBusy] = (0, import_react83.useState)(false);
   const [error, setError] = (0, import_react83.useState)("");
@@ -68837,7 +68965,7 @@ function SwarmDetails({ bot, sessionId, roster, actions }) {
     setBusy(true);
     setError("");
     try {
-      const result = await actions.swarmCreate({ sessionId: coordinatorSessionId, ownerBotId: bot.id, title: bot.name });
+      const result = await actions.swarmCreate({ sessionId: coordinatorSessionId, ownerBotId: bot.id, title: bot.name, localCodexChosen: true });
       if (!result?.swarm?.id) throw new Error(result?.error ?? t("Unable to start swarm."));
       actions.openSwarm(sessionId, result.swarm.id);
     } catch (failure) {
@@ -68851,18 +68979,22 @@ function SwarmDetails({ bot, sessionId, roster, actions }) {
     "div",
     null,
     (0, import_react83.createElement)("div", { className: "bt-section-title" }, t("Swarms")),
-    ...swarms.map((swarm) => (0, import_react83.createElement)("button", {
-      key: swarm.id,
-      type: "button",
-      className: "bt-kv bt-drawer-swarm-row",
-      onClick: () => actions.openSwarm(sessionId, swarm.id)
-    }, (0, import_react83.createElement)("span", null, swarm.title ?? t("Swarm")), (0, import_react83.createElement)("span", { className: "bt-chip" }, t("Open")))),
+    ...swarms.map((swarm) => (0, import_react83.createElement)(
+      "div",
+      { key: swarm.id, className: "bt-swarm-controls" },
+      (0, import_react83.createElement)("button", {
+        type: "button",
+        className: "bt-kv bt-drawer-swarm-row",
+        onClick: () => actions.openSwarm(sessionId, swarm.id)
+      }, (0, import_react83.createElement)("span", null, swarm.title ?? t("Swarm")), (0, import_react83.createElement)("span", { className: "bt-chip" }, t("Open"))),
+      !roster.readOnly && actions.closeSwarm ? (0, import_react83.createElement)(StopSwarm, { swarm, actions, label: t("Stop Swarm"), setError }) : null
+    )),
     !roster.readOnly && swarms.length === 0 ? (0, import_react83.createElement)("button", {
       type: "button",
       className: "bt-kv bt-drawer-swarm-row",
       disabled: busy,
       onClick: start
-    }, (0, import_react83.createElement)("span", null, t("Swarm")), (0, import_react83.createElement)("span", { className: "bt-chip" }, t("Start"))) : null,
+    }, (0, import_react83.createElement)("span", null, t("Swarm · Astra Persistent uses your local Codex account and its usage limits.")), (0, import_react83.createElement)("span", { className: "bt-chip" }, t("Start"))) : null,
     error ? (0, import_react83.createElement)("div", { className: "bt-swarm-error", role: "alert" }, error) : null
   );
 }
@@ -68875,43 +69007,114 @@ function PostText({ text, onJump }) {
     return (0, import_react83.createElement)(import_react83.Fragment, { key: index }, part.value);
   }));
 }
-function ModelSwitcher({ swarm, worker, actions }) {
+function ModelSwitcher({ swarm, worker, actions, sessionId }) {
+  const defaults = !worker;
+  const label = defaults ? t("New workers in this swarm") : t("Switch model");
+  const [draft, setDraft] = (0, import_react83.useState)(null);
+  const local = modelText(draft?.route) === "local-codex-cli/gpt-6.3-astra";
   const [models2, setModels] = (0, import_react83.useState)(null);
   const [busy, setBusy] = (0, import_react83.useState)(false);
   const [error, setError] = (0, import_react83.useState)("");
+  const [attempt, setAttempt] = (0, import_react83.useState)(0);
+  const pending = (0, import_react83.useRef)(false);
   (0, import_react83.useEffect)(() => {
     let live = true;
-    void Promise.resolve(actions.swarmModels?.(swarm.id)).then((result) => {
-      if (live) setModels(result?.models ?? result ?? []);
+    setModels(null);
+    setError("");
+    void Promise.resolve().then(() => actions.swarmModels(swarm.id)).then((result) => {
+      if (!live) return;
+      const rows2 = result?.models ?? result;
+      if (result?.error || !Array.isArray(rows2)) throw new Error("Invalid catalog");
+      setModels(rows2.filter((row) => typeof row === "string" ? row.trim() : row && (typeof row.id === "string" ? row.id.trim() : row.provider && row.model)));
     }).catch(() => {
-      if (live) setModels([]);
+      if (!live) return;
+      setError(t("Request failed"));
+      setModels([]);
     });
     return () => {
       live = false;
     };
-  }, [swarm.id, worker.name]);
+  }, [swarm.id, worker?.name, attempt]);
+  if (models2?.length === 0) return (0, import_react83.createElement)(
+    "div",
+    { className: "bt-swarm-switch" },
+    (0, import_react83.createElement)("span", { role: "status" }, error || t("No models")),
+    (0, import_react83.createElement)("button", { type: "button", className: "bt-soft-sm", onClick: () => setAttempt((value) => value + 1) }, t("Try again"))
+  );
   const choose = (event) => {
-    const model = event.target.value;
-    if (model === "" || busy) return;
+    const option = event.target.selectedOptions[0];
+    const model = option?.dataset.route ?? event.target.value;
+    if (!model && defaults) setDraft(null);
+    if (!model || pending.current || event.target.selectedOptions[0]?.disabled) return;
+    setError("");
+    if (defaults) {
+      const slash2 = model.indexOf("/");
+      const reasoningEffort = option.dataset.effort || void 0;
+      setDraft({ value: option.value, route: { provider: model.slice(0, slash2), model: model.slice(slash2 + 1), reasoningEffort } });
+      return;
+    }
+    pending.current = true;
+    setBusy(true);
+    const current2 = worker.model;
+    const effort = option.dataset.effort;
+    const slash = model.indexOf("/");
+    const route = effort ? { provider: model.slice(0, slash), model: model.slice(slash + 1), reasoningEffort: effort } : current2?.reasoningEffort && modelText(current2) === model ? { provider: current2.provider, model: current2.model, reasoningEffort: current2.reasoningEffort } : model;
+    void Promise.resolve().then(() => actions.swarmSwitchModel(swarm.id, worker.name, route)).then((result) => {
+      const selected = result?.member?.model;
+      if (result?.error || modelText(selected) !== model || route.reasoningEffort && selected.reasoningEffort !== route.reasoningEffort) throw new Error("Model switch not confirmed");
+    }).catch(() => setError(`${t("Switch model")}: ${t("Request failed")}. ${t("Try again")}`)).finally(() => {
+      pending.current = false;
+      setBusy(false);
+    });
+  };
+  const saveDefault = async () => {
+    if (pending.current || !draft) return;
+    pending.current = true;
     setBusy(true);
     setError("");
-    void Promise.resolve(actions.swarmSwitchModel(swarm.id, worker.name, model)).catch((err) => setError(hostText(err?.message ?? String(err)))).finally(() => setBusy(false));
+    try {
+      const result = await actions.swarmSetDefault(swarm.id, sessionId, draft.route, local);
+      const saved = result?.defaultWorkerModel;
+      if (result?.error || modelText(saved) !== modelText(draft.route) || saved.reasoningEffort !== draft.route.reasoningEffort) throw new Error("Not confirmed");
+      setDraft(null);
+    } catch {
+      setError(t("Default not confirmed. Refresh the board and check model access."));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
   };
   return (0, import_react83.createElement)(
-    "label",
+    "div",
     { className: "bt-swarm-switch" },
-    (0, import_react83.createElement)("span", null, t("Switch model")),
+    (0, import_react83.createElement)("span", null, label),
     (0, import_react83.createElement)(
       "select",
-      { className: "bt-swarm-select", value: "", disabled: busy || models2 === null, onChange: choose, "aria-label": t("Switch model") },
+      { className: "bt-swarm-select", value: draft?.value ?? "", disabled: busy || models2 === null, onChange: choose, "aria-label": label },
       (0, import_react83.createElement)("option", { value: "" }, models2 === null ? t("Loading…") : t("Choose a model")),
-      (models2 ?? []).map((model) => {
+      (models2 ?? []).flatMap((model) => {
         const id = typeof model === "string" ? model : model.id ?? `${model.provider}/${model.model}`;
         const limited = typeof model === "object" && (model.quota === true || model.quota === "limited" || model.limited === true);
-        const label = typeof model === "object" ? model.name ?? model.label ?? id : id;
-        return (0, import_react83.createElement)("option", { key: id, value: id, disabled: limited }, limited ? `${label} · ${t("Quota")}` : label);
+        const label2 = typeof model === "object" ? model.name ?? model.label ?? id : id;
+        const health = model.availability ?? "unknown";
+        const levels = model.reasoningEffort ? [model.reasoningEffort] : ["", ...model.efforts ?? []];
+        return levels.map((effort) => {
+          const key = effort ? JSON.stringify([id, effort]) : id;
+          const account = id === "local-codex-cli/gpt-6.3-astra" ? t(" · Use local Codex account for this swarm") : "";
+          return (0, import_react83.createElement)(
+            "option",
+            { key, value: key, "data-route": id, "data-effort": effort, disabled: limited || model.disabled === true || defaults && health === "unavailable" },
+            `${label2 === id ? label2 : `${label2} (${id})`}${effort ? ` · ${effort}` : ""}${account} · ${healthLabel(health)}${limited ? ` · ${t("Quota")}` : ""}`
+          );
+        });
       })
     ),
+    defaults && local ? (0, import_react83.createElement)("span", null, t("This swarm will use your local Codex account and its usage limits.")) : null,
+    defaults && draft ? (0, import_react83.createElement)(
+      "button",
+      { type: "button", className: "bt-soft-sm", disabled: busy, onClick: saveDefault },
+      local ? t("Allow Codex and save default") : t("Save default")
+    ) : null,
     error ? (0, import_react83.createElement)("span", { className: "bt-swarm-error", role: "alert" }, error) : null
   );
 }
@@ -68919,7 +69122,7 @@ function Roster({ swarm, selected, onSelect }) {
   const workers = workersOf(swarm);
   return (0, import_react83.createElement)("div", { className: "bt-swarm-roster", role: "tablist", "aria-label": t("Swarm members") }, workers.map((worker) => {
     const state = stateOf2(worker);
-    const label = modelText(worker.model);
+    const label = routeLabel(worker.model);
     return (0, import_react83.createElement)(
       "button",
       {
@@ -68934,21 +69137,38 @@ function Roster({ swarm, selected, onSelect }) {
       },
       (0, import_react83.createElement)("span", { className: "bt-swarm-dot", "data-state": state, "aria-hidden": true }),
       (0, import_react83.createElement)("span", { className: "bt-swarm-member-name" }, worker.name),
+      state === "starting" || state === "stopped" || state === "quota" ? (0, import_react83.createElement)("span", { className: "bt-chip" }, stateLabel(state)) : null,
       label ? (0, import_react83.createElement)("span", { className: "bt-chip bt-swarm-model" }, label) : null
     );
   }));
 }
+function workerProblem(worker) {
+  const failure = worker.failure;
+  if (isQuotaWorker(worker)) return t("Quota");
+  if (stateOf2(worker) !== "stopped") return "";
+  if (!failure) return t("Stopped before finishing");
+  const code = String(failure.code ?? "").toUpperCase();
+  if ([401, 403].includes(failure.status) || ["AUTH", "UNAUTHORIZED", "FORBIDDEN", "401", "403"].includes(code)) return t("The model service refused the request");
+  if (failure.status === 429 || code === "429") return t("Too many requests to the model");
+  if (["TRANSPORT", "NETWORK", "ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "ETIMEDOUT"].includes(code)) return t("Could not reach the model service");
+  if (code === "SELECTION") return t("Choose a model");
+  return t("Run failed");
+}
 function Inspector({ swarm, worker, roster, actions }) {
+  const problem = workerProblem(worker);
   const bot = worker.botId ? roster.byId?.[worker.botId] : void 0;
   const task = bot && worker.taskId ? (bot.tasks ?? []).find((item) => item?.id === worker.taskId) : void 0;
   return (0, import_react83.createElement)(
     "div",
     { className: "bt-swarm-inspect" },
-    !roster.readOnly && isQuotaWorker(worker) ? (0, import_react83.createElement)(ModelSwitcher, { swarm, worker, actions }) : null,
+    worker.role === "worker" && worker.model ? (0, import_react83.createElement)("div", null, routeLabel(worker.model)) : null,
+    worker.role === "worker" && stateOf2(worker) === "waiting" ? (0, import_react83.createElement)("div", null, t("Send a new @mention on the board to resume.")) : null,
+    problem ? (0, import_react83.createElement)("div", { className: "bt-swarm-error", role: "status" }, problem) : null,
+    !roster.readOnly && isLiveSwarm(swarm) && worker.role === "worker" && actions.swarmModels && actions.swarmSwitchModel && ["stopped", "waiting", "quota"].includes(worker.state ?? worker.status) ? (0, import_react83.createElement)(ModelSwitcher, { key: `${swarm.id}:${worker.name}`, swarm, worker, actions }) : null,
     bot && task ? (0, import_react83.createElement)("div", { className: "bt-swarm-reader" }, (0, import_react83.createElement)(TaskReaderView, { bot, task, actions })) : (0, import_react83.createElement)("div", { className: "bt-swarm-empty" }, t("No transcript for this member yet."))
   );
 }
-function SwarmBoardPanel({ swarmId, roster, actions }) {
+function SwarmBoardPanel({ swarmId, sessionId, roster, actions }) {
   const swarm = roster.swarms?.[swarmId];
   const [messages, setMessages] = (0, import_react83.useState)([]);
   const [channel3, setChannel] = (0, import_react83.useState)("all");
@@ -68957,7 +69177,6 @@ function SwarmBoardPanel({ swarmId, roster, actions }) {
   const [busy, setBusy] = (0, import_react83.useState)(false);
   const [error, setError] = (0, import_react83.useState)("");
   const [flash, setFlash] = (0, import_react83.useState)(null);
-  const [closing, setClosing] = (0, import_react83.useState)(false);
   const feed = (0, import_react83.useRef)(null);
   const body = (0, import_react83.useRef)(null);
   const seen = (0, import_react83.useRef)(0);
@@ -69022,20 +69241,10 @@ function SwarmBoardPanel({ swarmId, roster, actions }) {
       setBusy(false);
     }
   };
-  const closeAndIngest = async () => {
-    if (readOnly || closing) return;
-    setClosing(true);
-    setError("");
-    try {
-      await actions.closeSwarm(swarmId);
-    } catch (err) {
-      setError(hostText(err?.message ?? String(err)));
-    } finally {
-      setClosing(false);
-    }
-  };
   const selected = member ? workersOf(swarm).find((worker) => worker.name === member) : void 0;
   const counts2 = swarmCounts(swarm);
+  const health = swarm.defaultWorkerHealth;
+  const warnDefault = !closed && (health?.requiresChoice || health?.limited || health?.availability === "unavailable");
   return (0, import_react83.createElement)(
     "div",
     { className: "bt-swarm", "data-closed": closed || void 0 },
@@ -69047,15 +69256,18 @@ function SwarmBoardPanel({ swarmId, roster, actions }) {
         { className: "bt-swarm-title" },
         (0, import_react83.createElement)("span", { className: "bt-swarm-name" }, swarm.title ?? t("Swarm")),
         (0, import_react83.createElement)("span", { className: "bt-swarm-sub" }, closed ? t("Closed") : swarmPodLabel(counts2)),
-        swarm.defaultWorkerModel ? (0, import_react83.createElement)("span", { className: "bt-swarm-sub" }, t("Default worker model: {model}", { model: modelText(swarm.defaultWorkerModel) })) : null
+        (0, import_react83.createElement)(
+          "span",
+          { className: warnDefault ? "bt-swarm-error" : "bt-swarm-sub", role: "status" },
+          t("Default worker model: {model}", { model: routeLabel(swarm.defaultWorkerModel ?? health?.model) || t("Not set") }),
+          ` · ${healthLabel(health?.availability)}`,
+          health?.limited ? ` · ${t("Quota")}` : null,
+          swarm.needsLocalConsent ? t(" · Local Codex use needs your approval.") : modelText(swarm.defaultWorkerModel ?? health?.model) === "local-codex-cli/gpt-6.3-astra" ? t(" · Uses your local Codex account and its usage limits.") : null
+        )
       ),
-      closed || readOnly ? null : (0, import_react83.createElement)("button", {
-        type: "button",
-        className: "bt-swarm-close",
-        disabled: closing,
-        onClick: closeAndIngest
-      }, closing ? t("Closing…") : t("Close & Ingest Swarm"))
+      closed || readOnly || !actions.closeSwarm ? null : (0, import_react83.createElement)(StopSwarm, { key: swarmId, swarm, actions, label: t("Close & Ingest Swarm"), setError })
     ),
+    !closed && !readOnly && swarm.canSetDefault && sessionId && sessionId === swarm.ownerSessionId && actions.swarmModels && actions.swarmSetDefault ? (0, import_react83.createElement)(ModelSwitcher, { key: swarmId, swarm, sessionId, actions }) : null,
     (0, import_react83.createElement)(Roster, { swarm, selected: member, onSelect: setMember }),
     (0, import_react83.createElement)(
       "div",
@@ -69126,6 +69338,11 @@ function SwarmBoardPanel({ swarmId, roster, actions }) {
   );
 }
 var SWARM_CSS = `
+.bt-swarm-controls,.bt-swarm-confirm{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.bt-swarm-controls .bt-drawer-swarm-row{flex:1;min-width:0}
+.bt-swarm-controls .bt-drawer-swarm-row>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-swarm-confirm{flex-basis:100%;font-size:12px}
+.bt-swarm-head:has(.bt-swarm-confirm){flex-wrap:wrap}
 .bt-drawer-swarm-row{width:100%;text-align:left;cursor:pointer;background:transparent;border:0;color:inherit;font:inherit}
 .bt-drawer-swarm-row:disabled{cursor:default;opacity:.6}
 .bt-drawer-swarm-row:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
@@ -69179,8 +69396,8 @@ var SWARM_CSS = `
 .bt-swarm-input:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-1px}
 .bt-swarm-inspect{flex:1;min-height:0;display:flex;flex-direction:column}
 .bt-swarm-reader{flex:1;min-height:0;display:flex;flex-direction:column}
-.bt-swarm-switch{display:flex;align-items:center;gap:8px;padding:8px 16px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
-.bt-swarm-select{height:28px;border:.5px solid var(--bt-line);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px;padding:0 8px}
+.bt-swarm-switch{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 16px;font-size:12px;line-height:16px;color:var(--bt-ink-2)}
+.bt-swarm-select{max-width:100%;min-width:0;height:28px;border:.5px solid var(--bt-line);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px;padding:0 8px}
 .bt-swarm-empty{padding:16px;font-size:12px;line-height:16px;color:var(--bt-ink-3);text-align:center}
 .bt-swarm-error{padding:4px 16px;font-size:12px;line-height:16px;color:var(--bt-danger)}
 @media (prefers-reduced-motion:reduce){.bt-swarm-close,.bt-swarm-send,.bt-swarm-member{transition:none}}
@@ -76931,7 +77148,7 @@ function BotPanel({ pane, leaving, room: room2, overlay, roster, actions, useSes
       actions: panelActions,
       roomId: roomSubject?.id,
       visible: !leaving && !settling && (taskEntry.roomId === void 0 ? pane.id === taskBot.id : roomSubject?.id === taskEntry.roomId && roomSubject.members?.includes(taskBot.id))
-    })) : view === "swarm" && swarmEntry ? (0, import_react99.createElement)("div", { key: `swarm:${swarmEntry.id}`, className: "bt-panel-view" }, (0, import_react99.createElement)(SwarmBoardPanel, { swarmId: swarmEntry.id, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react99.createElement)(
+    })) : view === "swarm" && swarmEntry ? (0, import_react99.createElement)("div", { key: `swarm:${swarmEntry.id}`, className: "bt-panel-view" }, (0, import_react99.createElement)(SwarmBoardPanel, { swarmId: swarmEntry.id, sessionId: pane.id === bot?.id ? bot.sessionId ?? pane.id : pane.id, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react99.createElement)(
       "div",
       { key: `details:${subjectId}:${pane.renaming ? "rename" : ""}:${pane.tab ?? ""}`, className: "bt-panel-view" },
       (0, import_react99.createElement)(DetailsDrawer, {
@@ -77348,7 +77565,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     previous.current = current2;
     if (current2) actions.followPanel?.(current2);
   }, [current2]);
-  const open = ui.details ? { id: ui.details, view: ui.view ?? "details", renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task } : null;
+  const open = ui.details ? { id: ui.details, view: ui.view ?? "details", renaming: ui.renaming, tab: ui.tab, side: ui.side, task: ui.task, swarm: ui.swarm } : null;
   const layout = frameLayout({
     viewport: frameSnap.viewport,
     sidebarWidth: frameSnap.sidebarWidth,
@@ -77365,7 +77582,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
     }
     const timer2 = setTimeout(() => setKept(null), reducedMotion() ? 0 : PANEL_LINGER_MS);
     return () => clearTimeout(timer2);
-  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, shown === null]);
+  }, [ui.details, ui.view, ui.renaming, ui.tab, ui.side, ui.task, ui.swarm, shown === null]);
   const pane = shown ?? kept;
   const shellHeld = useReadSettingsShellHeld((value) => value);
   const [settings, settingsLeaving] = useLinger(shellHeld ? null : ui.settings, DIALOG_EXIT_MS2);
@@ -77501,7 +77718,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       name: "panel",
       active: shown !== null,
       notify: shown !== null,
-      reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${workspace?.active ?? ""}`,
+      reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ""}:${pane.side ?? ""}:${pane.task?.botId ?? ""}:${pane.task?.taskId ?? ""}:${pane.swarm ?? ""}:${workspace?.active ?? ""}`,
       onDismiss: () => actions.closePanel?.(),
       actions
     }, (0, import_react_dom17.createPortal)((0, import_react101.createElement)(BotPanel, { pane, leaving: shown === null, room: layout.room, overlay: layout.panel === "overlay", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace }), document.body)) : null,

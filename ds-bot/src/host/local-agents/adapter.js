@@ -16,6 +16,7 @@ import { truncateUtf8Bytes, utf8Bytes } from '../handoff-budget.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE } from '../memory-copy.js'
 import { redactDeep } from '../secrets.js'
 import { textOf } from '../text.js'
+import { ASTRA_REF, persistentWorker } from './persistent-worker.js'
 import { engineOf, cliMode, signInFor } from './engines.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp } from './mcp.js'
@@ -973,8 +974,26 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   async *streamSession(options, sessionId) {
+    const task = this.deps.rt?.taskBySession?.(sessionId)?.task
+    const strict = persistentWorker(task?.workerRoute)
+    if (strict && (`${options.provider}/${options.model}` !== ASTRA_REF || options.reasoningEffort !== 'persistent')) {
+      throw new LlmError('Persistent worker selection changed.', 'INVALID_REQUEST')
+    }
+    const swarm = this.deps.rt?.swarm
+    const helper = swarm?.isWorker?.(sessionId)
+    const worker = helper && swarm.nativeWorker(sessionId)
+    if (helper && (!worker || !await swarm.checkStep(options))) throw new LlmError('Swarm worker route unavailable.', 'INVALID_REQUEST')
+    const coordinatorThread = worker ? this.deps.record(worker.from)?.cliSessionId : undefined
     const preset = this.deps.presetFor(sessionId)
     const live = await this.liveFor(options, preset)
+
+    const parentId = strict ? this.deps.record(task.from)?.cliSessionId : undefined
+    if (strict && (live.spec.kind !== 'codex' || (parentId && live.cliSessionId === parentId)
+      || (live.engineSession && !live.engineSession.persistentConfirmed))) {
+      throw new LlmError('No independent confirmed Codex worker thread.', 'INVALID_REQUEST')
+    }
+    if (helper && (live.spec.kind !== 'codex' || live.forkFrom || (coordinatorThread && live.cliSessionId === coordinatorThread)
+      || (live.engineSession && !live.engineSession.persistentConfirmed))) throw new LlmError('Independent Codex worker required.', 'INVALID_REQUEST')
 
     // What the request carries past the last handed message. When the marker is
     // gone the CLI session is stale or new: it gets a replay instead of a delta.
@@ -1184,7 +1203,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     if (live.engineSession === undefined) {
       const isForkOpen = live.forkFrom === true && priorCliId !== undefined
+      if (helper && (!mcp || !mode || !swarm.nativeWorker(sessionId))) throw new LlmError('Worker bridge unavailable.', 'INVALID_REQUEST')
       const openArgs = {
+        ...(helper || strict ? { persistentWorker: true, parentId: helper ? coordinatorThread : parentId } : {}),
         cwd,
         mcp,
         resumeId: priorCliId,
@@ -1220,6 +1241,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         await live.engine.closeSession?.(openedSession).catch(() => {})
         live.engine.forget?.(sessionId)
         throw toLlmError(live.closeFailure?.error ?? new LlmError(`${live.spec.name} session closed while opening.`, 'LOCAL_AGENT_EXIT'), live)
+      }
+      if (helper && (!live.engineSession.persistentConfirmed || !live.engineSession.threadId
+        || live.engineSession.threadId === coordinatorThread || !swarm.nativeWorker(sessionId))) {
+        await this.closeLive(live)
+        throw new LlmError('Codex did not confirm an independent Persistent worker.', 'INVALID_REQUEST')
       }
       // A resumed CLI reports its id only with `system/init`: keep the saved one
       // in the meantime, or a resume that fails would erase it. When DS Bot owns
@@ -1607,9 +1633,17 @@ export class LocalAgentAdapter extends LlmAdapter {
         live.mcpRecoveryHold = held
         this.deps.saveRecord(live.sessionId, this.recordOf(live))
       }
+      const swarm = this.deps.rt?.swarm
+      if (swarm?.isWorker?.(live.sessionId) && (!swarm.nativeWorker(live.sessionId) || !session?.persistentConfirmed || effort !== 'persistent')) {
+        throw new LlmError('Persistent worker is no longer confirmed.', 'INVALID_REQUEST')
+      }
       const started = Promise.resolve(live.engine.prompt(session, blocks, { signal, effort, onProgress: live.scheduleIdle, onDispatch, onConfigHold, onPromptReceipt }))
         .then((turnId) => {
           if (live.spec.kind === 'codex') {
+            if (swarm?.nativeWorker?.(live.sessionId)) {
+              if (!turnId) throw new LlmError('Codex did not acknowledge worker startup.', 'INVALID_REQUEST')
+              swarm.hooks.turnStart(live.sessionId, true)
+            }
             const hadFlushed = live.flushedContext !== undefined
             live.turnConfirmed = true
             live.flushedContext = undefined

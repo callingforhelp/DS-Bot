@@ -3015,3 +3015,90 @@ test('failed CLI resume preserves a >2000-char request followed by a clock messa
   assert.equal(maintCodexCalls.filter(call => call.method === 'thread/resume').length, 1, 'Codex maintenance must attempt thread/resume')
   assert.equal(maintCodexCalls.filter(call => call.method === 'thread/start').length, 0, 'failed Codex maintenance resume must not spawn an orphan thread/start')
 })
+
+function persistentFixture(records, args, cwd) {
+  const route = { ref: 'local-codex-cli/gpt-6.3-astra', effort: 'persistent' }
+  const rt = { warn: () => {}, taskBySession: id => id === 'worker' ? { task: { from: 'parent', workerRoute: route } } : undefined }
+  const adapter = makeAdapter({ rt, records, codexArgs: args, cwdFor: async () => cwd })
+  const run = messages => collect(adapter.stream(options('worker', messages, { provider: 'local-codex-cli', model: 'gpt-6.3-astra', reasoningEffort: 'persistent' })))
+  return { adapter, run }
+}
+
+test('native Persistent worker retains permission, MCP, thread and effort across turns and restart', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-astra-'))
+  const log = join(cwd, 'requests.jsonl')
+  const records = { parent: { cliSessionId: 'parent-thread' } }
+  const args = ['--astra', '--record', log]
+  const first = persistentFixture(records, args, cwd)
+  const messages = [user('one', 'first')]
+  try {
+    assert.match((await first.run(messages)).text, /effort=persistent/)
+    messages.push(user('two', 'second'))
+    assert.match((await first.run(messages)).text, /effort=persistent/)
+  } finally { await first.adapter.dispose() }
+  const id = records.worker.cliSessionId
+  assert.ok(id && id !== records.parent.cliSessionId)
+  const restarted = persistentFixture(records, args, cwd)
+  t.after(() => restarted.adapter.dispose())
+  assert.match((await restarted.run([...messages, user('three', 'third')])).text, /effort=persistent/)
+  const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(calls.map(c => c.method), ['thread/start', 'turn/start', 'turn/start', 'thread/resume', 'turn/start'])
+  for (const { method, params } of calls) {
+    assert.equal(params.model, 'gpt-6.3-astra')
+    if (method !== 'thread/start') assert.equal(params.threadId, id)
+    if (method === 'turn/start') assert.equal(params.effort, 'persistent')
+    else {
+      assert.equal(params.sandbox, 'workspace-write')
+      assert.equal(params.approvalPolicy, 'on-request')
+      assert.ok(params.config.mcp_servers.dsbot)
+      assert.equal(params.config.model_reasoning_effort, 'persistent')
+    }
+  }
+})
+
+test('native Persistent fails before sending work on stale support, downgrade, substitution, or parent reuse', async () => {
+  for (const flag of ['unsupported', '--missing', '--downgrade', '--substitute', 'parent', '--fail-resume']) {
+    const cwd = mkdtempSync(join(tmpdir(), 'dsb-astra-refuse-'))
+    const records = { parent: { cliSessionId: 'parent-thread' } }
+    if (!['unsupported', '--missing'].includes(flag)) records.worker = { route: 'local-codex-cli', model: 'gpt-6.3-astra', cwd, cliSessionId: flag === 'parent' ? 'parent-thread' : 'worker-thread' }
+    const log = join(cwd, 'requests.jsonl')
+    const args = flag === 'unsupported' ? [] : ['--astra', flag]
+    const { adapter, run } = persistentFixture(records, [...args, '--record', log], cwd)
+    try { await assert.rejects(run([user('one', 'must not run')]), /confirm|independent|thread not found/) }
+    finally { await adapter.dispose() }
+    if (!['unsupported', 'parent'].includes(flag)) assert.doesNotMatch(readFileSync(log, 'utf8'), /turn\/start/)
+  }
+})
+
+test('Codex invalidates a confirmed worker on a settings downgrade or model reroute', async () => {
+  for (const method of ['thread/settings/updated', 'model/rerouted']) {
+    const engine = new CodexEngine('local-codex-cli', {}, { findExecutable: () => undefined })
+    const thread = engine.threadFor('worker')
+    Object.assign(thread, { threadId: 'child', turnId: 'running', persistentConfirmed: true })
+    const calls = []
+    engine.peer = { request: async (name, params) => { calls.push({ name, params }) } }
+    engine.onNotice(method, { threadId: 'child', threadSettings: { model: 'gpt-6.3-astra', effort: 'high' } })
+    assert.equal((await thread.next()).type, 'error')
+    await assert.rejects(engine.prompt(thread, [], { effort: 'persistent' }), /confirm/)
+    assert.deepEqual(calls, [{ name: 'turn/interrupt', params: { threadId: 'child', turnId: 'running' } }])
+  }
+})
+
+test('pinned DSH forwards advertised Persistent to the native worker adapter', async t => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { LlmRuntime } = await import('@deepseek-ai/dsh-llm')
+  const root = new Context()
+  t.after(() => root.fiber.dispose())
+  root.plugin(LlmRuntime)
+  await new Promise(resolve => setImmediate(resolve))
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-astra-dsh-'))
+  const { adapter } = persistentFixture({ parent: { cliSessionId: 'parent-thread' } }, ['--astra'], cwd)
+  t.after(() => adapter.dispose())
+  const provider = 'local-codex-cli'
+  root.llm.registerAdapter([provider], adapter)
+  await adapter.probeModels(provider)
+  const result = await collect(root.llm.stream(options('worker', [user('one', 'first')], {
+    provider, model: 'gpt-6.3-astra', reasoningEffort: 'persistent',
+  })))
+  assert.match(result.text, /effort=persistent/)
+})
