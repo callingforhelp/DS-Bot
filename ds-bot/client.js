@@ -40564,6 +40564,10 @@ var FOLDER_CSS = `
 // src/client/schedules.js
 var import_react26 = require("react");
 var POLL_MS = 3e4;
+function matchesSchedule(task, query, status) {
+  const needle = query.trim().toLocaleLowerCase();
+  return (status === "all" || task.status === status) && (!needle || `${task.title ?? ""} ${task.prompt ?? ""}`.toLocaleLowerCase().includes(needle));
+}
 var shared = null;
 var listeners = /* @__PURE__ */ new Set();
 function publish(view) {
@@ -40875,15 +40879,18 @@ function SchedulesPage({ roster, actions, start }) {
   const [owner, setOwner] = (0, import_react26.useState)(() => start?.startsWith("bot:") ? start.slice(4) : start?.startsWith("room:") ? start.slice(5) : null);
   const filter = start?.startsWith("bot:") || start?.startsWith("room:");
   const [adding, setAdding] = (0, import_react26.useState)(Boolean(start) && !filter);
+  const [query, setQuery] = (0, import_react26.useState)("");
+  const [status, setStatus] = (0, import_react26.useState)("all");
   if (view === null) return (0, import_react26.createElement)("div", { className: "bt-set-hint" }, t("Loading…"));
   if (!view.available) return (0, import_react26.createElement)(AutomationOff, { actions });
   const shown = (next) => {
     publish(next);
     setAdding(false);
   };
+  const matching = view.tasks.filter((task) => matchesSchedule(task, query, status));
   const byChat = [
-    ...roster.bots.map((bot) => [bot.id, (0, import_react26.createElement)(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, view.tasks.filter((task) => task.botId === bot.id)]),
-    ...roster.rooms.map((room2) => [room2.id, (0, import_react26.createElement)(RoomAvatar, { room: room2, roster, size: 18 }), room2.name, view.tasks.filter((task) => task.botId === void 0 && task.roomId === room2.id)])
+    ...roster.bots.map((bot) => [bot.id, (0, import_react26.createElement)(BotAvatar, { bot, size: 18, badge: false, live: false }), bot.name, matching.filter((task) => task.botId === bot.id)]),
+    ...roster.rooms.map((room2) => [room2.id, (0, import_react26.createElement)(RoomAvatar, { room: room2, roster, size: 18 }), room2.name, matching.filter((task) => task.botId === void 0 && task.roomId === room2.id)])
   ].filter(([id, , , tasks]) => tasks.length > 0 && (owner === null || id === owner));
   const addBar = adding ? null : (0, import_react26.createElement)(
     "div",
@@ -40892,12 +40899,18 @@ function SchedulesPage({ roster, actions, start }) {
     owner !== null ? (0, import_react26.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setOwner(null) }, t("Show all")) : null
   );
   return [
+    (0, import_react26.createElement)(
+      "div",
+      { key: "filters", className: "bt-task-filters" },
+      (0, import_react26.createElement)("input", { className: "bt-input", type: "search", "aria-label": t("Search scheduled tasks"), placeholder: t("Search scheduled tasks"), value: query, onChange: (event) => setQuery(event.target.value) }),
+      (0, import_react26.createElement)(SelectMenu, { "aria-label": t("Task status"), value: status, options: [["all", "All tasks"], ["active", "Active"], ["paused", "Paused"], ["ended", "Finished"]].map(([value, label]) => ({ value, label: t(label) })), onChange: setStatus })
+    ),
     adding ? (0, import_react26.createElement)(TaskForm, { key: "form", roster, actions, start: owner ?? (filter ? void 0 : start), onDone: shown, onCancel: () => setAdding(false) }) : null,
     byChat.length === 0 ? !adding ? (0, import_react26.createElement)(
       "section",
       { key: "none", className: "bt-set-section" },
       (0, import_react26.createElement)("div", { className: "bt-la-sec-head" }, (0, import_react26.createElement)("h3", null, t("Scheduled tasks · {count}", { count: 0 })), addBar),
-      (0, import_react26.createElement)("div", { className: "bt-set-card" }, (0, import_react26.createElement)("div", { className: "bt-set-row" }, (0, import_react26.createElement)("span", { className: "bt-set-hint" }, t("No scheduled tasks yet."))))
+      (0, import_react26.createElement)("div", { className: "bt-set-card" }, (0, import_react26.createElement)("div", { className: "bt-set-row" }, (0, import_react26.createElement)("span", { className: "bt-set-hint" }, t(query.trim() || status !== "all" ? "No matching tasks." : "No scheduled tasks yet."))))
     ) : null : byChat.map(([id, avatar, name, tasks], index) => (0, import_react26.createElement)(
       "section",
       { key: id, className: "bt-set-section" },
@@ -40946,6 +40959,8 @@ function ScheduleSummary({ bot, actions }) {
   );
 }
 var SCHEDULE_CSS = `
+.bt-task-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 12px}
+.bt-task-filters .bt-input{flex:1;min-width:160px}
 .bt-task{gap:10px}
 .bt-task[data-done]{opacity:.6}
 .bt-task[data-busy]{opacity:.4}
