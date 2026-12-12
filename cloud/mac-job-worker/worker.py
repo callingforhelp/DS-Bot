@@ -19,6 +19,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Optional
 
 SECRET_PATTERNS = [
@@ -690,6 +692,19 @@ class _McpBeforeSendError(RuntimeError):
     """Raised when local DS Bot MCP fails before send_to_bot/send_to_group delivers."""
 
 
+def _send_once(url: str, token: str, name: str, arguments: dict) -> dict:
+    try:
+        result = _mcp_call_tool(url, token, name, arguments, timeout=30.0)
+    except urllib.error.URLError as exc:
+        # Only a refused connection proves the request never reached the host.
+        if isinstance(exc.reason, ConnectionRefusedError):
+            raise _McpBeforeSendError(f"{name} connection refused") from exc
+        raise
+    if result.get("sent") is not True:
+        raise RuntimeError(f"{name} did not confirm delivery")
+    return result
+
+
 def _read_mcp_token(
     mcp_token: Optional[str] = None, token_file: Optional[str] = None
 ) -> str:
@@ -714,6 +729,86 @@ def _read_mcp_token(
     return ""
 
 
+class _Deferred(RuntimeError):
+    def __init__(self, until: float, message: str) -> None:
+        super().__init__(message)
+        self.until = until
+
+
+class _WindowFull(_Deferred):
+    """No request went out. A scan can yield here without losing its place."""
+
+
+class _Gateway:
+    # Separate rolling windows guarantee progress in both directions, reserve
+    # sends, and leave at least 12 of the gateway's default 120 for other users.
+    limits = {"scan": 60, "reply": 40, "send": 8}
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.refresh = threading.Lock()
+        self.requests = {lane: deque() for lane in self.limits}
+        self.cooldown = 0.0
+        self.backoff = 5.0
+        self.unsupported: dict[str, float] = {}
+        self.probes = {name: threading.Lock() for name in ("list_waiting", "read_chat")}
+        self.snapshot: Optional[_Scan] = None
+        self.scan: Optional[_Scan] = None
+        self.retry_scan = 0.0
+        self.state_homes: set[str] = set()
+
+    def reserve(self, lane: str) -> None:
+        with self.lock:
+            now = time.monotonic()
+            if now < self.cooldown:
+                raise _Deferred(self.cooldown, "DS Bot gateway cooling down")
+            stamps = self.requests[lane]
+            while stamps and stamps[0] <= now - 60:
+                stamps.popleft()
+            if len(stamps) >= self.limits[lane]:
+                raise _WindowFull(stamps[0] + 60, "DS Bot request window full")
+            stamps.append(now)
+
+    def throttle(self, header: str) -> _Deferred:
+        with self.lock:
+            try:
+                delay = int(header) if header.isdecimal() else (
+                    parsedate_to_datetime(header).timestamp() - time.time()
+                )
+            except (ValueError, TypeError, OverflowError, OSError):
+                delay = self.backoff
+            self.backoff = min(60.0, self.backoff * 2)
+            self.cooldown = max(self.cooldown, time.monotonic() + max(1, delay))
+            return _Deferred(self.cooldown, "DS Bot gateway HTTP 429")
+
+
+_GATEWAYS: dict[tuple[str, bytes], _Gateway] = {}
+_GATEWAYS_LOCK = threading.Lock()
+
+
+def _gateway(url: str, token: str) -> _Gateway:
+    key = (_api_base_from_mcp_url(url), hashlib.sha256(token.encode()).digest())
+    with _GATEWAYS_LOCK:
+        if key not in _GATEWAYS:
+            _GATEWAYS[key] = _Gateway()
+        return _GATEWAYS[key]
+
+
+def _gateway_open(req, gateway: _Gateway, lane: str, timeout: float):
+    gateway.reserve(lane)
+    try:
+        response = urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 429:
+            raise
+        exc.close()
+        raise gateway.throttle((exc.headers or {}).get("Retry-After", "")) from exc
+    with gateway.lock:
+        if time.monotonic() >= gateway.cooldown:
+            gateway.backoff = 5.0
+    return response
+
+
 def _mcp_rpc(
     url: str,
     token: str,
@@ -733,8 +828,14 @@ def _mcp_rpc(
             "Authorization": f"Bearer {token}",
         },
     )
+    name = (params or {}).get("name")
+    lane = "reply"
+    if name == "list_waiting":
+        lane = "scan"
+    elif name in ("send_to_bot", "send_to_group"):
+        lane = "send"
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _gateway_open(req, _gateway(url, token), lane, timeout) as resp:
             raw = resp.read().decode("utf-8")
             if resp.status != 200:
                 raise RuntimeError(f"MCP HTTP {resp.status} for {method}: {raw}")
@@ -810,7 +911,7 @@ def _dsbot_api_get(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _gateway_open(req, _gateway(base_url, token), "scan", timeout) as resp:
             raw = resp.read().decode("utf-8")
             if resp.status != 200:
                 raise RuntimeError(f"DS Bot API HTTP {resp.status} for GET {path}: {raw}")
@@ -826,118 +927,182 @@ def _dsbot_api_get(
     return data
 
 
-# The v1 fallback costs one GET /v1/bots plus one GET per Bot, and the Unified
-# API Gateway rate-limits every request (default 120/min per token). Pollers
-# call collect_local_waiting_items far more often than that budget allows, so
-# the raw API payload is cached briefly; state.json enrichment still reruns.
-_V1_WAITING_CACHE_TTL_SEC = 20.0
-_V1_WAITING_CACHE_LOCK = threading.Lock()
-_V1_WAITING_CACHE: dict[
-    tuple[str, str], tuple[float, list[dict[str, Any]], list[dict[str, Any]]]
-] = {}
+def _legacy_tool(url: str, token: str, name: str, args: dict, timeout: float):
+    gateway = _gateway(url, token)
+    with gateway.probes[name]:
+        if time.monotonic() < gateway.unsupported.get(name, 0):
+            return None
+        try:
+            return _mcp_call_tool(url, token, name, args, timeout=timeout)
+        except Exception as exc:
+            if not _is_mcp_tool_unavailable(exc):
+                raise
+            gateway.unsupported[name] = time.monotonic() + 300
+            return None
+
+
+def _records(response: dict, key: str) -> list[dict[str, Any]]:
+    rows = response.get(key)
+    if (
+        any(response.get(flag) for flag in ("error", "partial", "truncated", "hasMore", "nextCursor"))
+        or response.get("ok") is False
+        or response.get("complete") is False
+        or not isinstance(rows, list)
+        or not all(isinstance(row, dict) for row in rows)
+    ):
+        raise RuntimeError(f"Incomplete DS Bot {key} response")
+    return rows
+
+
+def _public_bots(response: dict) -> list[dict[str, Any]]:
+    bots = []
+    ids = set()
+    for bot in _records(response, "bots"):
+        if bot.get("private") is True:
+            continue
+        bid = bot.get("id")
+        name = bot.get("name")
+        if (not isinstance(bid, str) or not bid.strip() or bid in ids
+                or not isinstance(name, str) or not name.strip()
+                or bot.get("private", False) is not False):
+            raise RuntimeError("Invalid DS Bot roster entry")
+        ids.add(bid)
+        bots.append({"id": bid, "name": name})
+    return bots
+
+
+def _bot_waiting(bot: dict, detail: dict) -> list[dict[str, Any]]:
+    if (detail.get("id") != bot["id"] or detail.get("private", False) is not False
+            or detail.get("name", bot["name"]) != bot["name"]):
+        raise RuntimeError("DS Bot detail no longer matches roster")
+    bot_name = bot["name"]
+    raw_waiting = []
+    tasks = _records(detail, "tasks")
+    approval_tasks = []
+    for task in tasks:
+        if not task.get("status") or not task.get("id"):
+            raise RuntimeError("Incomplete DS Bot task")
+        if task["status"] == "waiting_approval":
+            if not re.fullmatch(r"k_[0-9a-f]{6}", str(task["id"])):
+                raise RuntimeError("Invalid DS Bot approval task")
+            approval_tasks.append(task)
+    for action in _records(detail, "pendingActions"):
+        kind = str(action.get("kind") or "").strip().lower()
+        action_id = str(action.get("actionId") or "").strip()
+        if kind == "secret":
+            continue
+        if (kind not in ("approval", "question", "view") or not action_id
+                or not isinstance(action.get("actionId"), str)
+                or not isinstance(action.get("summary"), str)):
+            raise RuntimeError("Incomplete DS Bot pending action")
+        summary = action["summary"].strip()
+        if kind == "approval":
+            tool, sep, reason = summary.partition(": ")
+            item: dict[str, Any] = {
+                "kind": "approval",
+                "id": action_id,
+                "bot": bot_name,
+                "tool": tool.strip(),
+                "reason": reason.strip() if sep else "",
+            }
+            session_id = str(action.get("sessionId") or "").strip()
+            task_id = ""
+            if session_id:
+                for task in approval_tasks:
+                    if str(task.get("sessionId") or "") == session_id:
+                        task_id = str(task.get("id") or "")
+                        break
+            if not task_id and len(approval_tasks) == 1:
+                task_id = str(approval_tasks[0].get("id") or "")
+            if task_id:
+                item["taskId"] = task_id
+            raw_waiting.append(item)
+        elif kind == "question":
+            raw_waiting.append(
+                {
+                    "kind": "question",
+                    "id": action_id,
+                    "bot": bot_name,
+                    "question": summary,
+                }
+            )
+        elif kind == "view":
+            raw_waiting.append(
+                {
+                    "kind": "view",
+                    "id": action_id,
+                    "bot": bot_name,
+                    "title": summary,
+                }
+            )
+    return raw_waiting
+
+
+class _Scan:
+    def __init__(self, started: float, bots: list[dict[str, Any]]) -> None:
+        self.bots = bots
+        self.started = started
+        self.items: list[dict[str, Any]] = []
+        self.index = 0
+        self.resumed = False
+        self.expires = 0.0
 
 
 def _collect_waiting_via_v1_api(
-    mcp_url: str, mcp_token: str, timeout: float = 15.0
+    mcp_url: str, mcp_token: str, timeout: float = 15.0, *, since: float = 0.0
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Rebuild the legacy list_waiting payload from the Unified API Gateway.
+    gateway = _gateway(mcp_url, mcp_token)
+    base = _api_base_from_mcp_url(mcp_url)
 
-    Used when the MCP endpoint no longer serves the legacy list_waiting tool
-    (DS Bot v0.4.0+): pending actions come from GET /v1/bots/:id.
-    """
-    cache_key = (str(mcp_url), str(mcp_token))
-    now = time.monotonic()
-    with _V1_WAITING_CACHE_LOCK:
-        hit = _V1_WAITING_CACHE.get(cache_key)
-        if hit is not None and now < hit[0]:
-            return [dict(item) for item in hit[1]], list(hit[2])
-    base_url = _api_base_from_mcp_url(mcp_url)
-    resp = _dsbot_api_get(base_url, mcp_token, "/v1/bots", timeout=timeout)
-    bots = resp.get("bots") or []
-    if not isinstance(bots, list):
-        bots = []
-    raw_waiting: list[dict[str, Any]] = []
-    for bot in bots:
-        if not isinstance(bot, dict) or bot.get("private") is True:
-            continue
-        bot_id = str(bot.get("id") or "").strip()
-        if not bot_id:
-            continue
-        bot_name = str(bot.get("name") or "").strip()
+    def roster():
+        return _public_bots(_dsbot_api_get(base, mcp_token, "/v1/bots", timeout=timeout))
+
+    with gateway.refresh:
+        hit = gateway.snapshot
+        if hit and hit.started >= max(since, gateway.cooldown) and time.monotonic() < hit.expires:
+            return hit.items, hit.bots
+        if time.monotonic() < gateway.retry_scan:
+            raise _Deferred(gateway.retry_scan, "DS Bot waiting scan unavailable")
+        gateway.snapshot = None
+        scan, gateway.scan = gateway.scan, None
+        if scan and scan.started < gateway.cooldown:
+            scan = None
         try:
-            detail = _dsbot_api_get(
-                base_url,
-                mcp_token,
-                f"/v1/bots/{urllib.parse.quote(bot_id, safe='')}",
-                timeout=timeout,
-            )
+            if scan is None:
+                scan = _Scan(time.monotonic(), roster())
+            while scan.index < len(scan.bots):
+                bot = scan.bots[scan.index]
+                path = "/v1/bots/" + urllib.parse.quote(bot["id"], safe="")
+                detail = _dsbot_api_get(base, mcp_token, path, timeout=timeout)
+                scan.items.extend(_bot_waiting(bot, detail))
+                scan.index += 1
+            if scan.resumed and roster() != scan.bots:
+                raise RuntimeError("DS Bot roster changed during scan")
+        except _WindowFull:
+            # Only a local pause is resumable. Discard all progress on any
+            # transport, authorization or payload error, including HTTP 429.
+            if scan is not None:
+                scan.resumed = True
+                gateway.scan = scan
+            raise
+        except _Deferred:
+            raise
         except Exception:
-            continue
-        tasks = detail.get("tasks") or []
-        if not isinstance(tasks, list):
-            tasks = []
-        approval_tasks = [
-            task
-            for task in tasks
-            if isinstance(task, dict)
-            and str(task.get("status") or "") == "waiting_approval"
-            and re.fullmatch(r"k_[0-9a-f]{6}", str(task.get("id") or ""))
-        ]
-        pending = detail.get("pendingActions") or []
-        if not isinstance(pending, list):
-            continue
-        for action in pending:
-            if not isinstance(action, dict):
-                continue
-            kind = str(action.get("kind") or "").strip().lower()
-            action_id = str(action.get("actionId") or "").strip()
-            summary = str(action.get("summary") or "").strip()
-            if kind == "approval":
-                tool, sep, reason = summary.partition(": ")
-                item: dict[str, Any] = {
-                    "kind": "approval",
-                    "id": action_id,
-                    "bot": bot_name,
-                    "tool": tool.strip(),
-                    "reason": reason.strip() if sep else "",
-                }
-                session_id = str(action.get("sessionId") or "").strip()
-                task_id = ""
-                if session_id:
-                    for task in approval_tasks:
-                        if str(task.get("sessionId") or "") == session_id:
-                            task_id = str(task.get("id") or "")
-                            break
-                if not task_id and len(approval_tasks) == 1:
-                    task_id = str(approval_tasks[0].get("id") or "")
-                if task_id:
-                    item["taskId"] = task_id
-                raw_waiting.append(item)
-            elif kind == "question":
-                raw_waiting.append(
-                    {
-                        "kind": "question",
-                        "id": action_id,
-                        "bot": bot_name,
-                        "question": summary,
-                    }
-                )
-            elif kind == "view":
-                raw_waiting.append(
-                    {
-                        "kind": "view",
-                        "id": action_id,
-                        "bot": bot_name,
-                        "title": summary,
-                    }
-                )
-    with _V1_WAITING_CACHE_LOCK:
-        _V1_WAITING_CACHE[cache_key] = (
-            now + _V1_WAITING_CACHE_TTL_SEC,
-            raw_waiting,
-            bots,
-        )
-    return raw_waiting, bots
+            # Coalesce failures too: concurrent callers must not all restart
+            # a nearly-complete scan when the last Bot is unavailable.
+            gateway.retry_scan = time.monotonic() + 5
+            raise
+        if scan.started < gateway.cooldown:
+            raise _Deferred(gateway.cooldown, "DS Bot scan interrupted")
+        # Spread full scans across a minute, allowing for a capability probe.
+        scans = max(1, min(3, (gateway.limits["scan"] - 1) // (len(scan.bots) + 1)))
+        scan.expires = time.monotonic() + 60 / scans
+        gateway.snapshot = scan
+        if scan.started < since:
+            # Finish shared scans for the mirror, but a job cannot use an
+            # observation from before its own send to conclude it is done.
+            raise _Deferred(time.monotonic(), "Waiting for a post-send scan")
+        return scan.items, scan.bots
 
 
 def _mcp_read_chat(
@@ -946,13 +1111,9 @@ def _mcp_read_chat(
     target_args: dict[str, Any],
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    try:
-        return _mcp_call_tool(
-            mcp_url, mcp_token, "read_chat", target_args, timeout=timeout
-        )
-    except Exception as exc:
-        if not _is_mcp_tool_unavailable(exc):
-            raise
+    result = _legacy_tool(mcp_url, mcp_token, "read_chat", target_args, timeout)
+    if result is not None:
+        return result
     kind = "group" if "group" in target_args else "bot"
     target_id = target_args.get("group") or target_args.get("bot")
     hist = _mcp_call_tool(
@@ -1242,17 +1403,30 @@ def _resolve_dsbot_home(dsbot_home: Optional[str] = None) -> str:
     return os.path.expanduser(raw) if raw else ""
 
 
-def _read_dsbot_state_readonly(dsbot_home: str) -> dict[str, Any]:
+def _read_dsbot_state_readonly(
+    dsbot_home: str, *, strict: bool = False, required: bool = False
+) -> dict[str, Any]:
     if not dsbot_home:
         return {}
     state_path = os.path.join(dsbot_home, "bot", "state.json")
     if not os.path.isfile(state_path):
+        if required:
+            raise RuntimeError("Local DS Bot waiting state unavailable")
         return {}
     try:
         with open(state_path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except Exception:
+        if strict:
+            raise
         return {}
+    if strict:
+        if not isinstance(data, dict):
+            raise RuntimeError("Invalid DS Bot waiting state")
+        for key in ("questions", "views", "bots"):
+            entries = data.get(key, {})
+            if not isinstance(entries, dict) or not all(isinstance(v, dict) for v in entries.values()):
+                raise RuntimeError(f"Invalid DS Bot {key} state")
     return data if isinstance(data, dict) else {}
 
 
@@ -1631,62 +1805,40 @@ def collect_local_waiting_items(
     mcp_url: str,
     mcp_token: str,
     dsbot_home: Optional[str] = None,
+    *,
+    strict_state: bool = False,
+    since: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Collect normalized waiting items from local DS Bot MCP, enriched read-only from state.json."""
-    used_v1_fallback = False
-    v1_bots: list[dict[str, Any]] = []
-    try:
-        waiting_res = _mcp_call_tool(mcp_url, mcp_token, "list_waiting", {}, timeout=15.0)
-        raw_waiting = waiting_res.get("waiting") or []
-    except Exception as exc:
-        if not _is_mcp_tool_unavailable(exc):
-            raise
-        raw_waiting, v1_bots = _collect_waiting_via_v1_api(
-            mcp_url, mcp_token, timeout=15.0
-        )
-        used_v1_fallback = True
-    if not isinstance(raw_waiting, list):
-        raw_waiting = []
+    waiting = _legacy_tool(mcp_url, mcp_token, "list_waiting", {}, 15.0)
+    used_v1_fallback = waiting is None
+    if waiting is None:
+        raw_waiting, bots = _collect_waiting_via_v1_api(mcp_url, mcp_token, since=since)
+    else:
+        raw_waiting = _records(waiting, "waiting")
+        for item in raw_waiting:
+            if (item.get("kind") not in ("approval", "question", "view", "decision")
+                    or not (item.get("bot") or item.get("group"))):
+                raise RuntimeError("Invalid DS Bot waiting entry")
+        bots = []
 
     resolved_home = _resolve_dsbot_home(dsbot_home)
-    state = _read_dsbot_state_readonly(resolved_home)
+    # v1 omits group questions. Legacy API-only callers may have no state
+    # file, but losing one that contributed cards is not an empty snapshot.
+    gateway = _gateway(mcp_url, mcp_token)
+    with gateway.lock:
+        required = strict_state and (used_v1_fallback or resolved_home in gateway.state_homes)
+    state = _read_dsbot_state_readonly(resolved_home, strict=strict_state, required=required)
+    if strict_state and state:
+        with gateway.lock:
+            gateway.state_homes.add(resolved_home)
     index = _build_state_session_index(state) if state else ({}, {}, {}, {})
     state_questions = state.get("questions") if isinstance(state.get("questions"), dict) else {}
     state_views = state.get("views") if isinstance(state.get("views"), dict) else {}
 
-    allowed_bot_ids: set[str] = set()
-    allowed_bot_names: set[str] = set()
-    allowed_checked = False
-    if used_v1_fallback:
-        allowed_checked = True
-        for b in v1_bots:
-            if not isinstance(b, dict) or b.get("private") is True:
-                continue
-            bid = str(b.get("id") or "").strip()
-            bname = str(b.get("name") or "").strip().lower()
-            if bid:
-                allowed_bot_ids.add(bid)
-            if bname:
-                allowed_bot_names.add(bname)
-    elif state_questions or state_views:
-        try:
-            bots_res = _mcp_call_tool(mcp_url, mcp_token, "list_bots", {}, timeout=15.0)
-            bots_list = bots_res.get("bots")
-            if isinstance(bots_list, list):
-                allowed_checked = True
-                for b in bots_list:
-                    if not isinstance(b, dict) or b.get("private") is True:
-                        continue
-                    bid = str(b.get("id") or "").strip()
-                    bname = str(b.get("name") or "").strip().lower()
-                    if bid:
-                        allowed_bot_ids.add(bid)
-                    if bname:
-                        allowed_bot_names.add(bname)
-        except Exception:
-            allowed_checked = False
-
-    scoped_allowed_ids = allowed_bot_ids if (allowed_checked and allowed_bot_ids) else None
+    if not used_v1_fallback and (state_questions or state_views):
+        bots = _public_bots(_mcp_call_tool(mcp_url, mcp_token, "list_bots", {}, timeout=15.0))
+    allowed_bot_ids = {bot["id"] for bot in bots}
 
     normalized: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
@@ -1696,11 +1848,7 @@ def collect_local_waiting_items(
     seen_question_ids: set[str] = set()
 
     for raw in raw_waiting:
-        if not isinstance(raw, dict):
-            continue
-        kind = str(raw.get("kind") or "").strip().lower()
-        if not kind:
-            continue
+        kind = raw["kind"]
         bot = str(raw.get("bot") or "").strip()
         group = str(raw.get("group") or "").strip()
         card_id = str(raw.get("id") or "").strip()
@@ -1714,7 +1862,7 @@ def collect_local_waiting_items(
                 bot_name=bot,
                 text_key="question",
                 text_val=q_text,
-                allowed_bot_ids=scoped_allowed_ids,
+                allowed_bot_ids=allowed_bot_ids,
             )
             state_q = matched[1] if matched else {}
             if matched:
@@ -1765,7 +1913,7 @@ def collect_local_waiting_items(
                 text_key="title",
                 text_val=title,
                 skip_issue_draft=True,
-                allowed_bot_ids=scoped_allowed_ids,
+                allowed_bot_ids=allowed_bot_ids,
             )
             state_v = matched[1] if matched else {}
             if matched:
@@ -1820,7 +1968,7 @@ def collect_local_waiting_items(
             seen_keys.add(item["idempotency_key"])
             normalized.append(item)
 
-    if state_views and allowed_checked:
+    if state_views:
         extra_views: list[dict[str, Any]] = []
         for sid, view_obj in state_views.items():
             sid_s = str(sid)
@@ -1836,12 +1984,8 @@ def collect_local_waiting_items(
             )
             if is_private:
                 continue
-            if allowed_bot_ids:
-                if not bot_id or bot_id not in allowed_bot_ids:
-                    continue
-            else:
-                if not bot_name or bot_name.lower() not in allowed_bot_names:
-                    continue
+            if not bot_id or bot_id not in allowed_bot_ids:
+                continue
             title = str(view_obj.get("title") or "").strip()
             options, detail = _extract_view_options_and_detail(view_obj)
             v_item: dict[str, Any] = {
@@ -1872,7 +2016,7 @@ def collect_local_waiting_items(
 
     # The v1 pendingActions only cover each Bot's own chat; group ask_user
     # cards live in state.questions under group session ids, so sweep them here.
-    if used_v1_fallback and state_questions and allowed_checked:
+    if used_v1_fallback and state_questions:
         extra_questions: list[dict[str, Any]] = []
         for sid, q_obj in state_questions.items():
             sid_s = str(sid)
@@ -1888,12 +2032,8 @@ def collect_local_waiting_items(
             )
             if is_private:
                 continue
-            if allowed_bot_ids:
-                if not bot_id or bot_id not in allowed_bot_ids:
-                    continue
-            else:
-                if not bot_name or bot_name.lower() not in allowed_bot_names:
-                    continue
+            if not bot_id or bot_id not in allowed_bot_ids:
+                continue
             q_text = str(q_obj.get("question") or "").strip()
             options = _extract_option_labels(q_obj.get("options"))
             detail = str(q_obj.get("detail") or "").strip()
@@ -2069,9 +2209,13 @@ class WaitingSyncManager:
         if not self.mcp_url or not tok:
             return False
 
-        items = collect_local_waiting_items(
-            self.mcp_url, tok, dsbot_home=self.dsbot_home
-        )
+        try:
+            items = collect_local_waiting_items(
+                self.mcp_url, tok, dsbot_home=self.dsbot_home, strict_state=True
+            )
+        except _WindowFull:
+            # A large roster can span several windows; leave the broker alone.
+            return False
         payloads = sorted(
             (self._item_to_decision_payload(item) for item in items),
             key=lambda p: p["idempotency_key"],
@@ -2205,20 +2349,9 @@ def run_dsbot_via_local_mcp(
     group_target = str(job.get("group") or job.get("group_name") or "").strip()
 
     if group_target:
-        try:
-            send_res = _mcp_call_tool(
-                mcp_url,
-                mcp_token,
-                "send_to_group",
-                {"group": group_target, "text": task},
-                timeout=30.0,
-            )
-        except Exception as exc:
-            raise _McpBeforeSendError(f"send_to_group failed: {exc}") from exc
-        if send_res.get("sent") is not True:
-            raise _McpBeforeSendError(
-                f"send_to_group did not confirm send: {send_res!r}"
-            )
+        send_res = _send_once(
+            mcp_url, mcp_token, "send_to_group", {"group": group_target, "text": task}
+        )
         wait_args: dict[str, Any] = {"group": group_target}
         target_label = f"group:{group_target}"
         match_key = ("group", group_target)
@@ -2229,6 +2362,8 @@ def run_dsbot_via_local_mcp(
                 bots_res = _mcp_call_tool(
                     mcp_url, mcp_token, "list_bots", {}, timeout=15.0
                 )
+            except _Deferred:
+                raise
             except Exception as exc:
                 raise _McpBeforeSendError(f"list_bots failed: {exc}") from exc
             bots = bots_res.get("bots") or []
@@ -2240,24 +2375,14 @@ def run_dsbot_via_local_mcp(
                 if chosen
                 else "Chief"
             )
-        try:
-            send_res = _mcp_call_tool(
-                mcp_url,
-                mcp_token,
-                "send_to_bot",
-                {"bot": bot_target, "text": task},
-                timeout=30.0,
-            )
-        except Exception as exc:
-            raise _McpBeforeSendError(f"send_to_bot failed: {exc}") from exc
-        if send_res.get("sent") is not True:
-            raise _McpBeforeSendError(
-                f"send_to_bot did not confirm send: {send_res!r}"
-            )
+        send_res = _send_once(
+            mcp_url, mcp_token, "send_to_bot", {"bot": bot_target, "text": task}
+        )
         wait_args = {"bot": bot_target}
         target_label = f"bot:{bot_target}"
         match_key = ("bot", bot_target)
 
+    sent_at = time.monotonic()
     after = int(send_res.get("after") or 0)
     cur_after = after
     collected: list[dict[str, Any]] = []
@@ -2266,9 +2391,13 @@ def run_dsbot_via_local_mcp(
     # When the idle grace started. New text or an open card clears it.
     idle_since: Optional[float] = None
 
+    confirm_since: Optional[float] = None
+    confirmed = False
+
     def _matching_waiting() -> list[dict[str, Any]]:
         items = collect_local_waiting_items(
-            mcp_url, mcp_token, dsbot_home=dsbot_home
+            mcp_url, mcp_token, dsbot_home=dsbot_home, strict_state=True,
+            since=sent_at if confirm_since is None else confirm_since,
         )
         wanted = match_key[1].lower()
         return [
@@ -2277,86 +2406,112 @@ def run_dsbot_via_local_mcp(
             if str(item.get(match_key[0]) or "").strip().lower() == wanted
         ]
 
-    last_poll_at = 0.0
+    poll_sleep_sec = max(0.2, poll_sleep_sec)
+    last_poll_at = -poll_sleep_sec
+    unavailable = False
     while time.monotonic() < deadline:
         # wait_for_reply returns at once for terminal/waiting_human runs; keep a
         # minimum cycle time so fast paths cannot spin requests at the gateway.
         gap = time.monotonic() - last_poll_at
-        if 0.0 < gap < poll_sleep_sec:
-            time.sleep(poll_sleep_sec - gap)
+        if gap < poll_sleep_sec:
+            time.sleep(min(poll_sleep_sec - gap, max(0, deadline - time.monotonic())))
         last_poll_at = time.monotonic()
         remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         wait_sec = min(25, max(1, int(remaining)))
         if idle_since is not None and idle_grace_sec > 0:
             grace_left = idle_grace_sec - (time.monotonic() - idle_since)
             if grace_left > 0:
                 wait_sec = min(wait_sec, max(1, int(grace_left)))
-        wait_res = _mcp_call_tool(
-            mcp_url,
-            mcp_token,
-            "wait_for_reply",
-            {
-                **wait_args,
-                "after": cur_after,
-                "timeoutSeconds": wait_sec,
-                "timeout": wait_sec,
-            },
-            timeout=float(wait_sec + 15),
-        )
-        msgs = [
-            m
-            for m in (wait_res.get("messages") or [])
-            if m.get("kind") != "user"
-        ]
-        if msgs:
-            collected.extend(msgs)
-            cur_after = max(cur_after, int(wait_res.get("after") or cur_after))
-            idle_since = None
-        if wait_res.get("done") is True and not collected:
-            chat_res = _mcp_read_chat(mcp_url, mcp_token, wait_args, timeout=15.0)
-            backfill = [
-                m
-                for m in (chat_res.get("messages") or [])
-                if m.get("kind") != "user" and int(m.get("time") or 0) >= after
-            ]
-            if backfill:
-                collected.extend(backfill)
-                cur_after = max(cur_after, max(int(m.get("time") or 0) for m in backfill))
-                idle_since = None
         try:
-            matched = _matching_waiting()
-        except Exception:
-            matched = []
-        # An open approval or question pauses the job. The person may answer it
-        # and the Bot may continue in a later turn. The card is the result only
-        # when it is still open at the job timeout.
-        if matched:
-            waiting_for_target = matched
+            wait_res = _mcp_call_tool(
+                mcp_url,
+                mcp_token,
+                "wait_for_reply",
+                {
+                    **wait_args,
+                    "after": cur_after,
+                    "timeoutSeconds": wait_sec,
+                    "timeout": wait_sec,
+                },
+                timeout=float(wait_sec + 15),
+            )
+            msgs = [
+                m
+                for m in (wait_res.get("messages") or [])
+                if m.get("kind") != "user"
+            ]
+            if msgs:
+                collected.extend(msgs)
+                cur_after = max(cur_after, int(wait_res.get("after") or cur_after))
+                idle_since = None
+            if wait_res.get("done") is True and not collected:
+                chat_res = _mcp_read_chat(mcp_url, mcp_token, wait_args, timeout=15.0)
+                backfill = [
+                    m
+                    for m in (chat_res.get("messages") or [])
+                    if m.get("kind") != "user" and int(m.get("time") or 0) >= after
+                ]
+                if backfill:
+                    collected.extend(backfill)
+                    cur_after = max(cur_after, max(int(m.get("time") or 0) for m in backfill))
+                    idle_since = None
+        except _Deferred as exc:
+            if not isinstance(exc, _WindowFull):
+                idle_since = None
+            unavailable = True
+            time.sleep(max(0, min(deadline, exc.until) - time.monotonic()))
+            continue
+        observed_at = time.monotonic()
+        if msgs or wait_res.get("done") is not True:
+            confirm_since = None
             idle_since = None
-            time.sleep(min(poll_sleep_sec, max(0.0, deadline - time.monotonic())))
-            continue
-        waiting_for_target = []
-        if wait_res.get("done") is True:
-            if not collected:
-                if time.monotonic() < empty_grace_deadline:
-                    time.sleep(
-                        min(poll_sleep_sec, max(0.0, empty_grace_deadline - time.monotonic()))
-                    )
-                    continue
-                break
-            if idle_grace_sec <= 0:
-                break
-            if idle_since is None:
-                idle_since = time.monotonic()
-            if time.monotonic() - idle_since >= idle_grace_sec:
-                break
-            continue
-
-    if not waiting_for_target:
         try:
             waiting_for_target = _matching_waiting()
-        except Exception:
-            pass
+            unavailable = False
+            if waiting_for_target:
+                idle_since = None
+                confirm_since = None
+                continue
+            if wait_res.get("done") is not True:
+                continue
+            now = time.monotonic()
+            if not collected:
+                if now < empty_grace_deadline:
+                    continue
+            elif idle_grace_sec > 0:
+                if idle_since is None:
+                    idle_since = now
+                if now - idle_since < idle_grace_sec:
+                    continue
+            # A card can arrive after the post-send scan. Require a scan
+            # started after this terminal observation, keeping the boundary
+            # fixed if a large roster has to span several rate windows.
+            if confirm_since is None:
+                confirm_since = observed_at
+            waiting_for_target = _matching_waiting()
+            if not waiting_for_target:
+                confirmed = True
+                break
+            confirm_since = None
+            idle_since = None
+        except Exception as exc:
+            unavailable = True
+            if not isinstance(exc, _WindowFull):
+                idle_since = None
+            if isinstance(exc, _Deferred):
+                time.sleep(max(0, min(deadline, exc.until) - time.monotonic()))
+
+    if unavailable or (collected and not confirmed and not waiting_for_target):
+        # Preserve the last observed card for diagnosis, not a partial reply
+        # presented as the completed result of a possibly paused job.
+        return {
+            "status": "failed",
+            "result_summary": redact_secrets(_format_waiting_items(waiting_for_target)) if waiting_for_target else "",
+            "pr_url": None,
+            "error": f"Could not confirm local DS Bot ({target_label}) waiting state",
+        }
 
     summary_parts: list[str] = []
     for msg in collected:
