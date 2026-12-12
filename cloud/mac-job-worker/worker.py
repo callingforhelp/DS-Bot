@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Optional
 
@@ -777,6 +778,170 @@ def _mcp_call_tool(
     return parsed if isinstance(parsed, dict) else {"value": parsed}
 
 
+def _is_mcp_tool_unavailable(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(
+        needle in msg
+        for needle in (
+            "api/scope-required",
+            "is not available for this token",
+            "unknown tool",
+            "method not found",
+        )
+    )
+
+
+def _api_base_from_mcp_url(mcp_url: str) -> str:
+    base = str(mcp_url or "").strip().rstrip("/")
+    if base.endswith("/mcp"):
+        base = base[: -len("/mcp")]
+    return base
+
+
+def _dsbot_api_get(
+    base_url: str, token: str, path: str, timeout: float = 15.0
+) -> dict[str, Any]:
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        method="GET",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            if resp.status != 200:
+                raise RuntimeError(f"DS Bot API HTTP {resp.status} for GET {path}: {raw}")
+    except urllib.error.HTTPError as exc:
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")
+        finally:
+            exc.close()
+        raise RuntimeError(f"DS Bot API HTTP {exc.code} for GET {path}: {err_body}") from exc
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Unexpected DS Bot API response for GET {path}: {data!r}")
+    return data
+
+
+def _collect_waiting_via_v1_api(
+    mcp_url: str, mcp_token: str, timeout: float = 15.0
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Rebuild the legacy list_waiting payload from the Unified API Gateway.
+
+    Used when the MCP endpoint no longer serves the legacy list_waiting tool
+    (DS Bot v0.4.0+): pending actions come from GET /v1/bots/:id.
+    """
+    base_url = _api_base_from_mcp_url(mcp_url)
+    resp = _dsbot_api_get(base_url, mcp_token, "/v1/bots", timeout=timeout)
+    bots = resp.get("bots") or []
+    if not isinstance(bots, list):
+        bots = []
+    raw_waiting: list[dict[str, Any]] = []
+    for bot in bots:
+        if not isinstance(bot, dict) or bot.get("private") is True:
+            continue
+        bot_id = str(bot.get("id") or "").strip()
+        if not bot_id:
+            continue
+        bot_name = str(bot.get("name") or "").strip()
+        try:
+            detail = _dsbot_api_get(
+                base_url,
+                mcp_token,
+                f"/v1/bots/{urllib.parse.quote(bot_id, safe='')}",
+                timeout=timeout,
+            )
+        except Exception:
+            continue
+        tasks = detail.get("tasks") or []
+        if not isinstance(tasks, list):
+            tasks = []
+        approval_tasks = [
+            task
+            for task in tasks
+            if isinstance(task, dict)
+            and str(task.get("status") or "") == "waiting_approval"
+            and re.fullmatch(r"k_[0-9a-f]{6}", str(task.get("id") or ""))
+        ]
+        pending = detail.get("pendingActions") or []
+        if not isinstance(pending, list):
+            continue
+        for action in pending:
+            if not isinstance(action, dict):
+                continue
+            kind = str(action.get("kind") or "").strip().lower()
+            action_id = str(action.get("actionId") or "").strip()
+            summary = str(action.get("summary") or "").strip()
+            if kind == "approval":
+                tool, sep, reason = summary.partition(": ")
+                item: dict[str, Any] = {
+                    "kind": "approval",
+                    "id": action_id,
+                    "bot": bot_name,
+                    "tool": tool.strip(),
+                    "reason": reason.strip() if sep else "",
+                }
+                session_id = str(action.get("sessionId") or "").strip()
+                task_id = ""
+                if session_id:
+                    for task in approval_tasks:
+                        if str(task.get("sessionId") or "") == session_id:
+                            task_id = str(task.get("id") or "")
+                            break
+                if not task_id and len(approval_tasks) == 1:
+                    task_id = str(approval_tasks[0].get("id") or "")
+                if task_id:
+                    item["taskId"] = task_id
+                raw_waiting.append(item)
+            elif kind == "question":
+                raw_waiting.append(
+                    {
+                        "kind": "question",
+                        "id": action_id,
+                        "bot": bot_name,
+                        "question": summary,
+                    }
+                )
+            elif kind == "view":
+                raw_waiting.append(
+                    {
+                        "kind": "view",
+                        "id": action_id,
+                        "bot": bot_name,
+                        "title": summary,
+                    }
+                )
+    return raw_waiting, bots
+
+
+def _mcp_read_chat(
+    mcp_url: str,
+    mcp_token: str,
+    target_args: dict[str, Any],
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    try:
+        return _mcp_call_tool(
+            mcp_url, mcp_token, "read_chat", target_args, timeout=timeout
+        )
+    except Exception as exc:
+        if not _is_mcp_tool_unavailable(exc):
+            raise
+    kind = "group" if "group" in target_args else "bot"
+    target_id = target_args.get("group") or target_args.get("bot")
+    hist = _mcp_call_tool(
+        mcp_url,
+        mcp_token,
+        "dsbot_read_history",
+        {"kind": kind, "id": target_id, "limit": 40},
+        timeout=timeout,
+    )
+    return {"messages": hist.get("items") or hist.get("messages") or []}
+
+
 _INDEX_HEADING_RE = re.compile(r"^##\s+Index\s*$")
 _ANY_HEADING_RE = re.compile(r"^#{1,6}\s+")
 
@@ -920,10 +1085,9 @@ def build_mac_context_markdown(
     if mcp_url and tok and max_turns > 0:
         for bot_name in primary_bots:
             try:
-                res = _mcp_call_tool(
+                res = _mcp_read_chat(
                     mcp_url,
                     tok,
-                    "read_chat",
                     {"bot": bot_name},
                     timeout=8.0,
                 )
@@ -1446,8 +1610,18 @@ def collect_local_waiting_items(
     dsbot_home: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Collect normalized waiting items from local DS Bot MCP, enriched read-only from state.json."""
-    waiting_res = _mcp_call_tool(mcp_url, mcp_token, "list_waiting", {}, timeout=15.0)
-    raw_waiting = waiting_res.get("waiting") or []
+    used_v1_fallback = False
+    v1_bots: list[dict[str, Any]] = []
+    try:
+        waiting_res = _mcp_call_tool(mcp_url, mcp_token, "list_waiting", {}, timeout=15.0)
+        raw_waiting = waiting_res.get("waiting") or []
+    except Exception as exc:
+        if not _is_mcp_tool_unavailable(exc):
+            raise
+        raw_waiting, v1_bots = _collect_waiting_via_v1_api(
+            mcp_url, mcp_token, timeout=15.0
+        )
+        used_v1_fallback = True
     if not isinstance(raw_waiting, list):
         raw_waiting = []
 
@@ -1460,7 +1634,18 @@ def collect_local_waiting_items(
     allowed_bot_ids: set[str] = set()
     allowed_bot_names: set[str] = set()
     allowed_checked = False
-    if state_questions or state_views:
+    if used_v1_fallback:
+        allowed_checked = True
+        for b in v1_bots:
+            if not isinstance(b, dict) or b.get("private") is True:
+                continue
+            bid = str(b.get("id") or "").strip()
+            bname = str(b.get("name") or "").strip().lower()
+            if bid:
+                allowed_bot_ids.add(bid)
+            if bname:
+                allowed_bot_names.add(bname)
+    elif state_questions or state_views:
         try:
             bots_res = _mcp_call_tool(mcp_url, mcp_token, "list_bots", {}, timeout=15.0)
             bots_list = bots_res.get("bots")
@@ -1484,6 +1669,8 @@ def collect_local_waiting_items(
     seen_keys: set[str] = set()
     seen_view_sids: set[str] = set()
     seen_view_ids: set[str] = set()
+    seen_question_sids: set[str] = set()
+    seen_question_ids: set[str] = set()
 
     for raw in raw_waiting:
         if not isinstance(raw, dict):
@@ -1507,6 +1694,8 @@ def collect_local_waiting_items(
                 allowed_bot_ids=scoped_allowed_ids,
             )
             state_q = matched[1] if matched else {}
+            if matched:
+                seen_question_sids.add(matched[0])
             if not card_id and state_q.get("id"):
                 card_id = str(state_q["id"]).strip()
             if not q_text and state_q.get("question"):
@@ -1537,6 +1726,7 @@ def collect_local_waiting_items(
             }
             if card_id:
                 item["id"] = card_id
+                seen_question_ids.add(card_id)
             if group:
                 item["group"] = group
             if detail:
@@ -1656,6 +1846,61 @@ def collect_local_waiting_items(
             )
         )
         normalized.extend(extra_views)
+
+    # The v1 pendingActions only cover each Bot's own chat; group ask_user
+    # cards live in state.questions under group session ids, so sweep them here.
+    if used_v1_fallback and state_questions and allowed_checked:
+        extra_questions: list[dict[str, Any]] = []
+        for sid, q_obj in state_questions.items():
+            sid_s = str(sid)
+            if sid_s in seen_question_sids or not isinstance(q_obj, dict):
+                continue
+            if q_obj.get("supportDraft") is not None:
+                continue
+            qid = str(q_obj.get("id") or "").strip()
+            if qid and qid in seen_question_ids:
+                continue
+            bot_id, bot_name, is_private, group_name = _resolve_state_entry_owner(
+                sid_s, q_obj, index
+            )
+            if is_private:
+                continue
+            if allowed_bot_ids:
+                if not bot_id or bot_id not in allowed_bot_ids:
+                    continue
+            else:
+                if not bot_name or bot_name.lower() not in allowed_bot_names:
+                    continue
+            q_text = str(q_obj.get("question") or "").strip()
+            options = _extract_option_labels(q_obj.get("options"))
+            detail = str(q_obj.get("detail") or "").strip()
+            q_item: dict[str, Any] = {
+                "kind": "question",
+                "bot": bot_name,
+                "question": q_text,
+                "options": options,
+                "multiSelect": q_obj.get("multiSelect") is True,
+                "allowCustom": q_obj.get("allowCustom") is not False,
+            }
+            if qid:
+                q_item["id"] = qid
+            if group_name:
+                q_item["group"] = group_name
+            if detail:
+                q_item["detail"] = detail
+            q_item["idempotency_key"] = _compute_waiting_idempotency_key(q_item)
+            if q_item["idempotency_key"] not in seen_keys:
+                seen_keys.add(q_item["idempotency_key"])
+                extra_questions.append(q_item)
+
+        extra_questions.sort(
+            key=lambda q: (
+                str(q.get("bot") or "").lower(),
+                str(q.get("question") or ""),
+                q["idempotency_key"],
+            )
+        )
+        normalized.extend(extra_questions)
 
     return normalized
 
@@ -2020,7 +2265,12 @@ def run_dsbot_via_local_mcp(
             mcp_url,
             mcp_token,
             "wait_for_reply",
-            {**wait_args, "after": cur_after, "timeoutSeconds": wait_sec},
+            {
+                **wait_args,
+                "after": cur_after,
+                "timeoutSeconds": wait_sec,
+                "timeout": wait_sec,
+            },
             timeout=float(wait_sec + 15),
         )
         msgs = [
@@ -2033,9 +2283,7 @@ def run_dsbot_via_local_mcp(
             cur_after = max(cur_after, int(wait_res.get("after") or cur_after))
             idle_since = None
         if wait_res.get("done") is True and not collected:
-            chat_res = _mcp_call_tool(
-                mcp_url, mcp_token, "read_chat", wait_args, timeout=15.0
-            )
+            chat_res = _mcp_read_chat(mcp_url, mcp_token, wait_args, timeout=15.0)
             backfill = [
                 m
                 for m in (chat_res.get("messages") or [])
