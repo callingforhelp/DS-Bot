@@ -17,7 +17,7 @@ const { JSDOM } = harnessReq('jsdom')
 const bundle = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL('../src/client/', import.meta.url)),
-    contents: `export * from './swarm-panel.js'; export { Overlays } from './overlays.js'; export { teamActions } from './team-actions.js'`,
+    contents: `export * from './swarm-panel.js'; export { ModelMenu } from './model-menu.js'; export { Overlays } from './overlays.js'; export { teamActions } from './team-actions.js'`,
   },
   bundle: true, format: 'cjs', platform: 'node', write: false,
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
@@ -326,7 +326,10 @@ test('board saves a scoped worker default through the operator channel, without 
   }
   await render()
   const select = rootNode.querySelector('select')
-  assert.match(select.options[select.options.length - 1].textContent, /persistent.*local Codex account.*unknown/)
+  assert.equal(select.options[1].dataset.route, 'local-codex-cli/gpt-6.3-astra')
+  assert.match(select.options[1].textContent, /GPT-6.3 Astra Persistent.*local Codex account.*unknown/)
+  assert.equal(window.getComputedStyle(rootNode.querySelector('.bt-swarm-head')).display, 'grid')
+  assert.equal(window.getComputedStyle(rootNode.querySelector('.bt-swarm-composer')).display, 'flex')
   assert.equal(select.querySelector('[data-route="p/disabled"]').disabled, true)
   const pick = effort => act(async () => {
     select.value = select.querySelector(`[data-effort="${effort}"]`).value
@@ -374,4 +377,19 @@ test('board saves a scoped worker default through the operator channel, without 
   assert.deepEqual(worker, before)
   restored.closed = true
   assert.ok((await fresh.channelCall(endpoint, body)).value.error)
+})
+
+
+test('Astra Persistent in the Bot picker opens engine settings without changing the plan', async t => {
+  const { rootNode, root, click } = await mount(t)
+  const opened = []
+  const bot = { id: 'b1', name: 'Planner', model: 'openai-chatgpt/gpt-6.3-astra' }
+  const roster = { models: [{ ref: bot.model, name: 'GPT-6.3-Astra', provider: 'openai-chatgpt', providerName: 'ChatGPT (plan)' }] }
+  const actions = { openSettings: (...args) => opened.push(args), updateBot: () => assert.fail('unexpected engine switch') }
+  await act(async () => root.render(React.createElement(mod.exports.ModelMenu, { bot, roster, actions, inline: true, wide: true })))
+  await act(async () => click(rootNode.querySelector('.bt-model-trigger')))
+  const entry = rootNode.querySelector('.bt-persistent-path')
+  assert.match(entry.textContent, /GPT-6.3 Astra Persistent.*Local agent.*Codex/)
+  await act(async () => click(entry))
+  assert.deepEqual(opened, [['bots', 'b1']])
 })
