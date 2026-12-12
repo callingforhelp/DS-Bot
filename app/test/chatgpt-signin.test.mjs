@@ -637,3 +637,29 @@ test('an older catalog cannot restore Ultrafast after a newer refresh removes it
   assert.deepEqual(await oldCatalog, updated)
   assert.equal(await f.client.getSolUltrafastAccessToken(), undefined)
 })
+
+test('Astra Fast follows 6.3 metadata, supplement evidence and explicit opt-outs', async t => {
+  const family = { slug: 'gpt-6.2-astra', visibility: 'list', display_name: 'Astra', additional_speed_tiers: ['fast'] }
+  const current = { slug: 'gpt-6.3-astra', visibility: 'list', display_name: 'GPT-6.3 Astra', context_window: 100000,
+    input_modalities: ['text', 'image'], supported_reasoning_levels: ['high'], service_tiers: [{ id: 'priority' }] }
+  const alias = 'gpt-6.3-astra-dsbot-fast'
+  const f = await fixture(t, { models: [family] })
+  await f.login()
+  assert.equal(await f.client.getAstraFastAccessToken(), 'synthetic-access')
+  for (const models of [[family], [current, family, { ...current, slug: alias }], [family, { ...current, visibility: 'hidden' }]]) {
+    f.behavior.models = models
+    const list = await f.client.listModels()
+    const i = list.findIndex(m => m.id === current.slug)
+    assert.equal(list.filter(m => m.id === alias).length, 1)
+    assert.deepEqual(list[i + 1], { ...list[i], id: alias, name: `${list[i].name} (Fast)` })
+    assert.equal(await f.client.getAstraFastAccessToken(), 'synthetic-access')
+  }
+  for (const models of [[{ ...family, supported_in_api: false }], [{ ...family, slug: 'gpt-6.2-astra-healthcare' }],
+    [family, { ...current, supported_in_api: false }], [family, { ...current, visibility: 'hidden', service_tiers: [] }],
+    [family, { ...current, service_tiers: [{ id: 'priority', enabled: false }], additional_speed_tiers: ['fast'] }],
+    [family, { ...current, service_tiers: [{ id: 'ultrafast' }] }], [{ ...current, visibility: 'hidden' }]]) {
+    f.behavior.models = models
+    assert.equal((await f.client.listModels()).some(m => m.id === alias), false)
+    assert.equal(await f.client.getAstraFastAccessToken(), undefined)
+  }
+})
