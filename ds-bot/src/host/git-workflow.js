@@ -1,0 +1,1 @@
+export const GIT_RULE = '- Git: Follow the repository’s contribution and review rules. Preserve unrelated changes. Get explicit user approval before pushing, opening a pull request, merging, or rewriting history. Never bypass required checks.'

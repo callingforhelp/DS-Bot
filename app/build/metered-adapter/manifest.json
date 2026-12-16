@@ -1,0 +1,85 @@
+{
+  "marker": "dsbot-metered-adapter/v1",
+  "adapter": {
+    "package": "@deepseek-ai/dsh-llm-pi-ai",
+    "version": "0.2.2-rc.5"
+  },
+  "sdk": {
+    "package": "@earendil-works/pi-ai",
+    "version": "1.6.0"
+  },
+  "origin": {
+    "desktop_zip_sha256": "19b4f818782c7fbf55d3183515fa93a7994563e10ff7e5379f3d28f66d06cccc",
+    "offline_patch_zip_sha256": "2f4467f5b60065a9e5fdcac5feeca2b4c34400529b6b8e4eca377c2ff4c654e6",
+    "runtime_adapter_sha256": "3689e9e0a00794960e22dd5bc9e4e85c55ab4f1b37402e4ede69b40792ce9362",
+    "source_patch_sha256": "48af13394ef30bb4a435670bf0310a782f34e278e1a686696c4cc799843a92f1",
+    "runtime_patch_sha256": "3d041fc6b1504920e072d062a1ba4a580bea0b026426b6b2021e7d7b905db2b4"
+  },
+  "types": {
+    "generator": "typescript 6.0.3",
+    "tsconfig": "tsconfig.generated.json",
+    "fidelity": "with this config the generator reproduces the pristine published lib/types/adapter.d.ts and lib/types/index.d.ts byte-for-byte; only the patched declarations and their maps are regenerated",
+    "not_regenerated": "lib/types/adapter.js.map and lib/types/index.js.map are upstream artifacts for per-file lib/*.js that the published package does not ship; they map no shipped file and are left untouched"
+  },
+  "guards": {
+    "@earendil-works/pi-ai/package.json": "d5c0803c4fbabe9559ce471a5adb0a6bc26ebae2e2391130f1de9fc7e97eec48",
+    "@earendil-works/pi-ai/dist/api/openai-prompt-cache.js": "cdb4c30de4e8918994e18556529077ee5d952db0d6960bb299a76f6d8d139d2a"
+  },
+  "files": {
+    "package.json": {
+      "before": "e64fae441751728b7f477e0e5170bde888f03f3e905b00606dde1e9a94dd0d37",
+      "after": "d7d13cc1f21c70f220c47340d0ae3497fc4f4466fc12d8c1dae66ffd9e6aa6e7",
+      "payload": "files/package.json"
+    },
+    "src/adapter.ts": {
+      "before": "70f877e8c4fa4243038c3e793379e1aa0717d9d8dcf59363b56eed2d248511f8",
+      "after": "3f82123140f2ede443b2223768ef77d84271a0d4571932b3cb20ab46d1630558",
+      "payload": "files/src/adapter.ts"
+    },
+    "src/index.ts": {
+      "before": "5fed9aaa84810ade2975faaf756661361e5fd45d302705a14cff8520169bb258",
+      "after": "1068d293a16e4604f6d226ac518e90f694f1c368239e09ea3ffa1b6140af0745",
+      "payload": "files/src/index.ts"
+    },
+    "src/cache-key.ts": {
+      "before": null,
+      "after": "3570be6c0eb153788e3a6dc3d78d75f6d262870651bcb302db4e2c419bdddd59",
+      "payload": "files/src/cache-key.ts"
+    },
+    "lib/index.js": {
+      "before": "e956da3d7300e1426e13e14f47e6f981dd1ca345633a406568ee5058ad93e9d8",
+      "after": "3689e9e0a00794960e22dd5bc9e4e85c55ab4f1b37402e4ede69b40792ce9362",
+      "payload": "runtime.patch"
+    },
+    "lib/types/adapter.d.ts": {
+      "before": "eb4db9d24ba98c2e280c81bac0dc69178c20d1ae286c4e6f1675821fab7da224",
+      "after": "62c8ac272c2ecd94f0ad0bc2dbe881b668faa8d754e7a04ab42704865f0167b8",
+      "payload": "files/lib/types/adapter.d.ts"
+    },
+    "lib/types/index.d.ts": {
+      "before": "4e8df6019d6f1c7bb10639013f85ab3fcc65199a8a00e1f468cb739df3188018",
+      "after": "bfc2974c61a772e104ecea9ca96a54c8482b6c66f7243e4c92e84ec0794e3375",
+      "payload": "files/lib/types/index.d.ts"
+    },
+    "lib/types/adapter.d.ts.map": {
+      "before": "1cbc003daf970f58e1de8d9681c0e703ed0b09d3c282ef81bb76eaee2d7ca0d3",
+      "after": "049c629240784ca18957d7d44c29ac78cc950d2ba0b7fa3b21e5e540e9b4c658",
+      "payload": "files/lib/types/adapter.d.ts.map"
+    },
+    "lib/types/index.d.ts.map": {
+      "before": "25d742beb58c173b2d697021ad6c4b3d61234875e1c431c298300c1ec10c8a7a",
+      "after": "979721d84e64df1c8b8a49c470c104bbcc01f186ff52eed0604043deb76e51bc",
+      "payload": "files/lib/types/index.d.ts.map"
+    },
+    "lib/types/cache-key.d.ts": {
+      "before": null,
+      "after": "9e678a4c0b3ffdbae9146218e48093f90319c5bc88a150efaeba401c4c02dfab",
+      "payload": "files/lib/types/cache-key.d.ts"
+    },
+    "lib/types/cache-key.d.ts.map": {
+      "before": null,
+      "after": "a3ad664e72cb555943410e1c30af566ae0d27b8b1f5d60a8225114a9d4000f6d",
+      "payload": "files/lib/types/cache-key.d.ts.map"
+    }
+  }
+}
